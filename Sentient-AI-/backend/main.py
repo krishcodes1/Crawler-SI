@@ -741,6 +741,15 @@ async def wire_services(
 
     app.state.agent_runtime.use_personal_details_gate(_personal_details_hidden)
 
+    # The agent team (services/agent/team): its settings while "agent_team"
+    # is on, None while it is off; the runtime reads them once per turn.
+    async def _team_settings():
+        if "agent_team" not in await installation.enabled_keys():
+            return None
+        return await installation.capability_settings("agent_team")
+
+    app.state.agent_runtime.use_team_settings(_team_settings)
+
     # top10:file_extraction
     # Documents: the executor built the files toolkit (the parser sandbox,
     # the opened-document registry and the encrypted upload store). The

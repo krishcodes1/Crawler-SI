@@ -4,3 +4,7 @@ master and checker approve.
 
 Why it exists: see docs/superpowers/specs/2026-12-08-agent-team-design.md.
 """
+
+from services.agent.team.orchestrator import TeamCall, run_team
+
+__all__ = ["TeamCall", "run_team"]

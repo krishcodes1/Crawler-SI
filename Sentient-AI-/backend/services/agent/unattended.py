@@ -372,6 +372,11 @@ def taint_refusal(
         return None
     if reason is None:
         return None
+    if run.origin.startswith(TEAM_ORIGIN_PREFIX):
+        return (
+            "Skipped: this part of the task only opens links and searches from what you "
+            f"asked for, and {reason}."
+        )
     return (
         f"Skipped: this {_kind(run)} only opens links and searches from what you wrote "
         f"when you set it up, and {reason}."

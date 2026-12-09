@@ -558,6 +558,11 @@ class AgentResponse:
     # Why an unattended turn (services.agent.unattended) ended early: "budget"
     # when its estimated cost reached the run's max_usd before a model call.
     unattended_stop: Optional[str] = None
+    # The agent team's summary (services/agent/team/orchestrator.py) when a
+    # team answered this turn, and its exact cost (every call priced on its
+    # own model); None for a single-agent turn.
+    team: Optional[dict[str, Any]] = None
+    cost_usd: Optional[float] = None
 
 
 @dataclass
@@ -2303,6 +2308,9 @@ class AgentRuntime:
         # The bound once the turn has driven the browser or the desktop
         # (is_task_tool), while its extra rounds cost under TASK_MAX_USD.
         self._max_task_tool_rounds: int = int(getattr(config, "MAX_TASK_TOOL_ROUNDS", 30) or 30)
+        # The agent_team switch and its settings (use_team_settings); None:
+        # every turn is answered by the single agent.
+        self._team_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
 
     # Cap on cached per-user provider instances (see _provider_cache).
     _PROVIDER_CACHE_MAX = 32
@@ -3774,12 +3782,51 @@ class AgentRuntime:
         provider lease only; neither turn reads or fills the replay cache.
         ``taint_seed`` is what the team's workers read: it joins the taint
         corpus and the standing-consent tripwire before the first call.
+        Any other turn may be answered by the team instead of the loop below
+        while the capability is on (``use_team_settings``,
+        ``_team_settings_for``); the response then carries ``team`` and
+        ``cost_usd``.
         """
         if stop_mark is None:
             stop_mark = agent_cancel.mark(user_id)
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
         with agent_cancel.watching(user_id, stop_mark):
+            # The agent team (services/agent/team) may answer a bigger
+            # request instead of this loop; None from it means "go direct".
+            team_settings = await self._team_settings_for(
+                messages,
+                team_member=team_member or scripted is not None,
+                approved_step=approved_step,
+                tutor=tutor,
+                unattended=unattended,
+            )
+            if team_settings is not None:
+                from services.agent.team.orchestrator import TeamCall, run_team
+
+                answer = await run_team(
+                    self,
+                    TeamCall(
+                        messages=messages,
+                        tools=tools,
+                        user_id=user_id,
+                        stop_mark=stop_mark,
+                        conversation_id=conversation_id,
+                        llm_provider=llm_provider,
+                        llm_model=llm_model,
+                        memory_block=memory_block,
+                        event_sink=event_sink,
+                        permissions_text=permissions_text,
+                        task_id=task_id,
+                        usage_sink=usage_sink,
+                        channel=channel,
+                        unattended=unattended,
+                        tutor=tutor,
+                    ),
+                    team_settings,
+                )
+                if answer is not None:
+                    return answer
             # The pair first: what the system prompt says may depend on
             # which provider the turn runs on.
             turn_provider, turn_model = await self._select_provider(llm_provider, llm_model)
@@ -3844,6 +3891,43 @@ class AgentRuntime:
                 )
         response.provider, response.model = turn_provider, turn_model
         return response
+
+    def use_team_settings(
+        self, read: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]]
+    ) -> None:
+        """Wire the agent_team switch and its settings (main.py): *read*
+        returns the settings while the capability is on, None while it is off.
+        A read that raises counts as off."""
+        self._team_settings = read
+
+    async def _team_settings_for(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        team_member: bool,
+        approved_step: Optional[ApprovedStep],
+        tutor: Optional[TutorTurn],
+        unattended: Optional[UnattendedRun],
+    ) -> Optional[Mapping[str, Any]]:
+        """The agent_team settings when the team may answer this turn, else
+        None: never a turn resuming after an approval, a team member's or
+        apply turn, an errand, a turn in tutor mode (a course lock the
+        newest message names engages here, as begin_turn would a moment
+        later), or while the capability is off or unreadable."""
+        if (
+            self._team_settings is None
+            or team_member
+            or approved_step is not None
+            or (unattended is not None and unattended.errand)
+            or (tutor is not None and tutor_hooks.begin_turn(tutor, messages) is not None)
+        ):
+            return None
+        try:
+            settings = await self._team_settings()
+        except Exception as exc:
+            logger.warning("team_settings_unreadable", error_type=type(exc).__name__)
+            return None
+        return settings if isinstance(settings, Mapping) else None
 
     def use_personal_details_gate(self, gate: Optional[Callable[[], Awaitable[bool]]]) -> None:
         """Wire the owner's "Hide personal details from the AI provider"
@@ -6029,6 +6113,9 @@ class AgentRuntime:
                     {"tool_name": ba.tool_name, "reason": ba.reason, "policy": ba.policy}
                     for ba in response.blocked_actions
                 ],
+                # The agent team's summary and exact cost; None without a team.
+                "team": response.team,
+                "cost_usd": response.cost_usd,
             },
         }
 
@@ -6545,8 +6632,16 @@ class AgentRuntime:
         untrusted envelope tool results come back in, closed by *closing*:
         how data an unattended run starts with (a trigger's facts) reaches
         the model, never outside the fence."""
+        return self.untrusted_data_blocks({name: data}, closing)
+
+    def untrusted_data_blocks(self, blocks: Mapping[str, Any], closing: str) -> dict[str, Any]:
+        """``untrusted_data_message`` with one fenced block per entry, each
+        under its own size cap (the agent team's results, one per part)."""
         wrapped = self._wrap_tool_results(
-            [{"tool_call_id": name, "name": name, "result": redact_binary_for_model(data)}],
+            [
+                {"tool_call_id": name, "name": name, "result": redact_binary_for_model(data)}
+                for name, data in blocks.items()
+            ],
             closing=closing,
         )
         return {"role": "user", "content": wrapped}

@@ -522,6 +522,11 @@ _EVENT_STATUS: dict[str, AuditStatus] = {
     "trigger_resumed": AuditStatus.approved,
     "trigger_deleted": AuditStatus.approved,
 
+    # The agent team started and finished a task (services/agent/team):
+    # ids, counts, statuses and cost only.
+    "team_task_started": AuditStatus.approved,
+    "team_task_finished": AuditStatus.approved,
+
     # top10:permission_tiers
     # A 7-day low-risk grant was made from a card or taken back, and a
     # connection's or the account's permission tier changed

@@ -24,7 +24,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Coroutine
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Protocol, Sequence, TypeVar
@@ -90,6 +90,7 @@ from services.agent.permission_grants import (
 from services.agent.prompt_guard import _INVISIBLE_CHARS as _HIDDEN_CHARS
 from services.agent.prompt_guard import PromptGuard as InjectionScanEngine
 from services.agent.prompt_guard import _HiddenMarkupScanner
+from services.agent.failover import Cooldowns, backup_pair
 from services.agent.taint import TaintTracker
 from services.agent import turn_context
 from services.agent.unattended import (
@@ -504,6 +505,16 @@ class _WeeklyRun:
     arguments: dict[str, Any]
 
 
+@dataclass
+class _Failover:
+    """One direct turn's way out when its model fails (model_failover): the
+    backup pair, cleared once the turn has used it, and the stack the
+    backup's lease is held on until the turn ends."""
+
+    backup: Optional[tuple[str, str]]
+    leases: AsyncExitStack
+
+
 @dataclass()
 class BlockedAction:
     """An action that was blocked by security policy."""
@@ -560,7 +571,8 @@ class AgentResponse:
     unattended_stop: Optional[str] = None
     # The agent team's summary (services/agent/team/orchestrator.py) when a
     # team answered this turn, and its exact cost (every call priced on its
-    # own model); None for a single-agent turn.
+    # own model); None for a single-agent turn, unless it failed over to a
+    # backup model (model_failover) and so ran on two pairs.
     team: Optional[dict[str, Any]] = None
     cost_usd: Optional[float] = None
 
@@ -2358,6 +2370,11 @@ class AgentRuntime:
         # The agent_team switch and its settings (use_team_settings); None:
         # every turn is answered by the single agent.
         self._team_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
+        # The model_failover settings (use_failover_settings); None: a failed
+        # model call ends the turn. The cooldowns are this process's, shared
+        # by every turn: a pair that just failed rests before turns try it.
+        self._failover_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
+        self._cooldowns = Cooldowns()
 
     # Cap on cached per-user provider instances (see _provider_cache).
     _PROVIDER_CACHE_MAX = 32
@@ -2562,8 +2579,10 @@ class AgentRuntime:
         """Forget every cached provider (the owner changed a key or the
         default). The next turn rebuilds from the settings source; turns
         already running finish on the instance they hold, which is closed
-        when they end."""
+        when they end. Every model's rest ends too (model_failover): a
+        refused key may just have been replaced."""
         self._provider_generation += 1
+        self._cooldowns.clear()
         providers = list(self._provider_cache.values())
         self._provider_cache.clear()
         for provider in providers:
@@ -3886,6 +3905,25 @@ class AgentRuntime:
             # The pair first: what the system prompt says may depend on
             # which provider the turn runs on.
             turn_provider, turn_model = await self._select_provider(llm_provider, llm_model)
+            # The owner's backup pair (model_failover), for a turn the team
+            # does not run: its members keep the team's own tier handling.
+            backup = (
+                None if team_member or scripted is not None
+                else await self._backup_for((turn_provider, turn_model))
+            )
+            if (
+                backup is not None
+                and self._cooldowns.cooling((turn_provider, turn_model))
+                and not self._cooldowns.cooling(backup)
+                and await self._builds(backup)
+            ):
+                # The pair failed moments ago and is resting: this turn runs
+                # on the backup from its first call. Logged, never shown.
+                logger.info(
+                    "model_failover_resting_primary",
+                    provider=turn_provider, model=turn_model, backup_provider=backup[0], backup_model=backup[1],
+                )
+                (turn_provider, turn_model), backup = backup, None
             # Read once per turn: contact details become placeholders for a
             # cloud provider while the owner's switch is on (the floor for
             # keys, card and ID numbers applies whatever it says).
@@ -3920,6 +3958,8 @@ class AgentRuntime:
                     nullcontext(scripted) if scripted is not None
                     else self._lease(turn_provider, turn_model)
                 ) as provider,
+                # Holds the backup's lease once a failover takes it.
+                AsyncExitStack() as leases,
                 bind_egress(ModelEgress(privacy)),
                 # top10:video_transcripts. _run_turn binds the turn's model
                 # (services/agent/turn_context.py); undone here however the
@@ -3945,8 +3985,10 @@ class AgentRuntime:
                     taint_seed=taint_seed,
                     no_replay=team_member or scripted is not None,
                     shared_consent=consent if scripted is not None else None,
+                    failover=_Failover(backup, leases) if backup is not None else None,
                 )
-        response.provider, response.model = turn_provider, turn_model
+        # The pair the turn's last model call ran on (a failover moves it).
+        response.provider, response.model = usage_sink.provider, usage_sink.model
         return response
 
     def use_team_settings(
@@ -3956,6 +3998,61 @@ class AgentRuntime:
         returns the settings while the capability is on, None while it is off.
         A read that raises counts as off."""
         self._team_settings = read
+
+    def use_failover_settings(
+        self, read: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]]
+    ) -> None:
+        """Wire the model_failover switch and its settings (main.py): *read*
+        returns them while the capability is on, None while it is off. Read
+        once per turn; a read that raises counts as off."""
+        self._failover_settings = read
+
+    async def _backup_for(self, primary: tuple[str, str]) -> Optional[tuple[str, str]]:
+        """The backup pair a turn on *primary* may fail over to
+        (services/agent/failover.backup_pair), or None."""
+        if self._failover_settings is None:
+            return None
+        try:
+            settings = await self._failover_settings()
+        except Exception as exc:
+            logger.warning("failover_settings_unreadable", error_type=type(exc).__name__)
+            return None
+        return backup_pair(primary, settings) if isinstance(settings, Mapping) else None
+
+    async def _builds(self, pair: tuple[str, str]) -> bool:
+        """Whether a provider for *pair* can be had: a key is held for it and
+        it builds (ProviderNotConfigured or ProviderError otherwise)."""
+        try:
+            await self._provider_for(*pair)
+        except ProviderError:
+            return False
+        return True
+
+    async def _fail_over(
+        self, failover: Optional[_Failover], pair: tuple[str, str], error: ProviderError
+    ) -> Optional[tuple[LLMProvider, str, str]]:
+        """After the model call on *pair* failed with *error*: rest the pair
+        and, when the turn has a backup that is not resting and can be built,
+        lease it for the rest of the turn and return (provider, name, model)
+        to ask the same call again on. None leaves the error to surface.
+        Only once a turn; never with a tool call, which already ran or not."""
+        if failover is None:
+            return None
+        rest = self._cooldowns.failed(pair, error)
+        backup, failover.backup = failover.backup, None
+        if backup is None or self._cooldowns.cooling(backup):
+            return None
+        try:
+            provider = await failover.leases.enter_async_context(self._lease(*backup))
+        except ProviderError as exc:  # ProviderNotConfigured: no key for the backup
+            logger.info("model_failover_unavailable", backup_provider=backup[0], error_type=type(exc).__name__)
+            return None
+        logger.warning(
+            "model_failover",
+            provider=pair[0], model=pair[1], status=error.status_code, rest_s=rest,
+            backup_provider=backup[0], backup_model=backup[1],
+        )
+        return provider, backup[0], backup[1]
 
     async def _team_settings_for(
         self,
@@ -4204,9 +4301,16 @@ class AgentRuntime:
         taint_seed: Sequence[Any] = (),
         no_replay: bool = False,
         shared_consent: Optional[StandingConsent] = None,
+        failover: Optional[_Failover] = None,
     ) -> AgentResponse:
         """The body of :meth:`chat`: scanning, context management and the
-        bounded tool loop, on a provider the caller holds a lease on."""
+        bounded tool loop, on a provider the caller holds a lease on.
+
+        ``failover`` is the turn's backup (model_failover): a model call that
+        fails moves the rest of the turn to it once (``_fail_over``), and
+        from then on ``provider``, ``turn_provider`` and ``turn_model`` name
+        the backup, so each later call is priced, budgeted and reported on
+        the pair that ran it."""
         loaded = loaded_tools if loaded_tools is not None else LoadedTools()
 
         async def emit(event: dict[str, Any]) -> None:
@@ -4425,18 +4529,25 @@ class AgentRuntime:
         # (None on any other provider) and a recorder that adds the nested
         # call's usage here. chat() undoes the binding when the turn ends.
         turn_meter = turn_context.UsageMeter()
-        turn_context.bind(
-            turn_context.TurnModel(
-                provider=turn_provider,
-                model=turn_model,
-                read_video_url=turn_context.video_reader_of(provider, turn_provider),
-                record_usage=lambda usage: turn_meter.add(
-                    total_usage, usage, estimate_usd(usage, turn_provider, turn_model)
-                ),
-                usd_left=turn_meter.left_of(unattended.max_usd if unattended is not None else None),
-                search_web=turn_context.web_searcher_of(provider, turn_provider),
+
+        def bind_turn_model() -> None:
+            # Again after a failover: nested calls then use the backup.
+            turn_context.bind(
+                turn_context.TurnModel(
+                    provider=turn_provider,
+                    model=turn_model,
+                    read_video_url=turn_context.video_reader_of(provider, turn_provider),
+                    record_usage=lambda usage: turn_meter.add(
+                        total_usage, usage, estimate_usd(usage, turn_provider, turn_model)
+                    ),
+                    usd_left=turn_meter.left_of(unattended.max_usd if unattended is not None else None),
+                    search_web=turn_context.web_searcher_of(provider, turn_provider),
+                )
             )
-        )
+
+        bind_turn_model()
+        # Set once a failed model call moved the turn to its backup.
+        failed_over = False
 
         # One id per task, carried across approval and handoff resumes so the
         # browser toolkit's caps never reset mid-task (spec §10).
@@ -4518,11 +4629,14 @@ class AgentRuntime:
         # This used to be decided once from the tools the turn could use, so
         # with the browser switched on every call of every chat ran with
         # thinking off.
-        browser_step_kwargs: dict[str, Any] = (
-            {"thinking_budget": int(getattr(self._config, "GEMINI_THINKING_BUDGET", 0))}
-            if getattr(provider, "supports_thinking_budget", False)
-            else {}
-        )
+        def thinking_kwargs(model: LLMProvider) -> dict[str, Any]:
+            return (
+                {"thinking_budget": int(getattr(self._config, "GEMINI_THINKING_BUDGET", 0))}
+                if getattr(model, "supports_thinking_budget", False)
+                else {}
+            )
+
+        browser_step_kwargs = thinking_kwargs(provider)
         # A turn resumed after an approved browser step starts by reading
         # that step's result, which is a browser round.
         complete_kwargs: dict[str, Any] = (
@@ -4594,24 +4708,60 @@ class AgentRuntime:
                 break
 
             allow_tools = bool(tool_schemas) and rounds_used < round_budget() and not repeat_stopped
+            request: dict[str, Any] = {
+                "messages": messages,
+                "tools": tool_schemas if allow_tools else None,
+            }
             try:
                 llm_response: LLMResponse = await self._provider_complete(
-                    provider,
-                    messages=messages,
-                    tools=tool_schemas if allow_tools else None,
-                    **complete_kwargs,
+                    provider, **request, **complete_kwargs
                 )
-            except ProviderError:
-                # A model call that failed after the owner pressed Stop (a
-                # Gemini retry the Stop cut short) ends the turn as stopped:
-                # stopping is what they asked for, so it is no error.
-                if not agent_cancel.is_cancelled(user_id):
-                    raise
-                final_content = await self._end_stopped_turn(
-                    emit, user_id, ran=calls_ran, skipped=[]
+            except ProviderError as error:
+                # A failed call moves the turn to its backup once (never
+                # after a Stop): the same call is asked again there, and the
+                # backup runs the rest of the turn. Should the backup fail
+                # too, the owner reads their own model's error.
+                switched = (
+                    None if agent_cancel.is_cancelled(user_id)
+                    else await self._fail_over(failover, (turn_provider, turn_model), error)
                 )
-                stopped = True
-                break
+                if switched is not None:
+                    provider, turn_provider, turn_model = switched
+                    failed_over = True
+                    bind_turn_model()
+                    complete_kwargs = thinking_kwargs(provider) if complete_kwargs else {}
+                    browser_step_kwargs = thinking_kwargs(provider)
+                    try:
+                        llm_response = await self._provider_complete(
+                            provider, **request, **complete_kwargs
+                        )
+                        # The reply now names the backup (chat reads this),
+                        # and no model id the primary reported.
+                        served_model = ""
+                        if usage_sink is not None:
+                            usage_sink.provider, usage_sink.model = turn_provider, turn_model
+                            usage_sink.served_model = ""
+                    except ProviderError as again:
+                        self._cooldowns.failed((turn_provider, turn_model), again)
+                        logger.warning("model_failover_backup_failed", status=again.status_code)
+                        if not agent_cancel.is_cancelled(user_id):
+                            raise error from None
+                        switched = None
+                if switched is None:
+                    # A model call that failed after the owner pressed Stop
+                    # (a Gemini retry the Stop cut short) ends the turn as
+                    # stopped: stopping is what they asked for, so it is no
+                    # error.
+                    if not agent_cancel.is_cancelled(user_id):
+                        raise
+                    final_content = await self._end_stopped_turn(
+                        emit, user_id, ran=calls_ran, skipped=[]
+                    )
+                    stopped = True
+                    break
+            if failover is not None:
+                # A call that worked ends its pair's failure streak.
+                self._cooldowns.succeeded((turn_provider, turn_model))
             for k, v in llm_response.usage.items():
                 total_usage[k] = total_usage.get(k, 0) + v
             served_model = llm_response.served_model or served_model
@@ -5778,6 +5928,9 @@ class AgentRuntime:
             served_model=served_model,
             stopped=stopped,
             unattended_stop=unattended_stop,
+            # After a failover the calls ran on two pairs: the meter priced
+            # each on its own, the usage alone could not be.
+            cost_usd=turn_meter.usd if failed_over else None,
         )
 
     async def _create_card_unless_stopped(

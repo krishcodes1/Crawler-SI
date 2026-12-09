@@ -750,6 +750,16 @@ async def wire_services(
 
     app.state.agent_runtime.use_team_settings(_team_settings)
 
+    # Model failover (services/agent/failover.py): the backup provider and
+    # model while "model_failover" is on, None while it is off; read once per
+    # turn (the installation service caches).
+    async def _failover_settings():
+        if "model_failover" not in await installation.enabled_keys():
+            return None
+        return await installation.capability_settings("model_failover")
+
+    app.state.agent_runtime.use_failover_settings(_failover_settings)
+
     # top10:file_extraction
     # Documents: the executor built the files toolkit (the parser sandbox,
     # the opened-document registry and the encrypted upload store). The

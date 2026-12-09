@@ -224,3 +224,39 @@ describe("CapabilitySettings agent_team", () => {
     expect(screen.getByLabelText("Background task limit (USD)")).toHaveValue(0.15);
   });
 });
+
+describe("CapabilitySettings model_failover", () => {
+  const failover = (settings?: Record<string, unknown>): CapabilityStatus => ({
+    ...CAPS[3],
+    key: "model_failover",
+    label: "Switch to a backup AI when yours fails",
+    settings,
+  });
+
+  it("shows the backup fields as None when blank and saves a provider name", () => {
+    const onChange = vi.fn();
+    render(
+      <CapabilitySettings
+        item={failover({ fallback_provider: "", fallback_model: "" })}
+        editable
+        onChange={onChange}
+      />,
+    );
+    const provider = screen.getByLabelText("Backup provider");
+    expect(provider).toHaveAttribute("placeholder", "None (e.g. anthropic)");
+    expect(screen.getByLabelText("Backup model")).toHaveAttribute("placeholder", "None");
+    fireEvent.change(provider, { target: { value: "anthropic" } });
+    fireEvent.blur(provider);
+    expect(onChange).toHaveBeenCalledWith({ fallback_provider: "anthropic" });
+  });
+
+  it("refuses a model name the server would reject", () => {
+    const onChange = vi.fn();
+    render(<CapabilitySettings item={failover()} editable onChange={onChange} />);
+    const model = screen.getByLabelText("Backup model");
+    fireEvent.change(model, { target: { value: "claude haiku" } });
+    fireEvent.blur(model);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+});

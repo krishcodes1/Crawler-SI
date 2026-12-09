@@ -238,7 +238,7 @@ Top10 wave 1 integration (`test_top10_wave1_integration.py`): where the merged s
 
 - `Brand.tsx` — logo/wordmark variants.
 - `CapabilityList.tsx` — renders capability switches (on/blocked-with-fix/blocked-until-installed/off) for Setup and Settings; with an `onSettingsChange` handler (Settings only) it renders `CapabilitySettings` under a switch.
-- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents) and runs per 24 hours, `video_transcripts`' minutes per request and per day and days kept, and `knowledge_base`'s per-person limits.
+- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents) and runs per 24 hours, `video_transcripts`' minutes per request and per day and days kept, `knowledge_base`'s per-person limits, `agent_team`'s limits and model names, and `model_failover`'s backup provider and model (text fields).
 - `ChatComposer.tsx` — message input: text, image attach/paste/drag.
 - `ConfirmDialog.tsx` — branded async `window.confirm()` replacement, focus-trapped.
 - `ErrorBoundary.tsx` — top-level React error boundary.
@@ -711,3 +711,14 @@ tool_rule_builtins (0031)`.
   (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and the turn closes like the
   round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. `browser.*`, `desktop.*` and
   `screen.*` are not counted. Tests: `test_tool_repeat_runtime.py`.
+- Model failover (capability `model_failover`, on, low risk; settings `fallback_provider` and
+  `fallback_model`, both blank = off): `backend/services/agent/failover.py` (`backup_pair`: both
+  settings, a different pair, never a cloud backup for an Ollama turn; `Cooldowns`: a pair rests
+  exactly `retry_after`, 600 s after HTTP 401/402/403, else 60 s then 300 s on a repeat within
+  300 s; a success clears it, and `invalidate_providers` (a key or default changed) clears them all). `runtime.py`: `use_failover_settings` (wired in `main.py`),
+  `_backup_for`, `_builds`, `_fail_over`; `chat` sends a turn whose pair is resting straight to the
+  backup, and `_run_turn` asks a failed model call again on the backup once (lease held on the
+  turn's `AsyncExitStack`), then runs the rest of the turn there. The response names the pair that
+  ran last and carries `cost_usd` (each call priced on its own pair) after a failover. Team member
+  and apply turns, and `complete_once`, never fail over. Frontend: the `model_failover` group in
+  `CapabilitySettings.tsx`. Tests: `test_model_failover.py`, `CapabilitySettings.test.tsx`.

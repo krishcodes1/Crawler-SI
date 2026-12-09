@@ -87,6 +87,9 @@ from services.capabilities import skills
 # Agent team: a checked master, workers and checker for bigger requests.
 from services.capabilities import agent_team
 
+# Model failover: a backup provider and model when the turn's model fails.
+from services.capabilities import model_failover
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -159,6 +162,8 @@ REGISTRY: tuple[Capability, ...] = (
     skills.CAPABILITY,
     # Agent team (on; a policy switch with budgets and model overrides).
     agent_team.CAPABILITY,
+    # Model failover (on; a policy switch whose backup pair starts blank).
+    model_failover.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -204,6 +209,8 @@ _SETTINGS_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
     calendar_errands.KEY: calendar_errands.CALENDAR_ERRANDS_SETTINGS_DEFAULTS,
     # Agent team: budgets in cents and the three optional model names.
     agent_team.KEY: agent_team.TEAM_SETTINGS_DEFAULTS,
+    # Model failover: the backup provider and model ("" = no failover).
+    model_failover.KEY: model_failover.FAILOVER_SETTINGS_DEFAULTS,
 }
 
 

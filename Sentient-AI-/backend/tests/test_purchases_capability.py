@@ -148,6 +148,8 @@ def test_settings_defaults_are_the_purchase_caps_and_nothing_else():
         "calendar_errands",
         # The agent team's budgets and model overrides.
         "agent_team",
+        # The model failover's backup provider and model.
+        "model_failover",
     }
     for key in registry.keys():
         if key not in with_settings:

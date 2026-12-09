@@ -2,8 +2,9 @@
  * CapabilitySettings: the per-capability settings under a Permissions row — the spending caps of
  * `purchases`, the shared budgets of `scheduled_tasks`, the minutes and days of
  * `video_transcripts`, the per-person limits of `knowledge_base` and the security checks' caps
- * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`) and the agent team's
- * (`agent_team`) two spending limits and three model names — each field saved on blur.
+ * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`), the agent team's
+ * (`agent_team`) two spending limits and three model names, and the backup provider and model of
+ * `model_failover` — each field saved on blur.
  *
  * Why it exists: Turning a capability on is only half of the decision; how much it may spend or
  * keep is the other half and belongs right under that switch, where the messages that say "the
@@ -28,6 +29,8 @@ interface SettingField {
    * response that predates them. */
   fallback: number | string;
   unit: Unit;
+  /** What an empty text field says it means (default "Automatic"). */
+  placeholder?: string;
 }
 
 interface SettingsGroup {
@@ -43,8 +46,9 @@ interface SettingsGroup {
 // (services/capabilities/mail_scam_scan.py), SCAM_CHECK_SETTINGS_DEFAULTS
 // (services/capabilities/scam_check.py), LINK_REPUTATION_SETTINGS_DEFAULTS
 // (services/capabilities/link_reputation.py) and FILE_REPUTATION_SETTINGS_DEFAULTS
-// (services/capabilities/file_reputation.py), and AGENT_TEAM_SETTINGS_DEFAULTS
-// (services/capabilities/agent_team.py).
+// (services/capabilities/file_reputation.py), AGENT_TEAM_SETTINGS_DEFAULTS
+// (services/capabilities/agent_team.py) and FAILOVER_SETTINGS_DEFAULTS
+// (services/capabilities/model_failover.py).
 const SETTINGS: Record<string, SettingsGroup> = {
   purchases: {
     fields: [
@@ -167,6 +171,22 @@ const SETTINGS: Record<string, SettingsGroup> = {
       "Most of a team's spend is its workers; each limit is the most one task may cost. Leave a " +
       "model blank for Automatic, which picks a model from your provider for that tier.",
   },
+  model_failover: {
+    fields: [
+      {
+        key: "fallback_provider",
+        label: "Backup provider",
+        fallback: "",
+        unit: "text",
+        placeholder: "None (e.g. anthropic)",
+      },
+      { key: "fallback_model", label: "Backup model", fallback: "", unit: "text", placeholder: "None" },
+    ],
+    note:
+      "Fill in both to turn this on. The backup needs its own key in Settings. After a failure, " +
+      "Crawler waits a while before trying your main AI service again. A local Ollama model " +
+      "never switches to an online service.",
+  },
 };
 
 // The server's bounds (SETTING_MIN / SETTING_MAX), in each unit.
@@ -176,7 +196,7 @@ const BOUNDS: Record<Unit, string> = {
   usd: "Enter a whole number of dollars between $1 and $10,000.",
   cents: "Enter an amount between $0.01 and $100.00.",
   count: "Enter a whole number from 1 to 10,000.",
-  text: "Use letters, digits and . _ : / - only (100 characters at most), or leave blank for Automatic.",
+  text: "Use letters, digits and . _ : / - only (100 characters at most), or leave it blank.",
 };
 const MODEL_NAME = /^[A-Za-z0-9._:/-]{0,100}$/;
 
@@ -271,7 +291,7 @@ function SettingInput({ field, stored, editable, onCommit }: SettingInputProps) 
         <input
           id={id}
           {...(text
-            ? { type: "text", placeholder: "Automatic", maxLength: 200, spellCheck: false }
+            ? { type: "text", placeholder: field.placeholder ?? "Automatic", maxLength: 200, spellCheck: false }
             : {
                 type: "number",
                 inputMode: field.unit === "count" ? "numeric" : "decimal",

@@ -1,7 +1,7 @@
 """Runs the Telegram bot: long-polls updates, serves only the linked
 Telegram account, turns its messages into agent turns (short progress
-lines while one runs, each reply ending with that turn's token and cost
-line), handles /stop, links accounts by one-time code, pushes approval
+message while one runs, edited in place and deleted when the reply goes,
+each reply ending with that turn's token and cost line), handles /stop, links accounts by one-time code, pushes approval
 cards, and applies Approve/Deny presses through the shared decision
 pipeline.
 
@@ -2226,13 +2226,29 @@ class TelegramService:
         await self._send_reply(chat_id, reply, outcome, notes)
 
     def _turn_progress(self, chat_id: int) -> TurnProgress:
-        """Progress lines (services/notifications/progress.py) for one turn,
-        sent to *chat_id* silently, so they never buzz the phone."""
-        return TurnProgress(
-            lambda line: self._api(
-                "sendMessage", chat_id=chat_id, text=line, disable_notification=True
+        """One turn's progress (services/notifications/progress.py) as one
+        message in *chat_id*: sent silently, so it never buzzes the phone,
+        edited in place as the turn goes on and deleted once the reply goes.
+        ``_api`` answers None on any failure, which progress.py logs."""
+
+        async def send(text: str) -> Optional[int]:
+            sent = await self._api(
+                "sendMessage", chat_id=chat_id, text=text, disable_notification=True
             )
-        )
+            message_id = sent.get("message_id") if isinstance(sent, dict) else None
+            return message_id if isinstance(message_id, int) else None
+
+        async def edit(message_id: int, text: str) -> bool:
+            edited = await self._api(
+                "editMessageText", chat_id=chat_id, message_id=message_id, text=text
+            )
+            return edited is not None
+
+        async def delete(message_id: int) -> bool:
+            deleted = await self._api("deleteMessage", chat_id=chat_id, message_id=message_id)
+            return deleted is not None
+
+        return TurnProgress(send, edit=edit, delete=delete)
 
     async def _send_reply(
         self, chat_id: int, text: str, outcome: dict[str, Any], notes: str = ""

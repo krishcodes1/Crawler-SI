@@ -10,7 +10,7 @@ user's Slack connector. SlackManager (slack_manager.py) starts one channel per
 active Slack connector that has an app-level token.
 
 External service: the Slack Web API (auth.test, apps.connections.open,
-conversations.open, chat.postMessage, chat.update) through the Slack connector's
+conversations.open, chat.postMessage, chat.update, chat.delete) through the Slack connector's
 armed, DNS-pinned client (policy key "slack"), and the Socket Mode WebSocket
 (the Slack connector's ws_hosts), dialled at the address the WebSocket policy
 validated. Depends on services/connectors/slack.py (HTTP, error mapping, the one
@@ -1317,7 +1317,31 @@ class SlackChannel:
             raise
 
     def _progress(self, channel: str) -> TurnProgress:
-        return TurnProgress(lambda line: self._post_text(channel, line))
+        """A turn's progress (progress.py) as one DM message: posted, edited
+        in place with chat.update, deleted with chat.delete once the reply
+        goes. The text is escaped and masked as every post is."""
+
+        async def send(text: str) -> Optional[str]:
+            posted = await self._post_text(channel, text)
+            ts = posted.get("ts") if isinstance(posted, dict) else None
+            return ts if isinstance(ts, str) else None
+
+        async def edit(ts: str, text: str) -> bool:
+            text = secret_text.mask_text(slack_escape(text), channel="slack")[0]
+            body = {"channel": channel, "ts": ts, "text": text}
+            await self._connector._call(
+                "chat.update", http="POST", json_body=body, action="progress"
+            )
+            return True
+
+        async def delete(ts: str) -> bool:
+            body = {"channel": channel, "ts": ts}
+            await self._connector._call(
+                "chat.delete", http="POST", json_body=body, action="progress"
+            )
+            return True
+
+        return TurnProgress(send, edit=edit, delete=delete)
 
     async def _send_reply(self, channel: str, reply: str, outcome: dict[str, Any]) -> None:
         """Send *reply*, the turn notes (_turn_notes) and the turn's usage

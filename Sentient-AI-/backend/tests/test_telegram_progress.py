@@ -1,9 +1,12 @@
-"""Tests for the progress lines a Telegram turn posts while it runs: the phrase
-each tool call earns, the pacing (grace period, one line per interval, no
-repeats, a cap per turn, the reply at least a second after the last line),
-that a parked approval earns no line, that a URL reaches the chat as its host
-only, that a failing or hung send never touches the turn or its final reply,
-and that a chat callback written without ``on_event`` still answers.
+"""Tests for the progress a Telegram turn posts while it runs: the phrase each
+tool call earns, the pacing of a channel that cannot edit (grace period, one
+line per interval, no repeats, a cap per turn, the reply at least a second
+after the last line), that on Telegram the steps are one message edited in
+place and deleted after the reply (the edited message's own pacing is in
+test_progress_edits.py), that a parked approval earns no line, that a URL
+reaches the chat as its host only, that a failing or hung send never touches
+the turn or its final reply, and that a chat callback written without
+``on_event`` still answers.
 
 Why it exists: The lines go to a phone from events the model can steer; these
 tests pin that every line is fixed text plus at most a hostname, and that the
@@ -561,15 +564,37 @@ def _progress_sends(api: FakeTelegramAPI) -> list[dict[str, Any]]:
     return [p for p in api.sent_messages() if p.get("disable_notification")]
 
 
+class EditingAPI(FakeTelegramAPI):
+    """Telegram answering each sent message with its id, as the real API
+    does, so the progress message can be edited and deleted."""
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendMessage"):
+            payload = json.loads(request.content or b"{}")
+            self.calls.append(("sendMessage", payload))
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.calls)}})
+        return super().handler(request)
+
+
+async def _until(done) -> None:
+    for _ in range(400):
+        if done():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("never happened")
+
+
 @pytest.mark.asyncio
 async def test_a_real_turn_reports_its_steps_and_then_the_unchanged_reply(
-    session_factory, telegram_api, clock
+    session_factory, monkeypatch, clock
 ):
     """Runtime → chat applier → TelegramService, end to end: each tool takes
-    five (fake) seconds, so every step earns its line."""
+    five (fake) seconds, so every step earns its line, in one message edited
+    in place and deleted once the reply has gone."""
     from api.routes.agent import build_chat_applier
     from main import app
 
+    telegram_api = _install(monkeypatch, EditingAPI())
     await _link(session_factory, "tg-progress-e2e@example.com", 4242)
 
     class TimedExecutor(RecordingExecutor):
@@ -603,9 +628,20 @@ async def test_a_real_turn_reports_its_steps_and_then_the_unchanged_reply(
         app.state._state.update(saved)
         await service._client.aclose()
 
-    texts = [m["text"] for m in telegram_api.sent_messages()]
-    assert texts[:-1] == ["Searching the web…", "Opening canvas.nyit.edu…", "Taking a screenshot…"]
-    assert all("abc123" not in t and "/courses" not in t for t in texts[:-1])
+    (sent,) = _progress_sends(telegram_api)
+    assert sent["text"] == "Searching the web…"
+    progress_id = telegram_api.calls.index(("sendMessage", sent)) + 1
+    edits = [p for m, p in telegram_api.calls if m == "editMessageText"]
+    assert [e["text"] for e in edits] == [
+        "Searching the web…\nOpening canvas.nyit.edu…",
+        "Searching the web…\nOpening canvas.nyit.edu…\nTaking a screenshot…",
+    ]
+    shown = [sent["text"], *(e["text"] for e in edits)]
+    assert all("abc123" not in t and "/courses" not in t for t in shown)
+    for line in [sent, *edits]:
+        assert line["chat_id"] == 4242
+        assert line["link_preview_options"] == {"is_disabled": True}
+    assert all(e["message_id"] == progress_id for e in edits)
     # The final reply is the model's answer exactly as before (then its cost
     # line), and it is the last message of the turn: no progress line can
     # land after it.
@@ -613,9 +649,12 @@ async def test_a_real_turn_reports_its_steps_and_then_the_unchanged_reply(
     reply, _, cost = final["text"].rpartition("\n\n")
     assert reply == REPLY and " tokens · " in cost
     assert "disable_notification" not in final
-    for line in _progress_sends(telegram_api):
-        assert line["chat_id"] == 4242
-        assert line["link_preview_options"] == {"is_disabled": True}
+    # ...and the progress message goes once the reply is on its way.
+    await _until(lambda: any(m == "deleteMessage" for m, _ in telegram_api.calls))
+    deleted = [p for m, p in telegram_api.calls if m == "deleteMessage"]
+    assert deleted == [{"chat_id": 4242, "message_id": progress_id}]
+    methods = [m for m, _ in telegram_api.calls]
+    assert methods.index("deleteMessage") > methods.index("editMessageText")
 
 
 @pytest.mark.asyncio
@@ -665,7 +704,8 @@ async def test_failed_progress_sends_never_touch_the_turn(session_factory, monke
     await service._handle_message(telegram_dm(4444, "flights to Miami?"))
     await drain(service, clock)
     failed = [p["text"] for m, p in api.calls if m == "sendMessage-failed"]
-    assert failed == ["Searching the web…", "Opening www.google.com…"]
+    # No message came of the first, so the next step sends again, up to date.
+    assert failed == ["Searching the web…", "Searching the web…\nOpening www.google.com…"]
     assert [m["text"] for m in api.sent_messages()] == [REPLY]
     await service._client.aclose()
 

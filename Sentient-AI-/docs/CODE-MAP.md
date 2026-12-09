@@ -164,7 +164,7 @@ the chat gets what ran and why it stopped, in plain words
 
 - `telegram.py` — long-polling `TelegramService` (the getUpdates offset written to `telegram_offset.json` in the app's data folder once each batch is handled, so a restart does not replay it; `test_telegram_offset.py`): link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
 - `telegram_manager.py` — starts/restarts/stops the poller at runtime as settings change; serializes concurrent apply calls.
-- `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them (2 s grace, one per 4 s, no repeats, 6 per turn, the reply at least 1 s after the last line).
+- `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them. On Telegram and Slack (given `edit` and `delete`): one message per turn after a 2 s grace, edited in place at most every 1.5 s (newest 8 lines of at most 120 characters, a repeat shown as "×2"), deleted once the reply may go, or edited to "Done." when it cannot be (`test_progress_edits.py`). Elsewhere separate lines (2 s grace, one per 4 s, no repeats, 6 per turn). Either way the reply comes at least 1 s after the last send or edit.
 - `reminders.py` — `ReminderService`: delivers due reminders (Telegram when linked).
 - `page_watch.py` — `PageWatchService`: the page-watch sweeper (leased claims, guarded fetch, change alerts on Telegram, error backoff).
 

@@ -22,12 +22,18 @@ export interface User {
 
 export type MemoryCategory = "profile" | "preference" | "project" | "fact";
 export type MemorySource = "user" | "agent";
+/** Where a memory's words came from (backend models/memory.py MemoryOrigin): the owner, the
+ *  assistant, the assistant after reading a page, an email or an app ("untrusted", with
+ *  `origin_detail` naming it), or Crawler itself. */
+export type MemoryOrigin = "owner" | "agent" | "untrusted" | "system";
 
 export interface Memory {
   id: string;
   content: string;
   category: MemoryCategory;
   source: MemorySource;
+  origin: MemoryOrigin;
+  origin_detail: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -45,6 +45,9 @@ from __future__ import annotations
 
 import re
 from typing import Any, Iterable
+from urllib.parse import urlsplit
+
+from services.action_text import app_name
 
 # Indicators an attacker uses to redirect a side effect: where a message
 # goes (recipient), where data is sent (URL/host), or an exact identifier
@@ -260,12 +263,21 @@ class TaintTracker:
         self._indicators: set[str] = set()
         # source -> the object ids its results returned (``_collect_ids``).
         self._object_ids: dict[str, set[str]] = {}
+        # Where the most recent untrusted result came from (``read_place``),
+        # or None while nothing untrusted was read this turn: a memory
+        # proposed now is stored as "untrusted" with it.
+        self.last_read: str | None = None
 
-    def add_result(self, payload: Any, source: str | None = None) -> None:
+    def add_result(
+        self, payload: Any, source: str | None = None, read_from: str | None = None
+    ) -> None:
         """Record an (untrusted) tool result as tainted source material.
         With ``source`` (the connection that returned it), the object ids
         it carries in ``id`` and ``*_id`` fields are remembered for that
-        source (see ``taint_reason``'s ``ref_args``)."""
+        source (see ``taint_reason``'s ``ref_args``). ``read_from`` is where
+        it came from when that was someone else's words (``read_place``)."""
+        if read_from:
+            self.last_read = read_from
         if source:
             _collect_ids(payload, self._object_ids.setdefault(source, set()))
         text = payload if isinstance(payload, str) else _stringify(payload)
@@ -346,6 +358,40 @@ class TaintTracker:
                 snippet = norm[:40] + ("…" if len(norm) > 40 else "")
                 return f"the text '{snippet}' {_COPIED_NOT_YOURS}"
         return None
+
+
+# Tool families whose results are the owner's own records or Crawler's own
+# state, not someone else's words: reading them never makes a memory
+# proposed afterwards "untrusted". Every other family (web, browser, email,
+# calendar, files, MCP apps...) does.
+_OWN_FAMILIES = frozenset(
+    {
+        "memory", "reminders", "schedule", "triggers", "skills", "study", "tutor",
+        "system", "tools", "security",
+    }
+)
+# A result with no page address of its own, named in plain words.
+_PLACES = {"web": "web search results", "browser": "a web page", "desktop": "your screen"}
+_PLACE_CHARS = 120  # memories.origin_detail
+
+
+def read_place(tool_name: str, payload: Any) -> str | None:
+    """Where an untrusted result came from, for a memory proposed after it:
+    the host of its ``url`` ("tips.example.org"), else the app in plain words
+    ("Gmail", "Brave Search", "web search results"). None for the owner's
+    own records (``_OWN_FAMILIES``) and for a result that failed (nothing was
+    read)."""
+    family = tool_name.partition(".")[0].split("__")[0] if isinstance(tool_name, str) else ""
+    if not family or family in _OWN_FAMILIES:
+        return None
+    if isinstance(payload, dict) and payload.get("ok") is False:
+        return None
+    url = payload.get("url") if isinstance(payload, dict) else None
+    try:
+        host = urlsplit(url).hostname if isinstance(url, str) else None
+    except ValueError:
+        host = None
+    return (host or _PLACES.get(family) or app_name(tool_name))[:_PLACE_CHARS]
 
 
 # How deep ``_collect_ids`` looks into a result, and how many ids it keeps

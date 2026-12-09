@@ -100,7 +100,7 @@ the chat gets what ran and why it stopped, in plain words
 - `html_text.py` — readable-text extraction and search-result parsing helpers used by `web.py`.
 - `net.py` — egress guard (SSRF-checked HTTP client) shared by the web tools.
 - `reminders.py` — `reminders.now`/`create`/`list`/`cancel` (the model's clock + scheduling).
-- `memory.py` — `memory.remember`: saves one fact the user stated about themselves, only through its approval card (refuses secrets, duplicates, memory switched off or full).
+- `memory.py` — `memory.remember`: saves one fact the user stated about themselves, only through its approval card (refuses secrets, duplicates, memory switched off or full); stores `origin` "agent", or "untrusted" with the card's runtime-set `_read_from`.
 - `watch.py` — `watch.create`/`list`/`delete`: the owner's page watches (create and delete behind the approval card; the URL is checked against the network policy).
 - `system.py` — capability report tool + `system.install_capability` (fixed argv allowlist installer, e.g. hidden browser).
 - `browser/` — Crawler's own browser (one per user, `session.py`; egress guard `guard.py`; sign-in/2FA handoff `handoff.py`; ARIA outline `snapshot.py`). `actions.py` is `browser.read` (READ; its click, which has no card, only follows a plain link to no order path (an order history aside) or clicks a control outside any form on a page with no total, payment method on file or wallet, `markers.read_click_allowed`, and the guard never lets it, or a handoff the model asked for, open an order step or send anything to an order address; while it clicks, no page script sends anything but a GET), `act.py` is `browser.act` (WRITE, one card per call unless `bind_async` judged it an errand step on the live page (`_errand`: a key that only moves, typing into search, quantity, zip or promo fields, a site search by GET, a plain link, a click or choice whose English words read as no outcome, cart words for a POST button), stored as `_page.errand` with the target's words and the fields' kinds; tied to the page by `_page` (origin, address and outline, for every act, a key press included); `bind_async` puts a masked picture of the page with the target outlined in red on every card, kept in memory and served by `approval_image`, and a money warning from the page's facts; never into a password or card field, never on `http://`, never a click, submit or Enter that pays — the control that would send the form is judged (`markers.pays`): a purchase-worded button, a form holding a card, a POST to an order path, or a button on a page showing an order total next to a payment method on file is `use_checkout`), `checkout/` is `browser.checkout` (FINANCIAL, one card per purchase: `markers.py` is the one classifier of card fields, buttons that pay and pages where an order is placed, shared by the facts, the outline, the screenshot mask and `browser.act`; `facts.py` reads the origin, the on-screen total nearest the card form, items, card fields and the order button's target off the page, `merchant.py` refuses the wrong or a look-alike host, `amounts.py` parses money, `ledger.py` writes the `purchases` audit rows and sums the last 24 h over every submitted card (a decline excepted), `toolkit.py` runs precheck → begin (the card's facts and an in-memory screenshot) → run (decrypts the card at fill time only, submits, reads the confirmation)). `pagememory.py` is the page the last read observed, which act and checkout are checked against; `egress_proxy.py` is the forward proxy Chrome is launched with (every connection to an address the guard judged; a listed site's walled page is loaded by Chrome through it); `_shared.py` holds the helpers the three toolkits share (the outline, the masked screenshot, the handoff and its window: `hand_over` when a toolkit hands the page to the person, `take_back` on the agent's next action).
@@ -177,12 +177,12 @@ the chat gets what ran and why it stopped, in plain words
 
 - `backend/services/audit.py` — `RuntimeAuditLogger` + `append_audit_log`/`append_auth_event`: HMAC hash-chained, per-user tamper-evident log.
 - `backend/services/auth.py` — registration, authentication, account lockout tracking.
-- `backend/services/memory.py` — renders saved per-user memories into the system prompt; injection screening on write.
+- `backend/services/memory.py` — renders saved per-user memories into the system prompt (an "untrusted" one prefixed "(from <place>)"); injection screening on write.
 - `backend/scripts/verify_audit_log.py` — standalone CLI to verify the audit chain's integrity end to end.
 
 ## Models & migrations
 
-Models (`backend/models/`): `user.py` (User, telegram link fields), `conversation.py` (Conversation/Message/MessageRole), `audit.py` (AuditLog/AuditStatus, hash chain columns), `connector.py` (ConnectorConfig + enums), `installation.py` (single-row Installation), `memory.py` (Memory/MemoryCategory/MemorySource), `pending_action.py` (PendingAction — persisted approvals), `reminder.py` (Reminder/ReminderSource/ReminderStatus), `page_watch.py` (PageWatch/PageWatchStatus), `vault_item.py` (VaultItem — the owner's sealed card: kind, label, masked, AES-GCM blob; never plaintext).
+Models (`backend/models/`): `user.py` (User, telegram link fields), `conversation.py` (Conversation/Message/MessageRole), `audit.py` (AuditLog/AuditStatus, hash chain columns), `connector.py` (ConnectorConfig + enums), `installation.py` (single-row Installation), `memory.py` (Memory/MemoryCategory/MemorySource/MemoryOrigin), `pending_action.py` (PendingAction — persisted approvals), `reminder.py` (Reminder/ReminderSource/ReminderStatus), `page_watch.py` (PageWatch/PageWatchStatus), `vault_item.py` (VaultItem — the owner's sealed card: kind, label, masked, AES-GCM blob; never plaintext).
 
 Migrations (`backend/alembic/versions/`), oldest first:
 - `0001_baseline_schema.py` — baseline schema (everything `create_all()` used to build); stamped, never run, on pre-Alembic DBs.
@@ -226,7 +226,7 @@ Top10 wave 1 integration (`test_top10_wave1_integration.py`): where the merged s
 - `Connectors.tsx` — connector list, create/edit/health.
 - `Dashboard.tsx` — home: approvals, connector health, usage snapshot.
 - `Login.tsx` — login/register ("Create one" only while registration is open; otherwise a plain hint. A register attempt that gets 403 asks the setup status again and shows the matching hint).
-- `Memory.tsx` — memory list/create/edit/search.
+- `Memory.tsx` — memory list/create/edit/search, with a tag saying where each memory's words came from (`origin`).
 - `Settings.tsx` — profile, password, Permissions (capabilities), owner Server section, account export/delete.
 - `Setup.tsx` — first-run wizard: owner account → provider → Telegram → permissions → summary.
 - `AuditLogs.tsx` — audit log browser + integrity verification.
@@ -743,6 +743,16 @@ tool_rule_builtins (0031)`.
   the 80% line once a day. `/budget` in the web chat (`api/routes/agent._record_budget_command`),
   Telegram (`_handle_budget`) and Slack (the "budget" keyword). Frontend: the `daily_spend_cap`
   group in `CapabilitySettings.tsx`. Tests: `test_daily_spend_cap.py`.
+- Memory provenance: `memories.origin` (owner, agent, untrusted, system; migration
+  `0039_memory_origin` maps old rows from `source`) and `origin_detail`.
+  `services/agent/taint.py` `read_place` names where an untrusted result came from (the `url`'s
+  host, else the app; none for the owner's own records, `_OWN_FAMILIES`) and
+  `TaintTracker.last_read` keeps the latest; the runtime adds it to a `memory.remember` card as
+  `_read_from` after the bind (never from the model: the toolkit refuses the key), and
+  `_card_risk_note` gives the fixed "Proposed after reading …" note. The Memory routes write
+  "owner" (an edit of the words too); any other writer gets "system". The key is hidden on every
+  card (`cards.card_arguments`, Telegram's `_RESERVED_KEY_TOOLS`, `approvalArguments.ts`).
+  Tests: `test_memory_origin.py`, `Memory.test.tsx`.
 - Team proposal audit: `services/agent/team/orchestrator._apply` writes `team_proposal`
   (approved) for a proposal that ran, waits on its card or whose apply turn broke
   (`_APPLIED_STATES`), and `team_proposal_refused` (blocked, `services/audit._EVENT_STATUS`)

@@ -1,6 +1,6 @@
 /**
  * Memory page: the memory on/off switch, an add form, a debounced search with category filters,
- * inline editing and confirmed deletion.
+ * inline editing, confirmed deletion and a tag on each memory saying where its words came from.
  *
  * Why it exists: Users need to see and correct what the assistant is told about them; load state
  * is derived from the last settled query so filtering never flashes the list empty.
@@ -67,6 +67,21 @@ const inputStyle = {
   border: "1px solid var(--claw-border)",
   color: "var(--text-primary)",
 };
+
+/** Who a memory's words came from, as its tag says it: "After reading tips.example.org" for one
+ *  the assistant proposed after reading a page, an email or an app. */
+function originLabel(m: Memory): string {
+  switch (m.origin) {
+    case "owner":
+      return "You";
+    case "untrusted":
+      return `After reading ${m.origin_detail || "a page or an email"}`;
+    case "system":
+      return "System";
+    default:
+      return "Assistant";
+  }
+}
 
 function CategoryPill({ category }: { category: MemoryCategory }) {
   return (
@@ -547,11 +562,15 @@ export default function MemoryPage() {
                         </p>
                         <div className="flex items-center gap-2 mt-1.5">
                           <CategoryPill category={m.category} />
-                          {m.source === "agent" && (
-                            <span className="mono-tag" style={{ color: "var(--text-muted)" }}>
-                              proposed by assistant
-                            </span>
-                          )}
+                          <span
+                            className="mono-tag"
+                            style={{
+                              color:
+                                m.origin === "untrusted" ? "var(--accent-warning)" : "var(--text-muted)",
+                            }}
+                          >
+                            {originLabel(m)}
+                          </span>
                         </div>
                       </div>
                       <div className="row-actions flex items-center gap-1 shrink-0">

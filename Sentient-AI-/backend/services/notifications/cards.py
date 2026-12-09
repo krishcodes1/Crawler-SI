@@ -311,12 +311,13 @@ def card_arguments(tool_name: Any, arguments: Any) -> dict[str, Any]:
     """A call's arguments as its approval card shows them: whole, except
     that a desktop.act card leaves out the reserved keys starting with "_"
     (the screen the runtime stored, ``services.tools.computer.CARD_KEY``),
-    and a VirusTotal upload card its ``_upload`` (the file the runtime
-    holds, security S10), which the model can never set. Nothing the owner
-    approves is hidden."""
+    a VirusTotal upload card its ``_upload`` (the file the runtime holds,
+    security S10), and a memory card its ``_read_from`` (where the memory
+    was proposed after reading, which the card's note says in words); the
+    model can never set them. Nothing the owner approves is hidden."""
     if not isinstance(arguments, dict):
         return {}
-    if tool_name not in {"desktop.act", "security.upload_to_virustotal"}:
+    if tool_name not in {"desktop.act", "security.upload_to_virustotal", "memory.remember"}:
         return arguments
     return {k: v for k, v in arguments.items() if not str(k).startswith("_")}
 

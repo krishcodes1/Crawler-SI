@@ -315,9 +315,17 @@ def _short_json(data: dict[str, Any], limit: int = 700) -> str:
 # toolkit refuses a call that brings its own): desktop.act's screen
 # (``services.tools.computer.CARD_KEY``), browser.act's page (``_page``) and
 # browser.checkout's page facts (``_checkout``, which the purchase card
-# renders itself), and a VirusTotal upload's file (``_upload``, security S10).
+# renders itself), a VirusTotal upload's file (``_upload``, security S10), and
+# where a memory was proposed after reading (``_read_from``, said by the
+# card's note).
 _RESERVED_KEY_TOOLS = frozenset(
-    {"desktop.act", "browser.act", "browser.checkout", "security.upload_to_virustotal"}
+    {
+        "desktop.act",
+        "browser.act",
+        "browser.checkout",
+        "security.upload_to_virustotal",
+        "memory.remember",
+    }
 )
 
 # The reserved key a browser.checkout card carries its facts under

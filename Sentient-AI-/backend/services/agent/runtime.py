@@ -91,7 +91,8 @@ from services.agent.prompt_guard import _INVISIBLE_CHARS as _HIDDEN_CHARS
 from services.agent.prompt_guard import PromptGuard as InjectionScanEngine
 from services.agent.prompt_guard import _HiddenMarkupScanner
 from services.agent.failover import Cooldowns, backup_pair
-from services.agent.taint import TaintTracker
+from services.agent.taint import TaintTracker, read_place
+from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
 from services.agent.unattended import (
     BUDGET_STOP_REPLY,
@@ -603,6 +604,15 @@ class TurnUsage:
     served_model: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
+
+# memory.remember, whose card carries where it was proposed after reading
+# someone else's words (services.tools.memory.READ_FROM_KEY, from the
+# turn's TaintTracker.last_read). The places a read with no tool name is
+# from: a team's apply turn's seed, and words the owner shared (a forwarded
+# voice note).
+MEMORY_TOOL = "memory.remember"
+_TEAM_READ = "what the team read"
+_SHARED_READ = "a message you shared"
 
 # The tool whose presence in a request means "Buy things for me" is on for
 # this install (tool_registry offers it only with purchases and
@@ -3221,6 +3231,13 @@ class AgentRuntime:
                     "amount before you approve."
                 )
             return "The shop name came from a web page. Make sure it's the shop you meant to buy from."
+        read_from = card_arguments.get(MEMORY_READ_FROM_KEY) if tool_name == MEMORY_TOOL else None
+        if isinstance(read_from, str) and read_from:
+            note = f"Proposed after reading {read_from}. Check it says what you want remembered."
+            if not taint_reason:
+                return note
+            clause = taint_reason.strip().rstrip(".")
+            return f"{note} {clause[:1].upper()}{clause[1:]}."
         if not taint_reason:
             return None
         return f"Check this before you approve: {taint_reason.strip().rstrip('.')}."
@@ -4540,11 +4557,19 @@ class AgentRuntime:
         if approved_step is not None:
             # A write this turn makes with a value copied from the approved
             # call's result is tainted like one copied from any tool result.
-            taint.add_result(approved_step.result, source=connection_of(approved_step.tool_name))
+            taint.add_result(
+                approved_step.result,
+                source=connection_of(approved_step.tool_name),
+                read_from=read_place(approved_step.tool_name, approved_step.result),
+            )
         # A team's apply turn starts from what its workers read: a value
         # copied from there is tainted here like one from this turn's results.
+        # ponytail: the seed keeps results without their tool names, so a
+        # memory the apply turn proposes counts as read from the team's reads
+        # even when the workers only read the owner's own records; keep the
+        # names in the seed if that mislabel matters.
         for item in taint_seed:
-            taint.add_result(item)
+            taint.add_result(item, read_from=_TEAM_READ if item else None)
         # top10:turn_start:secret_pii_redaction
         # The turn's ModelEgress, bound by chat() around this turn (None when
         # _run_turn is driven directly: every model call then gets the floor).
@@ -4594,7 +4619,7 @@ class AgentRuntime:
 
         shared_spans = untrusted_spans_in(messages)
         for span in shared_spans:
-            taint.add_result(span)
+            taint.add_result(span, read_from=_SHARED_READ)
         if shared_spans:
             logger.info("shared_content_tainted", spans=len(shared_spans))
 
@@ -5341,6 +5366,11 @@ class AgentRuntime:
                             )
                         )
                         precheck = self._bind_refusal(tc.name, card_arguments)
+                    if precheck is None and taint.last_read and canonical_tool_name(tc.name) == MEMORY_TOOL:
+                        # A memory proposed after reading someone else's words
+                        # carries where (set here, never by the model): its
+                        # card says so and the approved call stores it.
+                        card_arguments = {**card_arguments, MEMORY_READ_FROM_KEY: taint.last_read}
                     # top10:call_after_bind:tutor_mode
                     if tutor is not None and precheck is None:
                         # No card for a browser.act on a Canvas quiz,
@@ -5757,7 +5787,9 @@ class AgentRuntime:
                     # tool call is evaluated, so a write in a later round that
                     # reuses data from this read is caught. Its connection is
                     # kept, for the ids a LOW call may name (ref_args).
-                    taint.add_result(result, source=connection_of(tc.name))
+                    taint.add_result(
+                        result, source=connection_of(tc.name), read_from=read_place(tc.name, result)
+                    )
                     if unattended is not None:
                         # The links an errand's searches found, which its
                         # page reads may open (unattended.taint_refusal).

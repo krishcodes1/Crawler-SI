@@ -114,6 +114,21 @@ async def messages(session_factory, conversation_id):
 
 
 @pytest.mark.asyncio
+async def test_a_team_run_is_charged_its_exact_cost_not_its_usage_on_the_chat_model(session_factory):
+    # A team turn's usage sums calls on cheaper models; its cost_usd is exact.
+    user, _ = await make_user(session_factory, "team-cost@example.com")
+    response = AgentResponse(
+        content="Done.",
+        usage={"input_tokens": 300_000, "output_tokens": 40_000},
+        provider="anthropic",
+        model="claude-sonnet-4-6",
+        cost_usd=0.0123,
+    )
+    outcome = await runner(session_factory, FakeRuntime(response)).run(request(user))
+    assert outcome.cost_usd == 0.0123
+
+
+@pytest.mark.asyncio
 async def test_a_run_gets_a_fresh_fenced_memoryless_turn_and_its_reply_is_stored(session_factory):
     from models.conversation import Conversation
 

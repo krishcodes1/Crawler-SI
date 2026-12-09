@@ -285,7 +285,13 @@ class UnattendedTurnRunner:
         used_provider = (response.provider if response is not None else turn.provider) or ""
         used_model = (response.model if response is not None else turn.model) or ""
         served = (response.served_model if response is not None else turn.served_model) or None
-        cost = estimate_usd(usage, used_provider, used_model, served) if usage else 0.0
+        # A team run (services/agent/team) prices each call on its own model;
+        # its summed usage priced on the chat model would overstate the run.
+        exact = getattr(response, "cost_usd", None) if response is not None else None
+        if exact is not None:
+            cost = float(exact)
+        else:
+            cost = estimate_usd(usage, used_provider, used_model, served) if usage else 0.0
         message_id = await self._store(conversation_id, reply, turn, response, tutor=tutor)
         return UnattendedOutcome(
             status=status,

@@ -161,7 +161,7 @@ the chat gets what ran and why it stopped, in plain words
 
 ## Notifications (`backend/services/notifications/`)
 
-- `telegram.py` — long-polling `TelegramService`: link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
+- `telegram.py` — long-polling `TelegramService`: link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/budget`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
 - `telegram_manager.py` — starts/restarts/stops the poller at runtime as settings change; serializes concurrent apply calls.
 - `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them (2 s grace, one per 4 s, no repeats, 6 per turn, the reply at least 1 s after the last line).
 - `reminders.py` — `ReminderService`: delivers due reminders (Telegram when linked).
@@ -171,6 +171,7 @@ the chat gets what ran and why it stopped, in plain words
 
 - `pricing.py` — list-price table and `estimate_cost_usd` per model.
 - `summary.py` — aggregates one account's usage across today/7d/30d/all-time windows, per-model breakdown, timezone-aware bucketing.
+- `budget.py` — the daily spend cap: today's spend (the `/usage` figure in the person's zone) against `daily_spend_cap`'s limit, and the words of its refusal, 80% line and `/budget`.
 
 ## Other services
 
@@ -730,6 +731,18 @@ tool_rule_builtins (0031)`.
   billed retries the turn once on the chat model. Errands keep the chat model. Setting default in
   `SCHEDULE_SETTINGS_DEFAULTS`; "Background model" field in `CapabilitySettings.tsx`. Tests:
   `test_background_model.py`.
+- Daily spend cap (backlog B2; capability `daily_spend_cap`, on, low risk; setting
+  `daily_limit_cents`, default 500 = $5 per person per day): `backend/services/usage/budget.py`
+  (`daily_budget` = the `/usage` "today" figure from midnight in `users.timezone`, else UTC, and
+  the limit, or None while the switch is off; `budget_text`, `refusal_text`, `warning_text`,
+  `warn_now` with its in-memory once-a-day record, `budget_replier` for the chat channels).
+  `runtime.py`: `use_daily_budget` (wired in `main.py`), and `chat` refuses a turn at or over the
+  limit before any model call (not a team member's or apply turn, nor a resumed approval) with the
+  fixed sentence and one `daily_budget_reached` row (blocked), `unattended_stop="daily_budget"`,
+  which `services/automation/turns.py` reports as `skipped_budget`; `_with_budget_warning` adds
+  the 80% line once a day. `/budget` in the web chat (`api/routes/agent._record_budget_command`),
+  Telegram (`_handle_budget`) and Slack (the "budget" keyword). Frontend: the `daily_spend_cap`
+  group in `CapabilitySettings.tsx`. Tests: `test_daily_spend_cap.py`.
 - Team proposal audit: `services/agent/team/orchestrator._apply` writes `team_proposal`
   (approved) for a proposal that ran, waits on its card or whose apply turn broke
   (`_APPLIED_STATES`), and `team_proposal_refused` (blocked, `services/audit._EVENT_STATUS`)

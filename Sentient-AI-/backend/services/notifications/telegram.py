@@ -172,6 +172,7 @@ HELP_LINES: list[str] = [
     "/pending: show again everything that's waiting for your OK",
     "/apps: apps and websites I can use without asking, with a button to undo each",
     "/usage: what I've used today and over the last 30 days, and about what it cost",
+    "/budget: how much of today's AI budget you've used",
     # top10:secret_pii_redaction
 
     # top10:file_extraction
@@ -970,6 +971,12 @@ class TelegramService:
             chat_id, user_id
         )
         self._commands["/apps"] = lambda chat_id, user_id, _arg: self._handle_apps(
+            chat_id, user_id
+        )
+        # /budget (services/usage/budget.py), answered by the replier main.py
+        # wires; None until then.
+        self.budget: Optional[Callable[[str], Awaitable[str]]] = None
+        self._commands["/budget"] = lambda chat_id, user_id, _arg: self._handle_budget(
             chat_id, user_id
         )
         # top10:secret_pii_redaction
@@ -1999,6 +2006,14 @@ class TelegramService:
         async with self._session_factory() as session:
             summary = await usage_summary(session, uuid_module.UUID(user_id))
         await self._api("sendMessage", chat_id=chat_id, text=format_usage_text(summary))
+
+    async def _handle_budget(self, chat_id: int, user_id: str) -> None:
+        """Today's AI spend for the linked account against the daily cap,
+        the same figure the web chat's /budget and /usage show."""
+        from services.usage.budget import NOT_AVAILABLE
+
+        text = NOT_AVAILABLE if self.budget is None else await self.budget(user_id)
+        await self._api("sendMessage", chat_id=chat_id, text=text)
 
     def _note_asked(self, chat_id: int, outcome: Mapping[str, Any]) -> None:
         """Remember the requests the reply about to go to *chat_id* leaves

@@ -277,3 +277,25 @@ describe("CapabilitySettings model_failover", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 });
+
+describe("CapabilitySettings daily_spend_cap", () => {
+  const cap = (settings?: Record<string, unknown>): CapabilityStatus => ({
+    ...CAPS[3],
+    key: "daily_spend_cap",
+    label: "Limit what each person spends on AI per day",
+    settings,
+  });
+
+  it("shows the daily limit in dollars, $5 by default, and saves cents", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<CapabilitySettings item={cap()} editable onChange={onChange} />);
+    const field = screen.getByLabelText("Per person per day (USD)");
+    expect(field).toHaveValue(5);
+    expect(screen.getByText(/At 80% they get one warning/)).toBeInTheDocument();
+    fireEvent.change(field, { target: { value: "2.50" } });
+    fireEvent.blur(field);
+    expect(onChange).toHaveBeenCalledWith({ daily_limit_cents: 250 });
+    rerender(<CapabilitySettings item={cap({ daily_limit_cents: 1000 })} editable onChange={onChange} />);
+    expect(screen.getByLabelText("Per person per day (USD)")).toHaveValue(10);
+  });
+});

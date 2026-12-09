@@ -78,6 +78,7 @@ from services.scam_check.web import answer_web_scam_command, parse_scam_command 
 from services.scheduler.timezones import TIMEZONE_HEADER, remember_zone
 from services.tutor import service as tutor_service
 from services.tutor.commands import parse_tutor_command
+from services.usage.budget import budget_text, daily_budget
 from services.tutor.state import TutorTurn
 
 logger = structlog.get_logger(__name__)
@@ -1336,6 +1337,17 @@ async def send_message(
             assistant_message=MessageResponse.model_validate(tutor_reply_row),
         )
 
+    # /budget: today's AI spend against the daily cap (services/usage/budget.py),
+    # answered with fixed text like /tutor: no model call.
+    if _is_budget_command(body):
+        budget_user_row, budget_reply_row = await _record_budget_command(
+            db, current_user, conversation, getattr(request.app.state, "installation", None)
+        )
+        return AgentTurnResponse(
+            user_message=MessageResponse.model_validate(budget_user_row),
+            assistant_message=MessageResponse.model_validate(budget_reply_row),
+        )
+
     # Security wave (S3): "/scam <message>" (with any screenshots or files) is
     # checked out of turn (services/scam_check): no chat turn and no PromptGuard
     # input block on the pasted message, which is stored fenced as someone
@@ -1607,6 +1619,18 @@ async def stream_message(
         await db.commit()
         return StreamingResponse(
             _tutor_command_frames(tutor_user_row, tutor_reply_row),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
+    # /budget: answered over the same frames a /tutor command uses (see send_message).
+    if _is_budget_command(body):
+        budget_user_row, budget_reply_row = await _record_budget_command(
+            db, current_user, conversation, getattr(request.app.state, "installation", None)
+        )
+        await db.commit()
+        return StreamingResponse(
+            _tutor_command_frames(budget_user_row, budget_reply_row),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
         )
@@ -1906,6 +1930,30 @@ async def _record_tutor_command(
     reply_row = Message(
         conversation_id=conversation.id, role=MessageRole.assistant, content=outcome.reply
     )
+    db.add(reply_row)
+    conversation.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    await db.refresh(user_row)
+    await db.refresh(reply_row)
+    return user_row, reply_row
+
+
+def _is_budget_command(body: Any) -> bool:
+    """A whole message of "/budget" with nothing attached."""
+    return not body.images and not body.file_ids and body.content.strip().lower() == "/budget"
+
+
+async def _record_budget_command(
+    db: AsyncSession, user: User, conversation: Conversation, installation: Any
+) -> tuple[Message, Message]:
+    """Answer /budget and write both rows: the person's message and the fixed
+    reply (no provider, model or token columns: no model was called). The
+    caller commits."""
+    user_row = Message(conversation_id=conversation.id, role=MessageRole.user, content="/budget")
+    db.add(user_row)
+    await db.flush()
+    reply = budget_text(await daily_budget(db, installation, str(user.id)))
+    reply_row = Message(conversation_id=conversation.id, role=MessageRole.assistant, content=reply)
     db.add(reply_row)
     conversation.updated_at = datetime.now(timezone.utc)
     await db.flush()

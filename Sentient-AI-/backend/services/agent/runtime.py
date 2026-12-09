@@ -154,6 +154,8 @@ from services.security.call_checks import (
 from services.study.prompt import STUDY_SYSTEM_PROMPT, offers_study  # top10:flashcards_quizzes
 from services.usage.pricing import _PRICES as _LISTED_PRICES
 from services.usage.pricing import estimate_turn_cost_usd, pricing_model_for
+from services.usage import budget as daily_spend
+from services.usage.budget import DailyBudget
 
 logger = structlog.get_logger(__name__)
 
@@ -568,6 +570,8 @@ class AgentResponse:
     stopped: bool = False
     # Why an unattended turn (services.agent.unattended) ended early: "budget"
     # when its estimated cost reached the run's max_usd before a model call.
+    # "daily_budget" on any turn the person's daily spend cap refused before
+    # its first model call (daily_spend_cap, services/usage/budget.py).
     unattended_stop: Optional[str] = None
     # The agent team's summary (services/agent/team/orchestrator.py) when a
     # team answered this turn, and its exact cost (every call priced on its
@@ -2375,6 +2379,8 @@ class AgentRuntime:
         # by every turn: a pair that just failed rests before turns try it.
         self._failover_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
         self._cooldowns = Cooldowns()
+        # The daily_spend_cap reader (use_daily_budget); None: no cap.
+        self._daily_budget: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]] = None
 
     # Cap on cached per-user provider instances (see _provider_cache).
     _PROVIDER_CACHE_MAX = 32
@@ -3864,6 +3870,16 @@ class AgentRuntime:
         # its triage (and plan) tokens in it, and the loop sums onto them.
         if usage_sink is None:
             usage_sink = TurnUsage()
+        # The person's daily spend cap (daily_spend_cap): a turn that starts at
+        # or over today's limit calls no model. A team member's or apply turn
+        # belongs to a turn already let through, and a resumed approval
+        # finishes what the owner just approved.
+        budget = (
+            None if team_member or scripted is not None or approved_step is not None
+            else await self._daily_budget_for(user_id)
+        )
+        if budget is not None and budget.spent_usd >= budget.limit_usd:
+            return await self._over_daily_budget(user_id, budget)
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
         with agent_cancel.watching(user_id, stop_mark):
@@ -3901,7 +3917,7 @@ class AgentRuntime:
                     team_settings,
                 )
                 if answer is not None:
-                    return answer
+                    return self._with_budget_warning(answer, user_id, budget)
             # The pair first: what the system prompt says may depend on
             # which provider the turn runs on.
             turn_provider, turn_model = await self._select_provider(llm_provider, llm_model)
@@ -3989,6 +4005,65 @@ class AgentRuntime:
                 )
         # The pair the turn's last model call ran on (a failover moves it).
         response.provider, response.model = usage_sink.provider, usage_sink.model
+        return self._with_budget_warning(response, user_id, budget)
+
+    def use_daily_budget(
+        self, read: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]]
+    ) -> None:
+        """Wire the daily_spend_cap switch and limit (main.py): *read* returns
+        a person's DailyBudget while the capability is on, None while it is
+        off. Read once at the start of a turn; a read that raises counts as
+        no cap (logged), like the other policy switches."""
+        self._daily_budget = read
+
+    async def _daily_budget_for(self, user_id: str) -> Optional[DailyBudget]:
+        if self._daily_budget is None:
+            return None
+        try:
+            return await self._daily_budget(user_id)
+        except Exception as exc:
+            logger.warning("daily_budget_unreadable", error_type=type(exc).__name__)
+            return None
+
+    async def _over_daily_budget(self, user_id: str, budget: DailyBudget) -> AgentResponse:
+        """The turn refused for the daily cap: the fixed sentence, no model
+        call, one ``daily_budget_reached`` row (best effort: nothing ran)."""
+        reply = daily_spend.refusal_text(budget)
+        try:
+            await self._audit.log(
+                {
+                    "event": "daily_budget_reached",
+                    "user_id": user_id,
+                    "arguments": {
+                        "spent_usd": round(budget.spent_usd, 4),
+                        "limit_usd": budget.limit_usd,
+                    },
+                    "reason": reply,
+                    "policy": daily_spend.KEY,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        except Exception as exc:
+            logger.error("audit_write_failed_daily_budget", error=str(exc))
+        return AgentResponse(content=reply, unattended_stop="daily_budget")
+
+    @staticmethod
+    def _with_budget_warning(
+        response: AgentResponse, user_id: str, budget: Optional[DailyBudget]
+    ) -> AgentResponse:
+        """*response* with the 80% line added once a day, when this turn
+        brought today's spend to 80% of the limit or past it (still under
+        it). The turn's cost as /usage will count it: unpriced is free."""
+        if budget is None or response.stopped:
+            return response
+        cost = response.cost_usd
+        if cost is None:
+            served = response.served_model or None
+            cost = estimate_turn_cost_usd(response.provider, response.model, dict(response.usage), served)
+            cost = cost or 0.0
+        if daily_spend.warn_now(user_id, budget, cost):
+            line = daily_spend.warning_text(budget)
+            response.content = f"{response.content}\n\n{line}" if response.content else line
         return response
 
     def use_team_settings(

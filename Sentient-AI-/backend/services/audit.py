@@ -534,6 +534,10 @@ _EVENT_STATUS: dict[str, AuditStatus] = {
     "team_proposal": AuditStatus.approved,
     "team_proposal_refused": AuditStatus.blocked,
 
+    # A person's turn was refused before any model call: today's AI spend
+    # reached the owner's daily_spend_cap (services/usage/budget.py).
+    "daily_budget_reached": AuditStatus.blocked,
+
     # top10:permission_tiers
     # A 7-day low-risk grant was made from a card or taken back, and a
     # connection's or the account's permission tier changed

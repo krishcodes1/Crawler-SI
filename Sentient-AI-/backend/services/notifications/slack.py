@@ -595,6 +595,10 @@ class SlackChannel:
         self._text_handlers.append(self._keyword_stop)
         self._text_handlers.append(self._keyword_pending)
         self._text_handlers.append(self._keyword_new)
+        # "budget" (services/usage/budget.py), answered by the replier main.py
+        # wires; None until then.
+        self.budget: Optional[Callable[[str], Awaitable[str]]] = None
+        self._text_handlers.append(self._keyword_budget)
         # top10:secret_pii_redaction
 
         # top10:file_extraction
@@ -1071,6 +1075,18 @@ class SlackChannel:
         # be on its way.
         self._fresh = True
         return self._say_fresh_start(message.channel)
+
+    def _keyword_budget(self, message: InboundMessage) -> Optional[Awaitable[None]]:
+        if message.text.lower() != "budget":
+            return None
+        return self._handle_budget(message.channel)
+
+    async def _handle_budget(self, channel: str) -> None:
+        """Today's AI spend against the daily cap, as Telegram's /budget."""
+        from services.usage.budget import NOT_AVAILABLE
+
+        text = NOT_AVAILABLE if self.budget is None else await self.budget(self.user_id)
+        await self._post_text(channel, text)
 
     def _keyword_tutor(self, message: InboundMessage) -> Optional[Awaitable[None]]:
         """The bare "tutor", "tutor on|off|status" (Slack's client keeps a

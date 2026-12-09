@@ -90,6 +90,9 @@ from services.capabilities import agent_team
 # Model failover: a backup provider and model when the turn's model fails.
 from services.capabilities import model_failover
 
+# Daily spend cap: what each person may spend on AI in one day.
+from services.capabilities import daily_spend_cap
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -164,6 +167,8 @@ REGISTRY: tuple[Capability, ...] = (
     agent_team.CAPABILITY,
     # Model failover (on; a policy switch whose backup pair starts blank).
     model_failover.CAPABILITY,
+    # Daily spend cap (on; $5 per person per day).
+    daily_spend_cap.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -211,6 +216,8 @@ _SETTINGS_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
     agent_team.KEY: agent_team.TEAM_SETTINGS_DEFAULTS,
     # Model failover: the backup provider and model ("" = no failover).
     model_failover.KEY: model_failover.FAILOVER_SETTINGS_DEFAULTS,
+    # Daily spend cap: whole cents per person per day.
+    daily_spend_cap.KEY: daily_spend_cap.DAILY_SPEND_SETTINGS_DEFAULTS,
 }
 
 

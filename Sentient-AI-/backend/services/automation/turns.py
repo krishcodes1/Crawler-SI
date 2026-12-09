@@ -321,6 +321,10 @@ class UnattendedTurnRunner:
                 status = "stopped"
             elif response.unattended_stop == "budget":
                 status = "over_budget"
+            elif response.unattended_stop == "daily_budget":
+                # The person's daily spend cap refused it before any model
+                # call: skipped for the budget, as the sweepers already handle.
+                status = "skipped_budget"
             elif cards:
                 status = "card_parked"
         usage = dict(response.usage if response is not None else turn.usage)

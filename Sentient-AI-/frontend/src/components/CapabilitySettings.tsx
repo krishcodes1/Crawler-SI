@@ -3,8 +3,8 @@
  * `purchases`, the shared budgets and background model of `scheduled_tasks`, the minutes and days of
  * `video_transcripts`, the per-person limits of `knowledge_base` and the security checks' caps
  * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`), the agent team's
- * (`agent_team`) two spending limits and three model names, and the backup provider and model of
- * `model_failover` — each field saved on blur.
+ * (`agent_team`) two spending limits and three model names, the backup provider and model of
+ * `model_failover` and the per-person daily limit of `daily_spend_cap` — each field saved on blur.
  *
  * Why it exists: Turning a capability on is only half of the decision; how much it may spend or
  * keep is the other half and belongs right under that switch, where the messages that say "the
@@ -47,8 +47,9 @@ interface SettingsGroup {
 // (services/capabilities/scam_check.py), LINK_REPUTATION_SETTINGS_DEFAULTS
 // (services/capabilities/link_reputation.py) and FILE_REPUTATION_SETTINGS_DEFAULTS
 // (services/capabilities/file_reputation.py), AGENT_TEAM_SETTINGS_DEFAULTS
-// (services/capabilities/agent_team.py) and FAILOVER_SETTINGS_DEFAULTS
-// (services/capabilities/model_failover.py).
+// (services/capabilities/agent_team.py), FAILOVER_SETTINGS_DEFAULTS
+// (services/capabilities/model_failover.py) and DAILY_SPEND_SETTINGS_DEFAULTS
+// (services/capabilities/daily_spend_cap.py).
 const SETTINGS: Record<string, SettingsGroup> = {
   purchases: {
     fields: [
@@ -195,6 +196,15 @@ const SETTINGS: Record<string, SettingsGroup> = {
       "Fill in both to turn this on. The backup needs its own key in Settings. After a failure, " +
       "Crawler waits a while before trying your main AI service again. A local Ollama model " +
       "never switches to an online service.",
+  },
+  daily_spend_cap: {
+    fields: [
+      { key: "daily_limit_cents", label: "Per person per day (USD)", fallback: 500, unit: "cents" },
+    ],
+    note:
+      "Counts everything a person's chats and background tasks used today, as /usage shows it. " +
+      "At 80% they get one warning; at the limit Crawler stops answering them until midnight " +
+      "their time. Anyone can send /budget to see where they are.",
   },
 };
 

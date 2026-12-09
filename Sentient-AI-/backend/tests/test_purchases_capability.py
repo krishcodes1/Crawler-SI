@@ -150,6 +150,8 @@ def test_settings_defaults_are_the_purchase_caps_and_nothing_else():
         "agent_team",
         # The model failover's backup provider and model.
         "model_failover",
+        # The daily spend cap's limit per person.
+        "daily_spend_cap",
     }
     for key in registry.keys():
         if key not in with_settings:

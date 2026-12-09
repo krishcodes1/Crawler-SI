@@ -96,6 +96,7 @@ from services.tools.knowledge import KnowledgeToolkit
 from services.tools.net import validated_addresses
 from services.tools.watch import PageSnapshot, WatchToolkit, fetch_snapshot
 from services.tools.web import WebToolkit
+from services.usage.budget import budget_replier
 from services.vault.keys import select_key_provider
 from services.vault.service import VaultService
 
@@ -252,6 +253,8 @@ def _wire_telegram(
     service.chat = agent.build_chat_applier(app, session_factory)
     # /tutor on|off|status (services/tutor): no model call, outside the turn lock.
     service.tutor = agent.build_tutor_applier(app, session_factory, channel="telegram")
+    # /budget: today's AI spend against the daily cap (services/usage/budget.py).
+    service.budget = budget_replier(app, session_factory)
     # top10:voice_notes: voice notes go through the process's one
     # VoiceNoteService (made on first use; wire_services makes it before the
     # poller first starts, at its very end).
@@ -394,6 +397,8 @@ def _wire_slack(
     channel.chat = agent.build_chat_applier(app, session_factory, channel="slack")
     # "tutor on|off|status" in the DM (services/tutor).
     channel.tutor = agent.build_tutor_applier(app, session_factory, channel="slack")
+    # "budget": today's AI spend against the daily cap (services/usage/budget.py).
+    channel.budget = budget_replier(app, session_factory)
     # Security wave (S3): the "scam" keyword and file shares go through the
     # process's one ScamCheckService (None until the skill lands).
     from services.scam_check.service import scam_check_for
@@ -759,6 +764,17 @@ async def wire_services(
         return await installation.capability_settings("model_failover")
 
     app.state.agent_runtime.use_failover_settings(_failover_settings)
+
+    # The daily spend cap (services/usage/budget.py): a person's spend today
+    # and the limit while "daily_spend_cap" is on, None while it is off; read
+    # at the start of each turn.
+    from services.usage.budget import daily_budget
+
+    async def _daily_budget(user_id: str):
+        async with session_factory() as db:
+            return await daily_budget(db, installation, user_id)
+
+    app.state.agent_runtime.use_daily_budget(_daily_budget)
 
     # top10:file_extraction
     # Documents: the executor built the files toolkit (the parser sandbox,

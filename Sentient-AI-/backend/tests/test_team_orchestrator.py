@@ -237,6 +237,12 @@ def statuses(resp) -> dict[str, str]:
     return {s["id"]: s["status"] for s in resp.team["subtasks"]}
 
 
+def proposals(w: World) -> list[dict[str, Any]]:
+    """Every proposal row, in order: team_proposal (applied or awaiting its
+    card) and team_proposal_refused (audited as blocked)."""
+    return [e for e in w.audit.entries if e["event"] in ("team_proposal", "team_proposal_refused")]
+
+
 # -- when the team runs ---------------------------------------------------------
 
 
@@ -642,7 +648,10 @@ async def test_identical_proposals_apply_once(session_factory):
     w = await world(session_factory)
     resp = await w.chat(w.runtime(brain))
     assert [pa.tool_name for pa in resp.pending_approvals] == [EVENT]
-    assert [r["applied"] for r in w.audit.rows("team_proposal")] == ["awaiting_approval", "duplicate"]
+    assert [(r["event"], r["applied"]) for r in proposals(w)] == [
+        ("team_proposal", "awaiting_approval"),
+        ("team_proposal_refused", "duplicate"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -654,12 +663,35 @@ async def test_every_proposal_is_audited_with_its_mark_and_outcome(session_facto
     )
     w = await world(session_factory)
     resp = await w.chat(w.runtime(brain))
-    rows = w.audit.rows("team_proposal")
-    assert [(r["tool"], r["arguments"], r["reason"], r["applied"]) for r in rows] == [
-        (REMIND, {"title": "Essay"}, "ok", "done"),
-        (EVENT, {"summary": "Exam"}, "Not asked for.", "not_applied"),
+    rows = proposals(w)
+    assert [(r["event"], r["tool"], r["arguments"], r["reason"], r["applied"]) for r in rows] == [
+        ("team_proposal", REMIND, {"title": "Essay"}, "ok", "done"),
+        # The checker refused it: filed as blocked, never as approved.
+        ("team_proposal_refused", EVENT, {"summary": "Exam"}, "Not asked for.", "not_applied"),
     ]
     assert {(r["team_task_id"], r["subtask_id"]) for r in rows} == {(resp.team["task_id"], "s1")}
+
+
+@pytest.mark.asyncio
+async def test_the_audit_log_files_a_refused_proposal_as_blocked_and_an_applied_one_as_approved(
+    session_factory,
+):
+    from sqlalchemy import select
+
+    from models.audit import AuditLog, AuditStatus
+    from services.audit import RuntimeAuditLogger
+
+    w = await world(session_factory)
+    log = RuntimeAuditLogger(session_factory)
+    for event, applied in (("team_proposal", "done"), ("team_proposal_refused", "not_applied")):
+        row = {"event": event, "user_id": w.user_id, "tool": REMIND, "arguments": {}, "applied": applied}
+        await log.log(row)
+    async with session_factory() as session:
+        rows = (await session.execute(select(AuditLog).order_by(AuditLog.seq))).scalars().all()
+    assert [(r.reasoning_chain["event"], r.reasoning_chain["applied"], r.status) for r in rows] == [
+        ("team_proposal", "done", AuditStatus.approved),
+        ("team_proposal_refused", "not_applied", AuditStatus.blocked),
+    ]
 
 
 @pytest.mark.asyncio
@@ -798,7 +830,10 @@ async def test_a_stop_during_the_writes_sends_one_stop_event(session_factory):
     resp = await w.chat(w.runtime(brain))
     assert resp.team["status"] == "stopped" and w.writes_run() == [REMIND]
     assert w.kinds().count("stopped") == 1
-    assert [r["applied"] for r in w.audit.rows("team_proposal")] == ["done", "not_applied"]
+    assert [(r["event"], r["applied"]) for r in proposals(w)] == [
+        ("team_proposal", "done"),
+        ("team_proposal_refused", "not_applied"),
+    ]
     assert "I already did this" in resp.content
 
 

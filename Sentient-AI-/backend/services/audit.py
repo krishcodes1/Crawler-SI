@@ -528,8 +528,11 @@ _EVENT_STATUS: dict[str, AuditStatus] = {
     "team_task_finished": AuditStatus.approved,
     # One proposal a team worker made: the tool, its arguments (redacted as
     # any call's), the checker's mark and what came of it. A write it led to
-    # has its own tool_* rows.
+    # has its own tool_* rows. One that was not applied (the checker refused
+    # it, its part failed, a stop or a policy refusal, a duplicate) is
+    # team_proposal_refused (orchestrator._APPLIED_STATES).
     "team_proposal": AuditStatus.approved,
+    "team_proposal_refused": AuditStatus.blocked,
 
     # top10:permission_tiers
     # A 7-day low-risk grant was made from a card or taken back, and a
@@ -686,7 +689,7 @@ class RuntimeAuditLogger:
         # carries (never a note's text); "origin" is the job that parked a
         # card outside a turn (security wave, services/security/call_checks.py).
         # "outcome" is "failed" on a call that ran and failed (connector health).
-        # "team_task_id", "subtask_id" and "applied" place a team_proposal row
+        # "team_task_id", "subtask_id" and "applied" place a team_proposal(_refused) row
         # in its task and say what came of the proposal (services/agent/team).
         for key in (
             "reason",

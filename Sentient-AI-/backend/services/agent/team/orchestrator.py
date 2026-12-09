@@ -606,14 +606,23 @@ def _issues(value: Mapping[str, Any]) -> list[str]:
 # -- writes, reply, final check ---------------------------------------------------
 
 
+# What came of a proposal that is audited as approved (team_proposal): it
+# ran, its card is waiting, or its apply turn broke after it started (the
+# turn's own tool_* rows say what ran). Anything else (the checker refused
+# it, its part failed, a stop, a policy refusal, a duplicate) was not
+# applied and is team_proposal_refused, audited as blocked.
+_APPLIED_STATES = frozenset({"done", "awaiting_approval", "error"})
+
+
 async def _apply(task: _Task) -> None:
     """Each distinct proposal a checker passed, in a scripted turn of its
     own: a turn ends at its first card, so one call per turn keeps every
     card. Every turn starts from all the team read and shares the task's one
     standing consent, so the low-risk cap and the tripwire hold across them.
     Live, standing consent decides as in any turn; background, the task's
-    own UnattendedRun makes every write a card. A team_proposal row records
-    each proposal, its mark and what came of it."""
+    own UnattendedRun makes every write a card. A team_proposal row (or
+    team_proposal_refused, for one not applied) records each proposal, its
+    mark and what came of it."""
     applied: set[tuple[str, str]] = set()
     for part in task.parts.values():
         for i, proposal in enumerate(part.proposals):
@@ -640,7 +649,7 @@ async def _apply(task: _Task) -> None:
                         )
             await _audit(
                 task,
-                "team_proposal",
+                "team_proposal" if state in _APPLIED_STATES else "team_proposal_refused",
                 proposal["arguments"],
                 tool=proposal["tool_name"],
                 reason=mark,

@@ -730,3 +730,8 @@ tool_rule_builtins (0031)`.
   billed retries the turn once on the chat model. Errands keep the chat model. Setting default in
   `SCHEDULE_SETTINGS_DEFAULTS`; "Background model" field in `CapabilitySettings.tsx`. Tests:
   `test_background_model.py`.
+- Team proposal audit: `services/agent/team/orchestrator._apply` writes `team_proposal`
+  (approved) for a proposal that ran, waits on its card or whose apply turn broke
+  (`_APPLIED_STATES`), and `team_proposal_refused` (blocked, `services/audit._EVENT_STATUS`)
+  for one the checker refused, a stop or a policy skipped, or a duplicate. Tests:
+  `test_team_orchestrator.py`.

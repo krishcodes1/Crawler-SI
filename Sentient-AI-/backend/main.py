@@ -254,8 +254,10 @@ def _wire_telegram(
     service.decide = agent.build_decision_applier(app, session_factory)
     service.chat = agent.build_chat_applier(app, session_factory)
     # The getUpdates offset survives a restart in the app's data folder, so
-    # Telegram does not deliver the last batch again (telegram.py).
-    service.offset_file = current_platform().data_dir() / TELEGRAM_OFFSET_FILE
+    # Telegram does not deliver the last batch again (telegram.py); with no
+    # data folder it stays in memory.
+    data_dir = current_platform().data_dir()
+    service.offset_file = data_dir / TELEGRAM_OFFSET_FILE if data_dir else None
     # /tutor on|off|status (services/tutor): no model call, outside the turn lock.
     service.tutor = agent.build_tutor_applier(app, session_factory, channel="telegram")
     # top10:voice_notes: voice notes go through the process's one

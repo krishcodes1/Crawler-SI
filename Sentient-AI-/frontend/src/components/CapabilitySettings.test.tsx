@@ -169,6 +169,8 @@ describe("CapabilitySettings", () => {
     fireEvent.blur(model);
     expect(onChange).toHaveBeenCalledWith({ background_model: "gemini-2.5-flash" });
     expect(screen.getByText(/cheaper model/)).toBeInTheDocument();
+    // It promises the retry only when the service could not run the model.
+    expect(screen.getByText(/can't run that model \(it is down, busy or doesn't have it\)/)).toBeInTheDocument();
   });
 
   it("gives the video and knowledge base limits whole-number fields", () => {

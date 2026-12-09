@@ -77,8 +77,9 @@ const SETTINGS: Record<string, SettingsGroup> = {
       "Scheduled tasks and app-trigger task runs share these budgets for runs made while you are " +
       "away. A run stops at its per-run budget; once the last 24 hours reach the day's budget or " +
       "run count, runs are skipped (with one message) until they are under it again. These runs " +
-      "use a cheaper model from your AI service unless you name one; if it fails before doing " +
-      "anything, the run is tried once on your chat model. Errands use your chat model.",
+      "use a cheaper model from your AI service unless you name one; if your AI service can't " +
+      "run that model (it is down, busy or doesn't have it) before the run has done anything, " +
+      "the run is tried once on your chat model. Errands use your chat model.",
   },
   video_transcripts: {
     fields: [

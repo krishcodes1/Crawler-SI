@@ -166,3 +166,78 @@ async def test_a_runs_exact_cost_is_stored_with_its_reply(session_factory):
     async with session_factory() as session:
         row = await session.get(Message, uuid.UUID(outcome.message_id))
     assert row.cost_usd == pytest.approx(0.0042) == outcome.cost_usd
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Raised after the call was billed: whether anything ran can't be known.
+        ProviderError("anthropic", None, "the model reached its output limit (max_tokens)"),
+        ProviderError("gemini", None, "the reply was blocked (SAFETY)"),
+        # The chat model shares the key: it would be refused too.
+        ProviderError("anthropic", 401, "invalid x-api-key"),
+        ProviderError("anthropic", 400, "prompt is too long"),
+    ],
+)
+async def test_only_a_provider_failure_is_retried_on_the_chat_model(session_factory, error):
+    runtime = Runtime(outcomes=[error])
+    outcome = await run(session_factory, runtime)
+    assert models(runtime) == [(CHAT[0], CHEAP)]
+    assert outcome.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_cheap_model_is_retried_on_the_chat_model(session_factory):
+    runtime = Runtime(outcomes=[ProviderError("anthropic", None, "could not reach", unreachable=True)])
+    outcome = await run(session_factory, runtime)
+    assert models(runtime) == [(CHAT[0], CHEAP), CHAT] and outcome.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_an_install_with_no_usable_provider_is_a_not_configured_run(session_factory):
+    from services.agent.providers import ProviderNotConfigured
+
+    class NoProvider(Runtime):
+        async def resolve_turn_provider(self, provider, model):
+            raise ProviderNotConfigured("anthropic", reason="not_set_up")
+
+    runtime = NoProvider()
+    outcome = await run(session_factory, runtime)
+    assert outcome.status == "not_configured" and runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_real_turn_whose_cheap_model_fails_after_a_tool_ran_runs_it_once(session_factory):
+    # The real runtime, not a fake: the tool the cheap model asked for ran,
+    # so the run is not asked again on the chat model, and no backup takes over.
+    from core.config import settings
+    from services.agent.providers import LLMResponse, ToolCall
+    from services.agent.runtime import AgentRuntime, PermissionEngine, PromptGuard
+    from services.agent.team.tiers import CHEAP_DEFAULTS
+    from tests.conftest import use_provider
+    from tests.test_mcp_pin_runtime import RecordingAudit, RecordingExecutor
+    from tests.test_model_failover import Model
+
+    executor = RecordingExecutor()
+    runtime = AgentRuntime(
+        config=settings, permission_engine=PermissionEngine(), prompt_guard=PromptGuard(),
+        tool_executor=executor, audit_service=RecordingAudit(),
+    )
+    cheap = Model(
+        LLMResponse(content="", tool_calls=[ToolCall(id="c1", name="canvas.get_upcoming", arguments={})]),
+        error=ProviderError(settings.LLM_PROVIDER, 503, "overloaded"),
+    )
+    chat, backup = Model(), Model()
+    use_provider(runtime, chat)
+    use_provider(runtime, cheap, pair=(settings.LLM_PROVIDER, CHEAP_DEFAULTS[settings.LLM_PROVIDER]))
+    use_provider(runtime, backup, pair=("deepseek", "deepseek-chat"))
+
+    async def failover():
+        return {"fallback_provider": "deepseek", "fallback_model": "deepseek-chat"}
+
+    runtime.use_failover_settings(failover)
+    outcome = await run(session_factory, runtime)
+    assert [c["tool"] for c in executor.calls] == ["canvas.get_upcoming"]
+    assert (cheap.calls, chat.calls, backup.calls) == (2, 0, 0)
+    assert outcome.status == "failed"

@@ -744,8 +744,11 @@ tool_rule_builtins (0031)`.
   (`UnattendedTurnRunner._background_model`, `team_settings`, wired with the agent_team settings in
   `api/routes/agent.build_unattended_runner`). A scheduled or trigger run asks the scheduled_tasks
   `background_model` when set, else `Tiers(...).model("cheap")` (agent_team `cheap_model`
-  honoured; Ollama keeps its model); a `ProviderError` before any tool call was recorded or token
-  billed retries the turn once on the chat model. Errands keep the chat model. Setting default in
+  honoured; Ollama keeps its model), resolved inside the run's error handling (no provider = a
+  `not_configured` run); a provider failure (unreachable, 404, 408, 429, 5xx; not a refused key,
+  nor an error raised after billing) before any tool call was recorded or token billed retries the
+  turn once on the chat model. Unattended runs never use model failover. Errands keep the chat
+  model. Setting default in
   `SCHEDULE_SETTINGS_DEFAULTS`; "Background model" field in `CapabilitySettings.tsx`. Tests:
   `test_background_model.py`.
 - Daily spend cap (backlog B2; capability `daily_spend_cap`, on, low risk; setting

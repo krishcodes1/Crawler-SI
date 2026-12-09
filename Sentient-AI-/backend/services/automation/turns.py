@@ -17,9 +17,11 @@ browser result that ended it, if one did (``stopped_on``).
 A scheduled or trigger run asks the provider's cheap model (backlog B6), not
 the chat model: the scheduled_tasks ``background_model`` setting when the
 owner named one, else the agent team's tier table (``Tiers``, with the
-owner's agent_team ``cheap_model``). A cheap model that fails before any
-tool call was recorded or any token billed is given up for the chat model,
-once. An errand drives the browser, so it keeps the chat model.
+owner's agent_team ``cheap_model``). A cheap model the provider could not
+serve (unreachable, 404, 408, 429, 5xx) before any tool call was recorded
+or any token billed is given up for the chat model, once; these runs never
+use model failover. An errand drives the browser, so it keeps the chat
+model.
 """
 
 from __future__ import annotations
@@ -239,14 +241,10 @@ class UnattendedTurnRunner:
             tutor = getattr(ctx, "tutor", None)
             await db.commit()
 
+        from services.agent.failover import AUTH_STATUSES, provider_trouble
         from services.agent.providers import ProviderError, ProviderNotConfigured
         from services.agent.runtime import TurnUsage, estimate_usd
 
-        chat_pair: tuple[Any, Any] = (provider, model)
-        run_pair = chat_pair
-        if not req.origin.startswith(ERRAND_ORIGIN_PREFIX):
-            chat_pair = await runtime.resolve_turn_provider(provider, model)
-            run_pair = (chat_pair[0], await self._background_model(*chat_pair))
         stop_mark = agent_cancel.mark(req.user_id)
         turn = TurnUsage()
 
@@ -270,15 +268,28 @@ class UnattendedTurnRunner:
 
         async def run_turn() -> Any:
             nonlocal turn
+            chat_pair: tuple[Any, Any] = (provider, model)
+            run_pair = chat_pair
+            if not req.origin.startswith(ERRAND_ORIGIN_PREFIX):
+                # Inside the deadline and the error handling below: an
+                # install with no usable provider is a not_configured run.
+                chat_pair = await runtime.resolve_turn_provider(provider, model)
+                run_pair = (chat_pair[0], await self._background_model(*chat_pair))
             try:
                 return await turn_on(run_pair)
             except ProviderNotConfigured:
                 raise
             except ProviderError as exc:
                 # The cheap model failed. Asked again on the chat model only
-                # when nothing ran and nothing was billed, so no tool call
-                # runs twice; within the same deadline.
-                if run_pair == chat_pair or turn.tool_calls or turn.usage:
+                # when the provider could not serve it (unreachable, a 404
+                # for the model, 408, 429, 5xx: nothing was produced) and
+                # nothing ran or was billed before, so no tool call runs
+                # twice; within the same deadline. Not after a refused key
+                # (the chat model shares it), nor an error raised after the
+                # call was billed (an output limit, a safety stop, a blank
+                # reply), when what the model did can't be known.
+                retry = provider_trouble(exc) and exc.status_code not in AUTH_STATUSES
+                if not retry or run_pair == chat_pair or turn.tool_calls or turn.usage:
                     raise
                 logger.info(
                     "background_model_failed", run_id=run_id, model=run_pair[1], error_type=type(exc).__name__

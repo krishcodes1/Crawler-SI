@@ -34,6 +34,10 @@ vi.mock("@/services/api", () => {
     getTelegramStatus: vi.fn(async () => ({ configured: false, linked: false })),
     installCapability: vi.fn(),
     login: vi.fn(),
+    // Account ▸ Touch ID (owner only): not on this Mac.
+    getTouchIdStatus: vi.fn(async () => ({ available: false, enabled: false })),
+    enableTouchId: vi.fn(),
+    disableTouchId: vi.fn(),
     logout: vi.fn(),
     removeTelegramToken: vi.fn(),
     requestCapabilityAccess: vi.fn(),

@@ -3,7 +3,7 @@
  * status is unknown, gives way to a plain hint while the owner's switch or ALLOW_REGISTRATION=false
  * keeps new accounts off, and that a register attempt refused with 403 asks the status again and
  * shows the matching hint (closed, or setup still in progress) in a live region instead of the
- * server's error. A sign-in refused with 403 keeps its own error.
+ * server's error. A sign-in refused with 403 keeps its own error. Touch ID is offered only when on.
  *
  * Why it exists: Guards against offering a sign-up form that can only end in a 403.
  */
@@ -16,12 +16,21 @@ import type { SetupStatus } from "@/types";
 vi.mock("@/services/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/api")>()),
   getSetupStatus: vi.fn(),
+  getTouchIdStatus: vi.fn(async () => ({ available: false, enabled: false })),
   login: vi.fn(),
+  loginWithTouchId: vi.fn(),
   register: vi.fn(),
 }));
 
 import Login from "@/pages/Login";
-import { ApiError, getSetupStatus, login, register } from "@/services/api";
+import {
+  ApiError,
+  getSetupStatus,
+  getTouchIdStatus,
+  login,
+  loginWithTouchId,
+  register,
+} from "@/services/api";
 import { ThemeProvider } from "@/theme";
 
 const HINT = "New accounts are off. Ask the owner of this Crawler to turn them on.";
@@ -223,5 +232,24 @@ describe("Login registration link", () => {
     expect(getSetupStatus).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(HINT)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create one" })).toBeInTheDocument();
+  });
+});
+
+describe("Login with Touch ID", () => {
+  it("is not offered while it is off", async () => {
+    vi.mocked(getSetupStatus).mockResolvedValue(status(true));
+    renderLogin();
+    await screen.findByRole("button", { name: "Create one" });
+    expect(screen.queryByRole("button", { name: /touch id/i })).not.toBeInTheDocument();
+  });
+
+  it("shows the reason and keeps the password form when the finger is refused", async () => {
+    vi.mocked(getSetupStatus).mockResolvedValue(status(true));
+    vi.mocked(getTouchIdStatus).mockResolvedValueOnce({ available: true, enabled: true });
+    vi.mocked(loginWithTouchId).mockRejectedValue(new ApiError("Touch ID didn't confirm it's you.", 401));
+    renderLogin();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in with Touch ID" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Touch ID didn't confirm it's you.");
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
   });
 });

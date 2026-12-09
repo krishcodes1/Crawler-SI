@@ -516,6 +516,12 @@ export interface VaultItemView {
 }
 
 // First-run setup (GET /api/setup/status and the /api/setup/* writes).
+/** GET /auth/touch-id: can this page use this Mac's Touch ID, and is signing in with it on? */
+export interface TouchIdStatus {
+  available: boolean;
+  enabled: boolean;
+}
+
 export interface SetupStatus {
   needs_setup: boolean;
   has_owner: boolean;

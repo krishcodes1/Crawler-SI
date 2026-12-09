@@ -90,7 +90,7 @@ from services.agent.permission_grants import (
 from services.agent.prompt_guard import _INVISIBLE_CHARS as _HIDDEN_CHARS
 from services.agent.prompt_guard import PromptGuard as InjectionScanEngine
 from services.agent.prompt_guard import _HiddenMarkupScanner
-from services.agent.failover import Cooldowns, backup_pair
+from services.agent.failover import Cooldowns, backup_pair, provider_trouble
 from services.agent.taint import TaintTracker, read_place
 from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
@@ -121,6 +121,8 @@ from services.agent.providers import (
     ToolCall,
     content_text,
     create_provider,
+    has_audio,
+    has_images,
     ollama_base_url,
 )
 from services.security.egress import (
@@ -3944,10 +3946,12 @@ class AgentRuntime:
             # The pair first: what the system prompt says may depend on
             # which provider the turn runs on.
             turn_provider, turn_model = await self._select_provider(llm_provider, llm_model)
-            # The owner's backup pair (model_failover), for a turn the team
-            # does not run: its members keep the team's own tier handling.
+            # The owner's backup pair (model_failover), for a chat turn the
+            # team does not run: its members keep the team's own tier
+            # handling, and an unattended run its runner's retry on the chat
+            # model (services/automation/turns.py).
             backup = (
-                None if team_member or scripted is not None
+                None if team_member or scripted is not None or unattended is not None
                 else await self._backup_for((turn_provider, turn_model))
             )
             if (
@@ -3958,6 +3962,9 @@ class AgentRuntime:
             ):
                 # The pair failed moments ago and is resting: this turn runs
                 # on the backup from its first call. Logged, never shown.
+                # It has no failover of its own: should the backup fail
+                # too, the owner reads the backup's error and the turn does
+                # not go back to the resting primary.
                 logger.info(
                     "model_failover_resting_primary",
                     provider=turn_provider, model=turn_model, backup_provider=backup[0], backup_model=backup[1],
@@ -4127,14 +4134,21 @@ class AgentRuntime:
         return True
 
     async def _fail_over(
-        self, failover: Optional[_Failover], pair: tuple[str, str], error: ProviderError
+        self,
+        failover: Optional[_Failover],
+        pair: tuple[str, str],
+        error: ProviderError,
+        messages: list[dict[str, Any]],
     ) -> Optional[tuple[LLMProvider, str, str]]:
-        """After the model call on *pair* failed with *error*: rest the pair
-        and, when the turn has a backup that is not resting and can be built,
-        lease it for the rest of the turn and return (provider, name, model)
-        to ask the same call again on. None leaves the error to surface.
-        Only once a turn; never with a tool call, which already ran or not."""
-        if failover is None:
+        """After the model call on *pair* failed with *error*, when the
+        provider is in trouble (failover.provider_trouble): rest the pair
+        and, when the turn has a backup that is not resting, can be built and
+        takes the request's pictures and sound (*messages*), lease it for the
+        rest of the turn and return (provider, name, model) to ask the same
+        call again on. None leaves the error to surface; a request the
+        provider turned down rests nothing. Only once a turn; never with a
+        tool call, which already ran or not."""
+        if failover is None or not provider_trouble(error):
             return None
         rest = self._cooldowns.failed(pair, error)
         backup, failover.backup = failover.backup, None
@@ -4144,6 +4158,12 @@ class AgentRuntime:
             provider = await failover.leases.enter_async_context(self._lease(*backup))
         except ProviderError as exc:  # ProviderNotConfigured: no key for the backup
             logger.info("model_failover_unavailable", backup_provider=backup[0], error_type=type(exc).__name__)
+            return None
+        if (has_images(messages) and not getattr(provider, "supports_vision", False)) or (
+            has_audio(messages) and not getattr(provider, "supports_audio", False)
+        ):
+            # It would refuse the request here, before any call: not rested.
+            logger.info("model_failover_backup_cannot_take", backup_provider=backup[0])
             return None
         logger.warning(
             "model_failover",
@@ -4654,6 +4674,8 @@ class AgentRuntime:
         bind_turn_model()
         # Set once a failed model call moved the turn to its backup.
         failed_over = False
+        # The provider the turn started on, for the hidden-data row.
+        first_provider = turn_provider
 
         # One id per task, carried across approval and handoff resumes so the
         # browser toolkit's caps never reset mid-task (spec §10).
@@ -4829,7 +4851,9 @@ class AgentRuntime:
                 # too, the owner reads their own model's error.
                 switched = (
                     None if agent_cancel.is_cancelled(user_id)
-                    else await self._fail_over(failover, (turn_provider, turn_model), error)
+                    else await self._fail_over(
+                        failover, (turn_provider, turn_model), error, request["messages"]
+                    )
                 )
                 if switched is not None:
                     provider, turn_provider, turn_model = switched
@@ -4848,9 +4872,12 @@ class AgentRuntime:
                             usage_sink.provider, usage_sink.model = turn_provider, turn_model
                             usage_sink.served_model = ""
                     except ProviderError as again:
-                        self._cooldowns.failed((turn_provider, turn_model), again)
-                        logger.warning("model_failover_backup_failed", status=again.status_code)
+                        # A Stop that cut the backup's call short is no
+                        # fault of the backup's.
                         if not agent_cancel.is_cancelled(user_id):
+                            if provider_trouble(again):
+                                self._cooldowns.failed((turn_provider, turn_model), again)
+                            logger.warning("model_failover_backup_failed", status=again.status_code)
                             raise error from None
                         switched = None
                 if switched is None:
@@ -6018,7 +6045,15 @@ class AgentRuntime:
         # top10:turn_end:secret_pii_redaction
         # One sensitive_data_hidden row when values new this turn were hidden
         # from the provider: labels, counts and the provider only.
-        await record_hidden(self._audit, user_id, turn_provider, secret_egress)
+        # After a failover both providers were sent the turn.
+        await record_hidden(
+            self._audit,
+            user_id,
+            f"{first_provider} and {turn_provider}"
+            if failed_over and first_provider != turn_provider
+            else turn_provider,
+            secret_egress,
+        )
 
         # top10:turn_end:scheduler_briefing
 

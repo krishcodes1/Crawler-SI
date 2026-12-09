@@ -387,6 +387,7 @@ def usage_line(outcome: dict[str, Any]) -> str | None:
         outcome.get("provider"),
         outcome.get("model"),
         outcome.get("served_model"),
+        outcome.get("cost_usd"),
     )
 
 

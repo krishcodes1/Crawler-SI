@@ -267,6 +267,13 @@ describe("CapabilitySettings model_failover", () => {
     expect(onChange).toHaveBeenCalledWith({ fallback_provider: "anthropic" });
   });
 
+  it("promises the switch for chat replies only, never to an Ollama cloud model", () => {
+    render(<CapabilitySettings item={failover()} editable onChange={vi.fn()} />);
+    expect(screen.getByText(/Only chat replies switch/)).toBeInTheDocument();
+    expect(screen.getByText(/errands don't switch/)).toBeInTheDocument();
+    expect(screen.getByText(/Ollama's cloud models included/)).toBeInTheDocument();
+  });
+
   it("refuses a model name the server would reject", () => {
     const onChange = vi.fn();
     render(<CapabilitySettings item={failover()} editable onChange={onChange} />);

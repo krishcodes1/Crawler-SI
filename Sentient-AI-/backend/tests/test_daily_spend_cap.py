@@ -18,7 +18,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -98,8 +98,11 @@ async def chat(rt: AgentRuntime, user_id: str = "u-budget", **kwargs: Any):
     )
 
 
-async def spend(session_factory, user_id: uuid.UUID, tokens: int, at: datetime) -> None:
-    """An assistant reply of *tokens* input tokens on PAIR, written at *at*."""
+async def spend(
+    session_factory, user_id: uuid.UUID, tokens: int, at: datetime, cost_usd: Optional[float] = None
+) -> None:
+    """An assistant reply of *tokens* input tokens on PAIR, written at *at*
+    (with its exact cost, when it has one)."""
     async with session_factory() as session:
         conversation = Conversation(user_id=user_id, title="Budget")
         session.add(conversation)
@@ -113,6 +116,7 @@ async def spend(session_factory, user_id: uuid.UUID, tokens: int, at: datetime) 
                 output_tokens=0,
                 llm_provider=PAIR[0],
                 llm_model=PAIR[1],
+                cost_usd=cost_usd,
                 created_at=at,
             )
         )
@@ -158,6 +162,18 @@ async def test_todays_spend_is_the_usage_figure_from_midnight_in_the_persons_zon
         shown = await usage_summary(session, user.id, now=now, tz=ZoneInfo("America/New_York"))
     assert state == DailyBudget(pytest.approx(0.42), 5.0, "2026-12-09")
     assert state.spent_usd == pytest.approx(shown["windows"]["today"]["estimated_cost_usd"])
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_its_exact_cost_counts_at_that_cost(session_factory):
+    # A failed-over or team turn ran on more than one model: its stored cost
+    # counts, not its tokens priced on the last one.
+    user, _ = await make_user(session_factory, "budget-exact@example.com")
+    now = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
+    await spend(session_factory, user.id, 1_000_000, now - timedelta(hours=1), cost_usd=0.9)
+    async with session_factory() as session:
+        state = await daily_budget(session, Installation(), str(user.id), now=now)
+    assert state.spent_usd == pytest.approx(0.9)
 
 
 @pytest.mark.asyncio

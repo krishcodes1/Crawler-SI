@@ -1457,6 +1457,7 @@ async def send_message(
         # Image data is delivered, never stored (spec §9): the row keeps the placeholder the model saw.
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
         team=agent_response.team,
+        cost_usd=agent_response.cost_usd,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -1716,6 +1717,8 @@ async def stream_message(
         final_content = ""
         tool_calls_payload: list[dict[str, Any]] = []
         usage_payload: dict[str, Any] = {}
+        # The turn's exact cost, when the done frame has one.
+        cost_payload: Optional[float] = None
         # The pair the turn actually ran on, from the done frame.
         turn_provider: Optional[str] = None
         turn_model: Optional[str] = None
@@ -1785,6 +1788,12 @@ async def stream_message(
                         final_content = data.get("content", "")
                         tool_calls_payload = data.get("tool_calls", []) or []
                         team_payload = data.get("team") or None
+                        cost = data.get("cost_usd")
+                        cost_payload = (
+                            float(cost)
+                            if isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                            else None
+                        )
                         usage_payload = data.get("usage", {}) or {}
                         turn_provider = data.get("provider") or None
                         turn_model = data.get("model") or None
@@ -1825,6 +1834,7 @@ async def stream_message(
                     content=final_content,
                     tool_calls=_stored_tool_calls(tool_calls_payload) or None,
                     team=team_payload,
+                    cost_usd=cost_payload,
                     **_usage_columns(usage_payload, turn_provider, turn_model),
                 )
                 db.add(assistant)
@@ -2340,6 +2350,7 @@ async def _resume_after_approval(
         content=agent_response.content,
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
         team=agent_response.team,
+        cost_usd=agent_response.cost_usd,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -3438,6 +3449,7 @@ def build_chat_applier(
                     content=agent_response.content,
                     tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
                     team=agent_response.team,
+                    cost_usd=agent_response.cost_usd,
                     **_usage_columns(
                         # top10:voice_notes: a replay-cache hit answers no
                         # usage, but a seeded turn still spent its seed.
@@ -3488,6 +3500,9 @@ def build_chat_applier(
             "provider": agent_response.provider,
             "model": agent_response.model,
             "served_model": agent_response.served_model,
+            # Its exact cost when it ran on more than one model (a
+            # failover, a team), which the cost line shows instead.
+            "cost_usd": agent_response.cost_usd,
         }
 
     # top10:file_extraction: a channel asks this before it downloads a file,

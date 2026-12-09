@@ -383,6 +383,8 @@ class UnattendedTurnRunner:
                     "assistant",
                     reply or "(No reply.)",
                     tool_calls=redact_binary_for_model(calls) or None,
+                    # A team run's exact cost (each call on its own model).
+                    cost_usd=getattr(response, "cost_usd", None),
                     **self._usage_columns(dict(source.usage), source.provider or None, source.model or None),
                 )
                 message_id = str(message.id)

@@ -135,6 +135,9 @@ def test_backup_pair_needs_both_settings_and_never_takes_a_local_turn_online():
         "ollama",
         "qwen3",
     )
+    # Ollama's cloud models run online: never a backup for a local turn.
+    for cloud in ("gpt-oss:120b-cloud", "kimi-k2:cloud"):
+        assert backup_pair(("ollama", "llama3"), {"fallback_provider": "ollama", "fallback_model": cloud}) is None
 
 
 # ── the turn ──────────────────────────────────────────────────────────────
@@ -285,3 +288,172 @@ async def test_the_reply_never_names_a_model_id_the_primary_served():
     runtime, _ = world(primary, Model(LLMResponse(content="done")))
     resp = await chat(runtime)
     assert (resp.provider, resp.model, resp.served_model) == (*BACKUP, "")
+
+
+# ── review fixes ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderError("gemini", 400, "bad request"),
+        ProviderError("gemini", 413, "request payload too large"),
+        ProviderError("gemini", 422, "unprocessable"),
+        ProviderError("anthropic", None, "the model reached its output limit (max_tokens)"),
+        ProviderError("gemini", None, "the reply was blocked (SAFETY)"),
+    ],
+)
+async def test_a_request_the_provider_turned_down_neither_fails_over_nor_rests(error):
+    # It would fail the same way on the backup, and the primary is healthy.
+    backup = Model()
+    runtime, _ = world(Model(error=error), backup)
+    with pytest.raises(ProviderError) as raised:
+        await chat(runtime)
+    assert raised.value is error and backup.calls == 0
+    assert not runtime._cooldowns.cooling(PRIMARY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        ProviderError("gemini", None, "could not reach the provider (ConnectError)", unreachable=True),
+        *(ProviderError("gemini", status, "trouble") for status in (401, 403, 404, 408, 429, 500, 529)),
+    ],
+)
+async def test_provider_trouble_moves_the_turn_and_rests_the_pair(error):
+    runtime, _ = world(Model(error=error), Model(LLMResponse(content="from the backup")))
+    resp = await chat(runtime)
+    assert resp.content == "from the backup"
+    assert runtime._cooldowns.cooling(PRIMARY)
+
+
+@pytest.mark.asyncio
+async def test_a_backup_that_cannot_see_the_picture_is_skipped_and_not_rested():
+    from services.agent.providers import create_provider
+
+    deepseek = ("deepseek", "deepseek-chat")
+    error = ProviderError("gemini", 503, "overloaded")
+    runtime, _ = world(
+        Model(error=error), None,
+        failover={"fallback_provider": deepseek[0], "fallback_model": deepseek[1]},
+        source=Source(keys=("gemini", "deepseek")),
+    )
+    use_provider(runtime, create_provider(*deepseek, api_key="k"), pair=deepseek)
+    with pytest.raises(ProviderError) as raised:
+        await runtime.chat(
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": "what is this?"},
+                {"type": "image", "media_type": "image/png", "data": "iVBORw0KGgo="},
+            ]}],
+            tools=[],
+            user_id=USER,
+        )
+    assert raised.value is error
+    assert not runtime._cooldowns.cooling(deepseek)
+
+
+def test_failures_in_one_outage_do_not_escalate_until_the_rest_is_over():
+    clock = Clock()
+    cooldowns = Cooldowns(clock)
+    error = ProviderError("gemini", 503, "overloaded")
+    assert cooldowns.failed(PRIMARY, error) == FIRST_COOLDOWN_S
+    clock.now += 0.2  # another turn's call, failing in the same outage
+    cooldowns.failed(PRIMARY, error)
+    clock.now += FIRST_COOLDOWN_S - 0.2
+    assert not cooldowns.cooling(PRIMARY)  # still the one-minute rest
+    # Failing again once that rest is over is a repeat.
+    assert cooldowns.failed(PRIMARY, error) == REPEAT_COOLDOWN_S
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_backups_call_does_not_rest_the_backup():
+    from services.agent import cancel as agent_cancel
+
+    class StoppedBackup(Model):
+        async def complete(self, messages, tools=None):
+            self.calls += 1
+            agent_cancel.request_cancel(USER)
+            raise ProviderError("anthropic", None, "stopped mid-call")
+
+    runtime, _ = world(Model(error=ProviderError("gemini", 503, "overloaded")), StoppedBackup())
+    try:
+        resp = await chat(runtime)
+    finally:
+        agent_cancel.clear(USER)
+    assert resp.stopped
+    assert not runtime._cooldowns.cooling(BACKUP)
+
+
+@pytest.mark.asyncio
+async def test_unattended_and_team_member_turns_never_fail_over():
+    from services.agent.unattended import UnattendedRun
+
+    run = UnattendedRun(label="Canvas", origin="schedule:1", reads=frozenset({READ}), trusted_text="what is due?")
+    for kwargs in ({"unattended": run}, {"team_member": True}):
+        error = ProviderError("gemini", 503, "overloaded")
+        backup = Model()
+        runtime, _ = world(Model(error=error), backup)
+        with pytest.raises(ProviderError) as raised:
+            await runtime.chat(
+                messages=[{"role": "user", "content": "what is due?"}],
+                tools=[Tool(name=READ, description="d", parameters={"type": "object", "properties": {}},
+                            connector_type="canvas")],
+                user_id=USER,
+                **kwargs,
+            )
+        assert raised.value is error and backup.calls == 0, kwargs
+        # Nor does a resting primary send them to the backup.
+        runtime2, _ = world(Model(LLMResponse(content="from the primary")), Model())
+        runtime2._cooldowns.failed(PRIMARY, error)
+        resp = await runtime2.chat(
+            messages=[{"role": "user", "content": "what is due?"}], tools=[], user_id=USER, **kwargs
+        )
+        assert resp.content == "from the primary", kwargs
+
+
+@pytest.mark.asyncio
+async def test_a_failed_over_turn_costs_each_call_on_its_own_model():
+    from services.usage.pricing import estimate_turn_cost_usd
+
+    first = {"input_tokens": 1000, "output_tokens": 100}
+    second = {"input_tokens": 2000, "output_tokens": 50}
+    primary = Model(
+        LLMResponse(content="", tool_calls=[ToolCall(id="c1", name=READ, arguments={})], usage=first),
+        error=ProviderError("gemini", 503, "overloaded"),
+    )
+    runtime, _ = world(primary, Model(LLMResponse(content="done", usage=second)))
+    resp = await chat(runtime)
+    expected = estimate_turn_cost_usd(*PRIMARY, first) + estimate_turn_cost_usd(*BACKUP, second)
+    assert resp.cost_usd == pytest.approx(expected)
+    # Priced on the backup alone, the same tokens would cost something else.
+    assert resp.cost_usd != pytest.approx(estimate_turn_cost_usd(*BACKUP, {"input_tokens": 3000, "output_tokens": 150}))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_on_its_own_model_leaves_the_cost_to_the_pricing():
+    runtime, _ = world(Model(LLMResponse(content="done", usage={"input_tokens": 5})), Model())
+    assert (await chat(runtime)).cost_usd is None
+
+
+@pytest.mark.asyncio
+async def test_the_backups_lease_ends_with_the_turn():
+    runtime, _ = world(Model(error=ProviderError("gemini", 503, "overloaded")), Model())
+    await chat(runtime)
+    assert runtime._leases == {}
+
+
+@pytest.mark.asyncio
+async def test_the_hidden_data_row_names_both_providers_after_a_failover(monkeypatch):
+    import services.agent.runtime as runtime_module
+
+    named: list[str] = []
+
+    async def record(audit, user_id, provider, egress):
+        named.append(provider)
+
+    monkeypatch.setattr(runtime_module, "record_hidden", record)
+    runtime, _ = world(Model(error=ProviderError("gemini", 503, "overloaded")), Model())
+    await chat(runtime)
+    assert named == ["gemini and anthropic"]

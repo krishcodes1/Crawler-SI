@@ -6,11 +6,13 @@ Why it exists: a provider outage, a rate limit or a revoked key used to end
 every turn with an error even when the owner had a key for another provider.
 The owner names one backup pair (capability ``model_failover``); the runtime
 switches a turn to it at a failed model call, never by running a tool call
-again (AgentRuntime._fail_over). Two rules are Crawler's own: a turn on a
-local Ollama model never fails over to a cloud provider (the owner chose
-local for privacy), and a cooldown is only as long as the provider asked for
-or the fixed steps below, never a guess. Cooldowns live in memory, per
-process. Stdlib only.
+again (AgentRuntime._fail_over), and only when the provider itself is in
+trouble (``provider_trouble``): a request it turned down would fail the same
+way on the backup. Two rules are Crawler's own: a turn on a local Ollama
+model never fails over to a cloud provider or one of Ollama's cloud models
+(the owner chose local for privacy), and a cooldown is only as long as the
+provider asked for or the fixed steps below, never a guess. Cooldowns live
+in memory, per process. Stdlib only.
 """
 
 from __future__ import annotations
@@ -28,17 +30,39 @@ AUTH_COOLDOWN_S = 600.0
 # failure, with no success since, five minutes (the cap).
 FIRST_COOLDOWN_S = 60.0
 REPEAT_COOLDOWN_S = 300.0
+# The statuses that say the provider, not the request, is the problem: the
+# key or account refused, the model not found, a timeout, a rate limit;
+# any 5xx (529 overloaded included) too.
+TROUBLE_STATUSES = frozenset({401, 402, 403, 404, 408, 429})
+# Ollama names the models it runs online, not on this computer, like this.
+OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
+
+
+def provider_trouble(error: Any) -> bool:
+    """Whether *error* (a ProviderError) says the provider is down,
+    unreachable, rate limited or refusing the key or model: the only
+    failures that rest a pair or move a turn. A request turned down (400,
+    413, 422, a context or output limit, a safety block, a blank reply)
+    would fail the same way anywhere, so it surfaces as before."""
+    if getattr(error, "unreachable", False):
+        return True
+    status = getattr(error, "status_code", None)
+    return isinstance(status, int) and (status in TROUBLE_STATUSES or status >= 500)
+
+
+def _local(pair: Pair) -> bool:
+    return pair[0] == "ollama" and not pair[1].endswith(OLLAMA_CLOUD_SUFFIXES)
 
 
 def backup_pair(primary: Pair, settings: Mapping[str, Any]) -> Optional[Pair]:
     """The owner's backup pair for a turn on *primary*, or None: none set
-    (both a provider and a model are needed), the same pair, or a cloud
-    backup for a local Ollama turn."""
+    (both a provider and a model are needed), the same pair, or anything
+    but a local model for an Ollama turn (an Ollama cloud model included)."""
     name = str(settings.get("fallback_provider") or "").strip().lower()
     model = str(settings.get("fallback_model") or "").strip()
     if not name or not model or (name, model) == primary:
         return None
-    if primary[0] == "ollama" and name != "ollama":
+    if primary[0] == "ollama" and not _local((name, model)):
         return None
     return name, model
 
@@ -61,7 +85,9 @@ class Cooldowns:
         """Rest *pair* after *error* (a ProviderError) and return the
         seconds: exactly the provider's ``retry_after`` when it named one,
         AUTH_COOLDOWN_S for a refused key or account, else FIRST_COOLDOWN_S,
-        or REPEAT_COOLDOWN_S for a repeat within REPEAT_COOLDOWN_S."""
+        or REPEAT_COOLDOWN_S for a repeat within REPEAT_COOLDOWN_S of the last
+        once that rest is over (while it lasts, the rest is left as it is
+        and what is left of it returned)."""
         now = self.clock()
         until, last_plain = self._state.get(pair, (0.0, None))
         retry_after = getattr(error, "retry_after", None)
@@ -70,6 +96,10 @@ class Cooldowns:
             wait = AUTH_COOLDOWN_S
         elif retry_after is not None:
             wait = max(float(retry_after), 0.0)
+        elif until > now:
+            # Another call failing in the same outage, while the pair
+            # already rests: the rest stands as it is.
+            return until - now
         else:
             repeat = last_plain is not None and now - last_plain <= REPEAT_COOLDOWN_S
             wait = REPEAT_COOLDOWN_S if repeat else FIRST_COOLDOWN_S

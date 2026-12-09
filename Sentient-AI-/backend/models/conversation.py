@@ -19,6 +19,7 @@ from sqlalchemy import (
     JSON,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -198,6 +199,11 @@ class Message(Base):
         String(128),
         nullable=True,
     )
+    # The turn's exact cost in USD when it ran on more than one model (a
+    # failover to a backup, an agent team): each call priced on its own
+    # model. NULL for a turn on one model, which is priced from its tokens
+    # on llm_provider/llm_model (services/usage/summary.py prefers this).
+    cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

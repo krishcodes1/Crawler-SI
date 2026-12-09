@@ -1538,3 +1538,50 @@ def test_audio_helpers_and_who_hears_audio():
     for name in ("anthropic", "openai", "ollama", "grok", "deepseek", "groq", "mistral", "", None, "nope"):
         assert providers.provider_hears_audio(name) is False
     assert LLMProvider.supports_audio is False and GeminiProvider.supports_audio is True
+
+
+# ---------------------------------------------------------------------------
+# What model failover reads off an error (services/agent/failover.py)
+# ---------------------------------------------------------------------------
+
+
+def _rate_limited(error_for, wait: str) -> Exception:
+    exc = error_for(429, "slow down")
+    exc.response.headers["retry-after"] = wait
+    return exc
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_carries_its_retry_after_on_the_sdk_providers(fake_anthropic, fake_openai):
+    anthropic_provider = AnthropicProvider(api_key="k")
+    anthropic_provider._client.error = _rate_limited(_anthropic_error, "12")
+    grok = GrokProvider(api_key="k")
+    grok._client.error = _rate_limited(_openai_error, "3")
+    for provider, wait in ((anthropic_provider, 12.0), (grok, 3.0)):
+        with pytest.raises(ProviderError) as excinfo:
+            await provider.complete([{"role": "user", "content": "hi"}])
+        assert (excinfo.value.retry_after, excinfo.value.unreachable) == (wait, False)
+
+
+@pytest.mark.asyncio
+async def test_an_sdk_connection_error_is_unreachable(fake_anthropic):
+    import anthropic
+
+    provider = AnthropicProvider(api_key="k")
+    provider._client.error = anthropic.APIConnectionError(
+        request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete([{"role": "user", "content": "hi"}])
+    assert (excinfo.value.status_code, excinfo.value.unreachable) == (None, True)
+
+
+def test_an_http_rate_limit_and_a_transport_error_say_so():
+    request = httpx.Request("POST", "http://localhost:11434/api/chat")
+    response = httpx.Response(429, request=request, text="busy", headers={"retry-after": "4"})
+    with pytest.raises(ProviderError) as excinfo:
+        providers._raise_provider_error("ollama", httpx.HTTPStatusError("x", request=request, response=response))
+    assert (excinfo.value.status_code, excinfo.value.retry_after) == (429, 4.0)
+    with pytest.raises(ProviderError) as excinfo:
+        providers._raise_transport_error("ollama", httpx.ConnectError("refused", request=request))
+    assert excinfo.value.unreachable is True

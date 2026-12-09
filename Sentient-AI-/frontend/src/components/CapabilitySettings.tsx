@@ -193,9 +193,12 @@ const SETTINGS: Record<string, SettingsGroup> = {
       { key: "fallback_model", label: "Backup model", fallback: "", unit: "text", placeholder: "None" },
     ],
     note:
-      "Fill in both to turn this on. The backup needs its own key in Settings. After a failure, " +
-      "Crawler waits a while before trying your main AI service again. A local Ollama model " +
-      "never switches to an online service.",
+      "Fill in both to turn this on. The backup needs its own key in Settings. Only chat replies " +
+      "switch, and only when your AI service is down, busy or refuses your key; a message it " +
+      "turns down (too long, or blocked) shows its error as before. After a failure, Crawler " +
+      "uses only the backup for a while before trying your main AI service again. Scheduled " +
+      "tasks, app triggers and errands don't switch. A local Ollama model never switches to an " +
+      "online service, Ollama's cloud models included.",
   },
   daily_spend_cap: {
     fields: [

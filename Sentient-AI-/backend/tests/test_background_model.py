@@ -147,3 +147,22 @@ async def test_no_retry_once_a_tool_call_was_recorded(session_factory):
     outcome = await run(session_factory, runtime)
     assert models(runtime) == [(CHAT[0], CHEAP)]
     assert outcome.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_runs_exact_cost_is_stored_with_its_reply(session_factory):
+    # A team ran it: each call priced on its own model, kept as reported.
+    import uuid
+
+    from models.conversation import Message
+
+    class Team(Runtime):
+        async def chat(self, **kwargs):
+            response = await super().chat(**kwargs)
+            response.cost_usd = 0.0042
+            return response
+
+    outcome = await run(session_factory, Team())
+    async with session_factory() as session:
+        row = await session.get(Message, uuid.UUID(outcome.message_id))
+    assert row.cost_usd == pytest.approx(0.0042) == outcome.cost_usd

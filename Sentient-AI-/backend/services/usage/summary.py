@@ -97,7 +97,9 @@ async def usage_summary(
     A "turn" is an assistant message that recorded usage. Rows without
     counts (approval-outcome messages, replay-cache hits) are not LLM calls
     that were billed and are left out rather than counted as zero-token
-    turns. ``tz`` decides where "today" begins.
+    turns. ``tz`` decides where "today" begins. A turn that stored its exact
+    cost (``Message.cost_usd``: it failed over or a team ran it) counts at
+    that cost; the rest are priced from their tokens on their model.
     """
     now = now or datetime.now(timezone.utc)
     starts = _window_starts(now, tz)
@@ -118,6 +120,7 @@ async def usage_summary(
                 for key, col in sums.items()
             ]
             columns.append(func.count(Message.id).label(f"{window}_turns"))
+            columns.append(func.sum(Message.cost_usd).label(f"{window}_cost"))
             continue
         # Literal zero rather than a bound 0: Postgres cannot always infer
         # the type of an untyped parameter inside CASE in a select list.
@@ -130,9 +133,12 @@ async def usage_summary(
         ]
         # COUNT skips the NULL the CASE yields outside the window.
         columns.append(func.count(case((in_window, Message.id))).label(f"{window}_turns"))
+        columns.append(func.sum(case((in_window, Message.cost_usd))).label(f"{window}_cost"))
 
+    # Rows with an exact cost are grouped apart from those priced here.
+    exact = Message.cost_usd.is_not(None)
     stmt = (
-        select(Message.llm_provider, Message.llm_model, *columns)
+        select(Message.llm_provider, Message.llm_model, exact.label("exact"), *columns)
         .join(Conversation, Conversation.id == Message.conversation_id)
         .where(
             Conversation.user_id == user_id,
@@ -142,13 +148,18 @@ async def usage_summary(
                 Message.output_tokens.is_not(None),
             ),
         )
-        .group_by(Message.llm_provider, Message.llm_model)
+        .group_by(Message.llm_provider, Message.llm_model, exact)
     )
     rows = (await db.execute(stmt)).mappings().all()
 
     windows = {window: _empty_window() for window in WINDOWS}
     priced_turns = dict.fromkeys(WINDOWS, 0)
-    by_model: list[dict[str, Any]] = []
+    by_model: dict[tuple[Any, Any], dict[str, Any]] = {}
+
+    def cost_of(row: Any, window: str, counts: tuple[int, int, int, int]) -> Optional[float]:
+        if row["exact"]:
+            return float(row[f"{window}_cost"] or 0.0)
+        return estimate_cost_usd(row["llm_provider"], row["llm_model"], *counts)
 
     for row in rows:
         provider, model = row["llm_provider"], row["llm_model"]
@@ -164,18 +175,19 @@ async def usage_summary(
             bucket["cache_write_tokens"] += written
             bucket["total_tokens"] += in_tokens + out_tokens
             bucket["turns"] += turns
-            cost = estimate_cost_usd(
-                provider, model, in_tokens, out_tokens, read, written
-            )
+            cost = cost_of(row, window, (in_tokens, out_tokens, read, written))
             if cost is None:
                 bucket["unpriced_turns"] += turns
             else:
                 bucket["estimated_cost_usd"] += cost
                 priced_turns[window] += turns
 
-        all_in, all_out, all_read, all_written = _counts(row, "all_time")
-        by_model.append(
-            {
+        all_counts = _counts(row, "all_time")
+        all_in, all_out, all_read, all_written = all_counts
+        all_cost = cost_of(row, "all_time", all_counts)
+        entry = by_model.get((provider, model))
+        if entry is None:
+            by_model[(provider, model)] = {
                 "provider": provider,
                 "model": model,
                 "input_tokens": all_in,
@@ -184,11 +196,18 @@ async def usage_summary(
                 "cache_write_tokens": all_written,
                 "total_tokens": all_in + all_out,
                 "turns": int(row["all_time_turns"]),
-                "estimated_cost_usd": estimate_cost_usd(
-                    provider, model, all_in, all_out, all_read, all_written
-                ),
+                "estimated_cost_usd": all_cost,
             }
-        )
+            continue
+        # The model's other group (exact costs, or priced here).
+        for key, value in zip(
+            ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"), all_counts
+        ):
+            entry[key] += value
+        entry["total_tokens"] += all_in + all_out
+        entry["turns"] += int(row["all_time_turns"])
+        costs = [c for c in (entry["estimated_cost_usd"], all_cost) if c is not None]
+        entry["estimated_cost_usd"] = sum(costs) if costs else None
 
     for window in WINDOWS:
         bucket = windows[window]
@@ -199,11 +218,13 @@ async def usage_summary(
         else:
             bucket["estimated_cost_usd"] = round(bucket["estimated_cost_usd"], 8)
 
-    by_model.sort(key=lambda m: (-m["total_tokens"], m["provider"] or "", m["model"] or ""))
+    models = sorted(
+        by_model.values(), key=lambda m: (-m["total_tokens"], m["provider"] or "", m["model"] or "")
+    )
 
     return {
         "windows": windows,
-        "by_model": by_model,
+        "by_model": models,
         "currency": "USD",
         "pricing_note": PRICING_NOTE,
     }
@@ -269,13 +290,16 @@ def format_turn_usage_line(
     provider: Optional[str],
     model: Optional[str],
     served_model: Optional[str] = None,
+    cost_usd: Optional[float] = None,
 ) -> str:
     """One reply's footer, e.g. ``5.3k tokens · about $0.002``.
 
     ``usage`` is that turn's own summed counts (every model call of its
-    tool loop, nothing else); the cost prices them on the model that ran
-    the turn via services/usage/pricing.py. "cost unknown" means the model
-    has no listed price, never that it was free.
+    tool loop, nothing else); the cost is *cost_usd* when the turn reported
+    its exact cost (it ran on more than one model: a failover, a team),
+    else those counts priced on the model that ran the turn via
+    services/usage/pricing.py. "cost unknown" means the model has no listed
+    price, never that it was free.
     """
     counts = usage or {}
     total = sum(
@@ -283,7 +307,11 @@ def format_turn_usage_line(
         for key in ("input_tokens", "output_tokens")
         if isinstance(value := counts.get(key), int) and value > 0
     )
-    cost = estimate_turn_cost_usd(provider, model, counts, served_model)
+    cost = (
+        float(cost_usd)
+        if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool)
+        else estimate_turn_cost_usd(provider, model, counts, served_model)
+    )
     return f"{_format_token_count(total)} tokens · {_format_turn_cost(cost)}"
 
 

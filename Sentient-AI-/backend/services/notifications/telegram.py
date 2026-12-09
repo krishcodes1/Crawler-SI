@@ -719,6 +719,7 @@ def _usage_line(outcome: dict[str, Any]) -> Optional[str]:
         outcome.get("provider"),
         outcome.get("model"),
         outcome.get("served_model"),
+        outcome.get("cost_usd"),
     )
 
 

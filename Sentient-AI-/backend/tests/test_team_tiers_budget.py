@@ -41,3 +41,33 @@ def test_budget_reserve_and_shares():
     b.spend(0.06)
     assert b.can_start_work() is False  # only the reserve is left
     assert b.left > 0
+
+
+# What a team run stores as its exact cost (second review): each call on its
+# own model's list price, None once any call's model has none; the team's
+# limit still charges an unpriced call at the highest listed rates.
+
+UNPRICED = "mistral-medium-2610"
+CALL = {"input_tokens": 60_000, "output_tokens": 1_500}
+
+
+def test_an_unpriced_call_counts_against_the_limit_but_leaves_no_exact_cost():
+    from services.agent.team.orchestrator import _Ledger
+    from services.usage.pricing import estimate_turn_cost_usd
+
+    assert estimate_turn_cost_usd("mistral", UNPRICED, CALL) is None
+    ledger = _Ledger(provider="mistral", strong_model=UNPRICED, budget=TeamBudget(total_usd=10.0), sink=None)
+    ledger.spend(UNPRICED, CALL)
+    assert ledger.budget.spent_usd > 0
+    assert ledger.priced_usd is None
+
+
+def test_priced_calls_are_summed_each_on_its_own_model():
+    from services.agent.team.orchestrator import _Ledger
+    from services.usage.pricing import estimate_turn_cost_usd
+
+    ledger = _Ledger(provider="anthropic", strong_model="claude-sonnet-4-6", budget=TeamBudget(total_usd=10.0), sink=None)
+    for model in ("claude-haiku-4-5", "claude-sonnet-4-6"):
+        ledger.spend(model, CALL)
+    expected = sum(estimate_turn_cost_usd("anthropic", m, CALL) for m in ("claude-haiku-4-5", "claude-sonnet-4-6"))
+    assert ledger.priced_usd == ledger.budget.spent_usd == expected

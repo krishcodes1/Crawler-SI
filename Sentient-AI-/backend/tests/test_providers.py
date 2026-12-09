@@ -1585,3 +1585,46 @@ def test_an_http_rate_limit_and_a_transport_error_say_so():
     with pytest.raises(ProviderError) as excinfo:
         providers._raise_transport_error("ollama", httpx.ConnectError("refused", request=request))
     assert excinfo.value.unreachable is True
+
+
+def _gemini_400(reason: str) -> httpx.Response:
+    body = {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                      "status": "INVALID_ARGUMENT",
+                      "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]}}
+    return httpx.Response(400, json=body, request=httpx.Request("POST", "https://generativelanguage.googleapis.com/x"))
+
+
+def test_a_bad_key_gemini_answers_with_a_400_is_a_refused_key():
+    for reason, refused in (("API_KEY_INVALID", True), ("FIELD_INVALID", False)):
+        response = _gemini_400(reason)
+        with pytest.raises(ProviderError) as excinfo:
+            providers._raise_provider_error(
+                "gemini", httpx.HTTPStatusError("x", request=response.request, response=response)
+            )
+        assert (excinfo.value.status_code, excinfo.value.key_refused) == (400, refused)
+
+
+@pytest.mark.asyncio
+async def test_an_anthropic_credit_balance_400_is_a_refused_key(fake_anthropic):
+    provider = AnthropicProvider(api_key="k")
+    for message, refused in (
+        ("Your credit balance is too low to access the Anthropic API.", True),
+        ("prompt is too long: 250000 tokens > 200000 maximum", False),
+    ):
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+        provider._client.error = _anthropic_error(400, body)
+        with pytest.raises(ProviderError) as excinfo:
+            await provider.complete([{"role": "user", "content": "hi"}])
+        assert excinfo.value.key_refused is refused
+
+
+def test_a_misconfigured_base_url_is_not_unreachable():
+    request = httpx.Request("POST", "http://localhost:11434/api/chat")
+    for exc, unreachable in (
+        (httpx.UnsupportedProtocol("ftp", request=request), False),
+        (httpx.LocalProtocolError("bad header", request=request), False),
+        (httpx.ConnectTimeout("slow", request=request), True),
+    ):
+        with pytest.raises(ProviderError) as excinfo:
+            providers._raise_transport_error("ollama", exc)
+        assert excinfo.value.unreachable is unreachable, type(exc).__name__

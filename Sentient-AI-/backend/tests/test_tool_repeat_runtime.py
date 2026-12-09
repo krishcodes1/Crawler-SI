@@ -193,3 +193,29 @@ async def test_writes_are_still_counted_across_reads():
     resp = await w.chat(tools=["reminders.list", "reminders.create"])
     assert [c["tool"] for c in w.executor.calls].count("reminders.create") == 2
     assert [b.policy for b in resp.blocked_actions] == [REPEAT_POLICY]
+
+
+@pytest.mark.asyncio
+async def test_a_browser_read_between_repeated_searches_does_not_reset_them():
+    w = World(
+        *[r for _ in range(3) for r in (calls(("web.search", {"q": "x"})), calls(("browser.read", {})))][:5],
+        LLMResponse(content="done"),
+    )
+    resp = await w.chat(tools=["web.search", "browser.read"])
+    assert [c["tool"] for c in w.executor.calls].count("web.search") == 2
+    assert [b.policy for b in resp.blocked_actions] == [REPEAT_POLICY]
+
+
+@pytest.mark.asyncio
+async def test_a_watch_created_between_lists_lets_the_model_list_again():
+    w = World(
+        calls(("watch.list", {})),
+        calls(("watch.create", {"url": "https://a.example", "label": "a"})),
+        calls(("watch.list", {})),
+        calls(("watch.create", {"url": "https://b.example", "label": "b"})),
+        calls(("watch.list", {})),
+        LLMResponse(content="done"),
+    )
+    resp = await w.chat(tools=["watch.list", "watch.create"])
+    assert [c["tool"] for c in w.executor.calls].count("watch.list") == 3
+    assert resp.blocked_actions == []

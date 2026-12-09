@@ -112,10 +112,14 @@ class TeamCall:
 @dataclass
 class _Ledger:
     """What the task used and showed: every call's tokens (summed; priced on
-    its own model, an unpriced one at the strong model's rates), every tool
-    call and refusal of its turns, and the events it sends. ``usage`` and
-    ``tool_calls`` are the caller's TurnUsage lists when it gave one, so a
-    cancelled turn still records what was billed."""
+    its own model, an unpriced one at the strong model's rates for the
+    team's limit), every tool call and refusal of its turns, and the events
+    it sends. ``usage`` and ``tool_calls`` are the caller's TurnUsage lists
+    when it gave one, so a cancelled turn still records what was billed.
+    ``priced_usd`` is the task's cost at list prices, each call on its own
+    model, or None once a call's model has no listed price: the reply's
+    stored exact cost, so an unpriced call counts as unpriced in /usage and
+    the daily cap, as an ordinary turn's does."""
 
     provider: str
     strong_model: str
@@ -124,6 +128,7 @@ class _Ledger:
     usage: dict[str, int] = field(default_factory=dict)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     blocked: list[Any] = field(default_factory=list)
+    priced_usd: Optional[float] = 0.0
 
     def spend(self, model: str, usage: Mapping[str, int]) -> None:
         for key, value in usage.items():
@@ -132,6 +137,7 @@ class _Ledger:
         self.budget.spend(
             cost if cost is not None else estimate_usd(usage, self.provider, self.strong_model)
         )
+        self.priced_usd = None if cost is None or self.priced_usd is None else self.priced_usd + cost
 
     async def emit(self, kind: str, data: dict[str, Any]) -> None:
         if self.sink is None:
@@ -837,7 +843,7 @@ async def _respond(task: _Task, content: str, status: str) -> AgentResponse:
         stopped=status == "stopped",
         unattended_stop="budget" if task.background and status == "budget" else None,
         team=summary,
-        cost_usd=ledger.budget.spent_usd,
+        cost_usd=ledger.priced_usd,
     )
 
 

@@ -691,6 +691,22 @@ async def test_detached_persistence_records_usage_and_model(session_factory, mon
 
 
 @pytest.mark.asyncio
+async def test_detached_persistence_keeps_the_team_and_the_exact_cost(session_factory, monkeypatch):
+    from api.routes import agent as agent_routes
+
+    monkeypatch.setattr(agent_routes, "_detached_session_factory", session_factory)
+    user, _ = await make_user(session_factory, "detached-team@example.com")
+    conv = await _conversation_for(session_factory, user.id)
+    team = {"task_id": "t1", "status": "verified", "cost_usd": 0.02, "subtasks": []}
+    await agent_routes._persist_assistant_detached(
+        conv, "late reply", None, {"input_tokens": 7, "output_tokens": 1}, "anthropic", "claude-haiku-4-5",
+        team=team, cost_usd=0.0042,
+    )
+    [row] = await _assistant_rows(session_factory, conv)
+    assert row.team == team and row.cost_usd == pytest.approx(0.0042)
+
+
+@pytest.mark.asyncio
 async def test_orphaned_stream_turn_records_usage_and_model(
     client, session_factory, monkeypatch
 ):
@@ -1013,3 +1029,12 @@ def test_the_reply_footer_shows_the_exact_cost_when_the_turn_has_one():
     assert cards.usage_line(outcome) == _usage_line(outcome) == "1.0M tokens · about $0.012"
     del outcome["cost_usd"]
     assert cards.usage_line(outcome) != "1.0M tokens · about $0.012"
+
+
+def test_no_footer_when_no_model_ran():
+    # A turn the daily cap refused before any model call.
+    from services.notifications import cards
+    from services.notifications.telegram import _usage_line
+
+    outcome = {"usage": {}, "provider": None, "model": None}
+    assert cards.usage_line(outcome) is None and _usage_line(outcome) is None

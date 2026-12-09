@@ -457,3 +457,56 @@ async def test_the_hidden_data_row_names_both_providers_after_a_failover(monkeyp
     runtime, _ = world(Model(error=ProviderError("gemini", 503, "overloaded")), Model())
     await chat(runtime)
     assert named == ["gemini and anthropic"]
+
+
+# ── second review ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_failed_over_turn_on_an_unpriced_model_stores_no_exact_cost():
+    from services.usage.pricing import estimate_turn_cost_usd
+
+    unpriced = ("anthropic", "claude-unlisted-9")
+    assert estimate_turn_cost_usd(*unpriced, {"input_tokens": 1000}) is None
+    runtime, _ = world(
+        Model(error=ProviderError("gemini", 503, "overloaded")), None,
+        failover={"fallback_provider": unpriced[0], "fallback_model": unpriced[1]},
+    )
+    use_provider(runtime, Model(LLMResponse(content="done", usage={"input_tokens": 1000})), pair=unpriced)
+    resp = await chat(runtime)
+    assert resp.content == "done" and resp.cost_usd is None
+
+
+@pytest.mark.asyncio
+async def test_a_resting_primary_keeps_a_picture_turn_the_backup_cannot_see():
+    from services.agent.providers import create_provider
+
+    deepseek = ("deepseek", "deepseek-chat")
+    primary = Model(LLMResponse(content="from the primary"))
+    runtime, _ = world(
+        primary, None,
+        failover={"fallback_provider": deepseek[0], "fallback_model": deepseek[1]},
+        source=Source(keys=("gemini", "deepseek")),
+    )
+    use_provider(runtime, create_provider(*deepseek, api_key="k"), pair=deepseek)
+    runtime._cooldowns.failed(PRIMARY, ProviderError("gemini", 503, "overloaded"))
+    resp = await runtime.chat(
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "image", "media_type": "image/png", "data": "iVBORw0KGgo="},
+        ]}],
+        tools=[],
+        user_id=USER,
+    )
+    assert resp.content == "from the primary" and primary.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_key_refused_as_a_bad_request_fails_over_and_rests_ten_minutes():
+    clock = Clock()
+    error = ProviderError("gemini", 400, "API key not valid", key_refused=True)
+    runtime, _ = world(Model(error=error), Model(LLMResponse(content="from the backup")))
+    runtime._cooldowns.clock = clock
+    assert (await chat(runtime)).content == "from the backup"
+    clock.now += AUTH_COOLDOWN_S - 0.1
+    assert runtime._cooldowns.cooling(PRIMARY)

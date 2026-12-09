@@ -743,36 +743,45 @@ tool_rule_builtins (0031)`.
   as called, so each account counts apart; arguments as sorted-key JSON) a third time in one turn is
   not run and the model reads `REPEAT_NOTE` (`tool_repeat`, audited, in the web's refused list); the
   fifth ends the tool rounds (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and
-  the turn closes like the round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. A call that
-  ran and is not a read (`fence.classify_tool`) clears the reads' counts, so checking a write landed
-  is no repeat; writes keep counting. `browser.*` and `desktop.*` are not counted. Tests:
+  the turn closes like the round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. A counted
+  call that ran and that the tool registry files as a write, delete, run or payment (`_reads_only`)
+  clears the reads' counts, so checking a write landed is no repeat; writes keep counting, and an
+  MCP tool resets nothing. `browser.*` and `desktop.*` neither count nor reset. Tests:
   `test_tool_repeat_runtime.py`.
 - Model failover (capability `model_failover`, on, low risk; settings `fallback_provider` and
   `fallback_model`, both blank = off): `backend/services/agent/failover.py` (`provider_trouble`:
-  only an unreachable provider (`ProviderError.unreachable`), HTTP 401-404, 408, 429 or 5xx rests a
-  pair or moves a turn; a 400/413/422, a context or output limit, a safety block or a blank reply
-  surfaces as before; `backup_pair`: both settings, a different pair, never a cloud provider or an
+  only an unreachable provider (`ProviderError.unreachable`; not a misconfigured base URL), a refused
+  key (`key_refused`: HTTP 401-403, or a 400 whose structured error says so, Gemini's
+  `API_KEY_INVALID` or Anthropic's credit balance, `providers._key_refused`), HTTP 404, 408, 429 or
+  5xx rests a pair or moves a turn; any other 400, a 413/422, a context or output limit, a safety
+  block or a blank reply surfaces as before; `backup_pair`: both settings, a different pair, never a cloud provider or an
   Ollama `-cloud`/`:cloud` model for an Ollama turn; `Cooldowns`: a pair rests exactly
-  `retry_after` (every provider reads Retry-After on a 429), 600 s after HTTP 401/402/403, else
+  `retry_after` (every provider reads Retry-After on a 429), 600 s after a refused key, else
   60 s, then 300 s on a failure within 300 s once that rest is over (failures during a rest leave
   it as it is); a success clears it, and `invalidate_providers` (a key or default changed) clears
   them all). `runtime.py`: `use_failover_settings` (wired in `main.py`), `_backup_for`, `_builds`,
   `_fail_over` (skips, unrested, a backup that cannot take the turn's pictures or sound); `chat`
-  sends a turn whose pair is resting straight to the backup (that turn has no failover of its own:
+  sends a turn whose pair is resting straight to the backup when it can take the turn's pictures
+  and sound (that turn has no failover of its own:
   a failing backup does not send it back to the resting primary), and `_run_turn` asks a failed
   model call again on the backup once (lease held on the turn's `AsyncExitStack`), then runs the
   rest of the turn there; a Stop during the backup's call rests nothing. The response names the
-  pair that ran last and carries `cost_usd` (each call priced on its own pair) after a failover;
+  pair that ran last and carries `cost_usd` after a failover: each call at its own pair's list
+  price, None once a call's model has none (the turn's meter, which charges such a call at the
+  highest listed rates, is for the spend caps only);
   the `sensitive_data_hidden` row names both providers. Team member and apply turns, unattended
   runs (their runner retries on the chat model) and `complete_once` never fail over. Frontend: the
   `model_failover` group in `CapabilitySettings.tsx`. Tests: `test_model_failover.py`,
   `test_providers.py`, `CapabilitySettings.test.tsx`.
 - A reply's exact cost: `messages.cost_usd` (migration `0040_message_cost`, null = priced from
-  tokens), stored from `AgentResponse.cost_usd` / the done frame's `cost_usd` (a failover or a
-  team) by the `api/routes/agent.py` save sites and `automation/turns.py`; preferred by
+  tokens), stored from `AgentResponse.cost_usd` / the done frame's `cost_usd` (a failover, or a
+  team: `_Ledger.priced_usd`, None once a call is unpriced, while the team's limit and a background
+  run's budget count `team["cost_usd"]`, the high estimate) by the `api/routes/agent.py` save sites,
+  `_persist_assistant_detached` (with `team`) and `automation/turns.py`; preferred by
   `usage/summary.py` (and so `/usage` and the daily spend cap's "today") and by
-  `format_turn_usage_line` (the Telegram and Slack reply footer, via the outcome's `cost_usd`).
-  Tests: `test_usage.py`, `test_daily_spend_cap.py`, `test_background_model.py`.
+  `format_turn_usage_line` (the Telegram and Slack reply footer, via the outcome's `cost_usd`;
+  `cards.usage_line` shows none when no model ran). Tests: `test_usage.py`,
+  `test_daily_spend_cap.py`, `test_background_model.py`, `test_team_tiers_budget.py`.
 - Cheap model for background runs (backlog B6): `backend/services/automation/turns.py`
   (`UnattendedTurnRunner._background_model`, `team_settings`, wired with the agent_team settings in
   `api/routes/agent.build_unattended_runner`). A scheduled or trigger run asks the scheduled_tasks

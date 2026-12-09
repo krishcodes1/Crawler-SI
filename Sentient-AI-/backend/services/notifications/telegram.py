@@ -709,18 +709,8 @@ def _largest_photo(sizes: Any) -> Optional[dict[str, Any]]:
 
 def _usage_line(outcome: dict[str, Any]) -> Optional[str]:
     """The per-reply footer for an outcome that reports its turn's usage,
-    else None (see services.usage.format_turn_usage_line)."""
-    if not isinstance(outcome.get("usage"), dict):
-        return None
-    from services.usage import format_turn_usage_line
-
-    return format_turn_usage_line(
-        outcome["usage"],
-        outcome.get("provider"),
-        outcome.get("model"),
-        outcome.get("served_model"),
-        outcome.get("cost_usd"),
-    )
+    else None: the one Slack shows (cards.usage_line)."""
+    return cards.usage_line(outcome)
 
 
 # How this chat lists the approval cards again, in the reply notes and the

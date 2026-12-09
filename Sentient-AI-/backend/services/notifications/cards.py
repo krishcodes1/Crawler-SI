@@ -377,8 +377,15 @@ def fit_note_lines(
 
 def usage_line(outcome: dict[str, Any]) -> str | None:
     """The per-reply usage footer for an outcome that reports its turn's
-    usage, else None (see services.usage.format_turn_usage_line)."""
-    if not isinstance(outcome.get("usage"), dict):
+    usage, else None (see services.usage.format_turn_usage_line); None too
+    when no model ran (no model named and no tokens: a turn the daily spend
+    cap refused), which would read "0 tokens · cost unknown"."""
+    usage = outcome.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    if not outcome.get("model") and not any(
+        isinstance(usage.get(key), int) and usage[key] > 0 for key in ("input_tokens", "output_tokens")
+    ):
         return None
     from services.usage import format_turn_usage_line
 

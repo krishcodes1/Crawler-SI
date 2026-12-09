@@ -241,3 +241,30 @@ async def test_a_real_turn_whose_cheap_model_fails_after_a_tool_ran_runs_it_once
     assert [c["tool"] for c in executor.calls] == ["canvas.get_upcoming"]
     assert (cheap.calls, chat.calls, backup.calls) == (2, 0, 0)
     assert outcome.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_team_run_with_no_exact_cost_is_budgeted_at_the_teams_own_figure(session_factory):
+    # A model with no list price: nothing exact is stored, but the run's
+    # budget still counts what the team's limit counted.
+    import uuid
+
+    from models.conversation import Message
+
+    class Team(Runtime):
+        async def chat(self, **kwargs):
+            response = await super().chat(**kwargs)
+            response.team = {"cost_usd": 2.5}
+            return response
+
+    outcome = await run(session_factory, Team())
+    async with session_factory() as session:
+        row = await session.get(Message, uuid.UUID(outcome.message_id))
+    assert row.cost_usd is None and outcome.cost_usd == 2.5
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_reported_as_a_bad_request_is_not_retried(session_factory):
+    runtime = Runtime(outcomes=[ProviderError("gemini", 400, "API key not valid", key_refused=True)])
+    outcome = await run(session_factory, runtime)
+    assert models(runtime) == [(CHAT[0], CHEAP)] and outcome.status == "failed"

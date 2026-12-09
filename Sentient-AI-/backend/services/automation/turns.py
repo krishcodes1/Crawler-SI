@@ -241,7 +241,7 @@ class UnattendedTurnRunner:
             tutor = getattr(ctx, "tutor", None)
             await db.commit()
 
-        from services.agent.failover import AUTH_STATUSES, provider_trouble
+        from services.agent.failover import key_refused, provider_trouble
         from services.agent.providers import ProviderError, ProviderNotConfigured
         from services.agent.runtime import TurnUsage, estimate_usd
 
@@ -288,7 +288,7 @@ class UnattendedTurnRunner:
                 # (the chat model shares it), nor an error raised after the
                 # call was billed (an output limit, a safety stop, a blank
                 # reply), when what the model did can't be known.
-                retry = provider_trouble(exc) and exc.status_code not in AUTH_STATUSES
+                retry = provider_trouble(exc) and not key_refused(exc)
                 if not retry or run_pair == chat_pair or turn.tool_calls or turn.usage:
                     raise
                 logger.info(
@@ -344,9 +344,13 @@ class UnattendedTurnRunner:
         served = (response.served_model if response is not None else turn.served_model) or None
         # A team run (services/agent/team) prices each call on its own model;
         # its summed usage priced on the chat model would overstate the run.
+        # The budgets count what the team's own limit counted (an unpriced
+        # call at the highest listed rates), which its exact cost leaves out.
+        team = getattr(response, "team", None) if response is not None else None
         exact = getattr(response, "cost_usd", None) if response is not None else None
-        if exact is not None:
-            cost = float(exact)
+        budgeted = team.get("cost_usd") if isinstance(team, dict) else exact
+        if isinstance(budgeted, (int, float)) and not isinstance(budgeted, bool):
+            cost = float(budgeted)
         else:
             cost = estimate_usd(usage, used_provider, used_model, served) if usage else 0.0
         message_id = await self._store(conversation_id, reply, turn, response, tutor=tutor)

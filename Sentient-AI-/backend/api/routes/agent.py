@@ -1519,6 +1519,9 @@ async def _persist_assistant_detached(
     llm_model: Optional[str] = None,
     loaded_tools: Optional[LoadedTools] = None,
     tutor: Optional[TutorTurn] = None,
+    *,
+    team: Optional[Dict[str, Any]] = None,
+    cost_usd: Optional[float] = None,
 ) -> None:
     """Persist an assistant turn outside any request session.
 
@@ -1536,6 +1539,10 @@ async def _persist_assistant_detached(
                     role=MessageRole.assistant,
                     content=content,
                     tool_calls=_stored_tool_calls(tool_calls) or None,
+                    # The team's summary and the turn's exact cost, as the
+                    # request's own save would store them.
+                    team=team,
+                    cost_usd=cost_usd,
                     **_usage_columns(usage, llm_provider, llm_model),
                 )
             )
@@ -1709,6 +1716,8 @@ async def stream_message(
             response.model,
             loaded_tools,
             tutor,
+            team=response.team,
+            cost_usd=response.cost_usd,
         )
 
     async def event_stream():
@@ -1717,7 +1726,9 @@ async def stream_message(
         final_content = ""
         tool_calls_payload: list[dict[str, Any]] = []
         usage_payload: dict[str, Any] = {}
-        # The turn's exact cost, when the done frame has one.
+        # The team's summary and the turn's exact cost, when the done frame
+        # has them.
+        team_payload: Optional[dict[str, Any]] = None
         cost_payload: Optional[float] = None
         # The pair the turn actually ran on, from the done frame.
         turn_provider: Optional[str] = None
@@ -1881,6 +1892,8 @@ async def stream_message(
                         turn_model,
                         loaded_tools,
                         tutor,
+                        team=team_payload,
+                        cost_usd=cost_payload,
                     )
                 )
 

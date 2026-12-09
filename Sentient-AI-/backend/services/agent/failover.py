@@ -22,8 +22,8 @@ from typing import Any, Callable, Mapping, Optional
 
 Pair = tuple[str, str]
 
-# A key the provider refused or an account it will not bill: the pair is
-# left alone for ten minutes (the owner has to fix something).
+# A key the provider refused or an account it will not bill (``key_refused``):
+# the pair is left alone for ten minutes (the owner has to fix something).
 AUTH_STATUSES = frozenset({401, 402, 403})
 AUTH_COOLDOWN_S = 600.0
 # Any other failure: a minute; again within REPEAT_COOLDOWN_S of the last
@@ -38,13 +38,21 @@ TROUBLE_STATUSES = frozenset({401, 402, 403, 404, 408, 429})
 OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
 
 
+def key_refused(error: Any) -> bool:
+    """Whether *error* (a ProviderError) is the provider refusing the key or
+    the account: HTTP 401/402/403, or a 400 whose structured error says so
+    (``ProviderError.key_refused``: Gemini's API_KEY_INVALID, Anthropic's
+    credit balance)."""
+    return getattr(error, "status_code", None) in AUTH_STATUSES or bool(getattr(error, "key_refused", False))
+
+
 def provider_trouble(error: Any) -> bool:
     """Whether *error* (a ProviderError) says the provider is down,
     unreachable, rate limited or refusing the key or model: the only
     failures that rest a pair or move a turn. A request turned down (400,
     413, 422, a context or output limit, a safety block, a blank reply)
     would fail the same way anywhere, so it surfaces as before."""
-    if getattr(error, "unreachable", False):
+    if getattr(error, "unreachable", False) or key_refused(error):
         return True
     status = getattr(error, "status_code", None)
     return isinstance(status, int) and (status in TROUBLE_STATUSES or status >= 500)
@@ -92,7 +100,7 @@ class Cooldowns:
         until, last_plain = self._state.get(pair, (0.0, None))
         retry_after = getattr(error, "retry_after", None)
         plain_at: Optional[float] = last_plain
-        if getattr(error, "status_code", None) in AUTH_STATUSES:
+        if key_refused(error):
             wait = AUTH_COOLDOWN_S
         elif retry_after is not None:
             wait = max(float(retry_after), 0.0)

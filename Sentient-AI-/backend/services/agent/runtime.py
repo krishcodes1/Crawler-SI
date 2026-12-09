@@ -109,7 +109,6 @@ from services.agent.unattended import (
     note_result,
     takes_steps,
 )
-from services.automation.fence import classify_tool
 from services.capabilities import browser_ask_every_step as ask_every_step
 from services.tutor import hooks as tutor_hooks
 from services.tutor.state import TutorTurn
@@ -1844,10 +1843,12 @@ PARKED_ROUND_REASON = "Not run: waiting for the approval above first."
 # reads REPEAT_NOTE as its result; the fifth ends the turn the way the round
 # cap does (a wrap-up reply with no tools), led by REPEAT_STOP_REPLY. Browser
 # and desktop calls are not counted: the same click or key press changes the
-# page each time, and their toolkits cap them on their own. A call that is
-# not a read (services.automation.fence.classify_tool) and ran may have
-# changed what the reads return, so it starts the reads' counts again;
-# writes keep theirs. Each turn starts its own count, so a team apply turn
+# page each time, and their toolkits cap them on their own; they neither
+# count nor start any count again. A counted call the tool registry files
+# as a write, delete, run or payment (``_reads_only`` False) that ran may
+# have changed what the reads return, so it starts the reads' counts again;
+# writes keep theirs, and a tool the registry does not know (an MCP tool)
+# resets nothing. Each turn starts its own count, so a team apply turn
 # (one scripted call) can never reach it. Repeat refusals go into the
 # refused list like a rule's refusal: the runtime has no other list the
 # owner sees.
@@ -1879,6 +1880,25 @@ _REPEAT_LIMIT_REFUSAL = PrecheckRefusal(
     policy=REPEAT_LIMIT_POLICY,
     result={"ok": False, "refused": True, "error": REPEAT_STOP_REPLY},
 )
+
+
+def _reads_only(tool_name: str) -> Optional[bool]:
+    """Whether the tool registry files *tool_name* as a read (True) or as a
+    write, delete, run or payment (False); None for a tool it does not know
+    (an MCP tool, a made-up name)."""
+    # Deferred: tool_registry imports this module.
+    from services.agent.tool_registry import resolve_tool
+
+    resolved = resolve_tool(tool_name)
+    return None if resolved is None else resolved.spec.category == "read"
+
+
+def _takes(provider: Any, messages: list[dict[str, Any]]) -> bool:
+    """Whether *provider* accepts the pictures and sound in *messages* (a
+    backup that does not would refuse the turn before any call)."""
+    return (getattr(provider, "supports_vision", False) or not has_images(messages)) and (
+        getattr(provider, "supports_audio", False) or not has_audio(messages)
+    )
 
 
 def repeat_key(tool_name: str, arguments: Mapping[str, Any]) -> Optional[tuple[str, str]]:
@@ -3958,7 +3978,7 @@ class AgentRuntime:
                 backup is not None
                 and self._cooldowns.cooling((turn_provider, turn_model))
                 and not self._cooldowns.cooling(backup)
-                and await self._builds(backup)
+                and await self._builds(backup, messages)
             ):
                 # The pair failed moments ago and is resting: this turn runs
                 # on the backup from its first call. Logged, never shown.
@@ -4124,14 +4144,15 @@ class AgentRuntime:
             return None
         return backup_pair(primary, settings) if isinstance(settings, Mapping) else None
 
-    async def _builds(self, pair: tuple[str, str]) -> bool:
-        """Whether a provider for *pair* can be had: a key is held for it and
-        it builds (ProviderNotConfigured or ProviderError otherwise)."""
+    async def _builds(self, pair: tuple[str, str], messages: list[dict[str, Any]]) -> bool:
+        """Whether a provider for *pair* can be had (a key is held for it and
+        it builds; ProviderNotConfigured or ProviderError otherwise) and takes
+        the pictures and sound in *messages*."""
         try:
-            await self._provider_for(*pair)
+            provider = await self._provider_for(*pair)
         except ProviderError:
             return False
-        return True
+        return _takes(provider, messages)
 
     async def _fail_over(
         self,
@@ -4159,9 +4180,7 @@ class AgentRuntime:
         except ProviderError as exc:  # ProviderNotConfigured: no key for the backup
             logger.info("model_failover_unavailable", backup_provider=backup[0], error_type=type(exc).__name__)
             return None
-        if (has_images(messages) and not getattr(provider, "supports_vision", False)) or (
-            has_audio(messages) and not getattr(provider, "supports_audio", False)
-        ):
+        if not _takes(provider, messages):
             # It would refuse the request here, before any call: not rested.
             logger.info("model_failover_backup_cannot_take", backup_provider=backup[0])
             return None
@@ -4655,6 +4674,20 @@ class AgentRuntime:
         # (None on any other provider) and a recorder that adds the nested
         # call's usage here. chat() undoes the binding when the turn ends.
         turn_meter = turn_context.UsageMeter()
+        # The turn's cost at list prices, each call on the pair it ran on;
+        # None once a call's model has no listed price. Stored after a
+        # failover (the meter above charges such a call at the highest
+        # listed rates, which only the spend caps use).
+        priced_usd: Optional[float] = 0.0
+
+        def add_priced(usage: Mapping[str, Any], served: Optional[str] = None) -> None:
+            nonlocal priced_usd
+            cost = estimate_turn_cost_usd(turn_provider, turn_model, dict(usage), served)
+            priced_usd = None if cost is None or priced_usd is None else priced_usd + cost
+
+        def record_nested(usage: Mapping[str, Any]) -> None:
+            turn_meter.add(total_usage, usage, estimate_usd(usage, turn_provider, turn_model))
+            add_priced(usage)
 
         def bind_turn_model() -> None:
             # Again after a failover: nested calls then use the backup.
@@ -4663,9 +4696,7 @@ class AgentRuntime:
                     provider=turn_provider,
                     model=turn_model,
                     read_video_url=turn_context.video_reader_of(provider, turn_provider),
-                    record_usage=lambda usage: turn_meter.add(
-                        total_usage, usage, estimate_usd(usage, turn_provider, turn_model)
-                    ),
+                    record_usage=record_nested,
                     usd_left=turn_meter.left_of(unattended.max_usd if unattended is not None else None),
                     search_web=turn_context.web_searcher_of(provider, turn_provider),
                 )
@@ -4901,6 +4932,7 @@ class AgentRuntime:
             turn_meter.usd += estimate_usd(
                 llm_response.usage or {}, turn_provider, turn_model, llm_response.served_model
             )
+            add_priced(llm_response.usage or {}, llm_response.served_model)
             if usage_sink is not None:
                 usage_sink.served_model = served_model
 
@@ -5773,9 +5805,9 @@ class AgentRuntime:
                     # may have had its effect).
                     calls_ran += 1
                     ran_this_round.append(tc.name)
-                    if repeats and classify_tool(tc.name) != "read":
+                    if repeats and repeat is not None and _reads_only(tc.name) is False:
                         # It may have changed what the reads return (B5).
-                        for key in [k for k in repeats if classify_tool(k[0]) == "read"]:
+                        for key in [k for k in repeats if _reads_only(k[0])]:
                             del repeats[key]
 
                     # 3d. Scan tool response (per-item where the shape allows,
@@ -6082,7 +6114,7 @@ class AgentRuntime:
             unattended_stop=unattended_stop,
             # After a failover the calls ran on two pairs: the meter priced
             # each on its own, the usage alone could not be.
-            cost_usd=turn_meter.usd if failed_over else None,
+            cost_usd=priced_usd if failed_over else None,
         )
 
     async def _create_card_unless_stopped(

@@ -17,6 +17,9 @@ from typing import Any, Mapping
 from services.agent.team.prompts import CHECKER_BLOCK, PROPOSED_NOTE, WORKER_BLOCK
 from services.agent.unattended import UnattendedRun
 
+# What a worker's write call returns instead of running (fixed words only).
+PROPOSED_RESULT: dict[str, Any] = {"proposed": True, "note": PROPOSED_NOTE}
+
 
 @dataclass(frozen=True)
 class WorkerFence(UnattendedRun):
@@ -43,4 +46,4 @@ class WorkerFence(UnattendedRun):
         """Record a write call as a proposal; returns what the model reads
         as the call's result."""
         self.proposals.append({"tool_name": tool_name, "arguments": dict(arguments)})
-        return {"proposed": True, "note": PROPOSED_NOTE}
+        return dict(PROPOSED_RESULT)

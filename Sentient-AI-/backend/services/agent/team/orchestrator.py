@@ -38,7 +38,7 @@ from services.agent.runtime import (
     pending_reply,
 )
 from services.agent.team.budget import TeamBudget
-from services.agent.team.fence import WorkerFence
+from services.agent.team.fence import PROPOSED_RESULT, WorkerFence
 from services.agent.team.plan import (
     PlanError,
     Subtask,
@@ -177,6 +177,7 @@ class _Task:
     consent: Any = None
     stopped: bool = False
     out_of_budget: bool = False
+    apply_failed: bool = False
 
     def stop_seen(self) -> bool:
         if agent_cancel.stopped_since(self.call.user_id, self.call.stop_mark):
@@ -276,8 +277,9 @@ async def _once(task: _Task, tier: str, system: str, messages: list[dict[str, An
 
 
 def _proposed(record: Mapping[str, Any]) -> bool:
-    result = record.get("result")
-    return isinstance(result, Mapping) and result.get("proposed") is True
+    """A worker's proposal record: exactly the fence's fixed result. A real
+    result that merely looks like one is still a result."""
+    return record.get("result") == PROPOSED_RESULT
 
 
 async def _turn(task: _Task, model: str, role: str, **kwargs: Any) -> AgentResponse:
@@ -301,7 +303,7 @@ async def _turn(task: _Task, model: str, role: str, **kwargs: Any) -> AgentRespo
         )
     finally:
         task.ledger.spend(model, sink.usage)
-        records = [r for r in sink.tool_calls if not _proposed(r)]
+        records = [r for r in sink.tool_calls if not (role == "worker" and _proposed(r))]
         task.read.extend(r.get("result") for r in records)
         if role != "checker":
             task.ledger.tool_calls.extend(records)
@@ -546,7 +548,9 @@ async def _attempt(task: _Task, part: _Part, tools: list[Any], tier: str, issues
     part.model, (response, fence) = await _on_tier(task.tiers, tier, ask)
     part.report = response.content
     part.results = [
-        {"name": r.get("name"), "result": r.get("result")} for r in response.tool_calls if not _proposed(r)
+        {"name": r.get("name"), "result": r.get("result")}
+        for r in response.tool_calls
+        if not _proposed(r)
     ]
     part.proposals = list(fence.proposals)
 
@@ -624,7 +628,16 @@ async def _apply(task: _Task) -> None:
                     state = "duplicate"
                 else:
                     applied.add(key)
-                    state = await _apply_one(task, proposal, len(applied))
+                    try:
+                        state = await _apply_one(task, proposal, len(applied))
+                    except Exception as exc:
+                        # Its outcome is unknown: recorded, never retried; the
+                        # rest still apply, and the task ends unverified.
+                        logger.error("team_apply_failed", task_id=task.id, error_type=type(exc).__name__)
+                        task.apply_failed, state = True, "error"
+                        task.outcomes.append(
+                            {"tool": proposal["tool_name"], "arguments": proposal["arguments"], "state": "error"}
+                        )
             await _audit(
                 task,
                 "team_proposal",
@@ -642,6 +655,8 @@ async def _apply_one(task: _Task, proposal: dict[str, Any], n: int) -> str:
     "awaiting_approval" or "not_done")."""
     call = task.call
     tool = proposal["tool_name"]
+    task.consent.next_turn()
+    low_risk_before = task.consent.ran_count
     scripted = ScriptedProvider([ToolCall(id=f"team-{n}", name=tool, arguments=proposal["arguments"])])
     response = await _turn(
         task, task.tiers.chat_model, "apply", messages=call.messages, tools=call.tools,
@@ -659,6 +674,8 @@ async def _apply_one(task: _Task, proposal: dict[str, Any], n: int) -> str:
     elif ran:
         # A call a stop skipped is never recorded: one that is, ran.
         outcome.update(state="done", result=ran[-1].get("result"))
+        # The reply's note on changes made without asking names it already.
+        outcome["low_risk"] = task.consent.ran_count > low_risk_before
     else:
         outcome["state"] = "not_done"
     task.outcomes.append(outcome)
@@ -672,7 +689,7 @@ def _results(task: _Task) -> dict[str, Any]:
         p.sub.id: {"goal": p.sub.goal, "status": p.status, **({"report": p.report} if p.status == "passed" else {})}
         for p in task.parts.values()
     }
-    blocks["changes"] = list(task.outcomes)
+    blocks["changes"] = [{k: v for k, v in o.items() if k != "low_risk"} for o in task.outcomes]
     blocks["not_proposed"] = [r for p in task.parts.values() for r in p.refused]
     return blocks
 
@@ -731,7 +748,7 @@ async def _finish(task: _Task) -> tuple[str, str]:
         issues = await _final_check(task, results, reply)
     if task.stop_seen():
         return _plain(task, STOPPED_HEAD), "stopped"
-    verified = issues == []
+    verified = issues == [] and not task.apply_failed
     if not verified:
         task.issues = issues or []
         reply = f"{reply.rstrip()}\n\n{UNVERIFIED_LINE}"
@@ -753,7 +770,8 @@ def _plain(task: _Task, head: str) -> str:
     if head != STOPPED_HEAD:
         done = sum(1 for p in task.parts.values() if p.status == "passed")
         lines.append(f"{done} of {len(task.parts)} parts finished.")
-    ran = [o["tool"] for o in task.outcomes if o["state"] == "done"]
+    # A low-risk change is named once, by the note on changes made without asking.
+    ran = [o["tool"] for o in task.outcomes if o["state"] == "done" and not o.get("low_risk")]
     if ran:
         phrases = list(dict.fromkeys(action_text.short_phrase(t) for t in ran))
         lines.append(f"I already did this: {_and_list(phrases)}.")

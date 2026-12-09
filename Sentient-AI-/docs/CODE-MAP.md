@@ -706,12 +706,14 @@ tool_rule_builtins (0031)`.
 ### Runtime guardrails (2026-12, from the OpenClaw comparison)
 
 - Repeat-call guard (backlog B5): `backend/services/agent/runtime.py` — `repeat_key`, the
-  `REPEAT_*` constants and the check at the top of each call in `_run_turn`. The same call (canonical
-  tool name, arguments as sorted-key JSON) a third time in one turn is not run and the model reads
-  `REPEAT_NOTE` (`tool_repeat`, audited, in the web's refused list); the fifth ends the tool rounds
-  (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and the turn closes like the
-  round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. `browser.*`, `desktop.*` and
-  `screen.*` are not counted. Tests: `test_tool_repeat_runtime.py`.
+  `REPEAT_*` constants and the check at the top of each call in `_run_turn`. The same call (tool name
+  as called, so each account counts apart; arguments as sorted-key JSON) a third time in one turn is
+  not run and the model reads `REPEAT_NOTE` (`tool_repeat`, audited, in the web's refused list); the
+  fifth ends the tool rounds (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and
+  the turn closes like the round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. A call that
+  ran and is not a read (`fence.classify_tool`) clears the reads' counts, so checking a write landed
+  is no repeat; writes keep counting. `browser.*` and `desktop.*` are not counted. Tests:
+  `test_tool_repeat_runtime.py`.
 - Model failover (capability `model_failover`, on, low risk; settings `fallback_provider` and
   `fallback_model`, both blank = off): `backend/services/agent/failover.py` (`backup_pair`: both
   settings, a different pair, never a cloud backup for an Ollama turn; `Cooldowns`: a pair rests

@@ -109,6 +109,7 @@ from services.agent.unattended import (
     note_result,
     takes_steps,
 )
+from services.automation.fence import classify_tool
 from services.capabilities import browser_ask_every_step as ask_every_step
 from services.tutor import hooks as tutor_hooks
 from services.tutor.state import TutorTurn
@@ -1835,17 +1836,22 @@ def _is_rule_refusal(precheck: PrecheckRefusal) -> bool:
 PARKED_ROUND_POLICY = "parked_round"
 PARKED_ROUND_REASON = "Not run: waiting for the approval above first."
 
-# The repeat-call guard (backlog B5): the same call, by canonical tool name
-# and arguments, made again in one turn. From the third such call none runs
-# and the model reads REPEAT_NOTE as its result; the fifth ends the turn the
-# way the round cap does (a wrap-up reply with no tools), led by
-# REPEAT_STOP_REPLY. Browser, desktop and screen calls are not counted: the
-# same click or key press changes the page each time, and their toolkits cap
-# them on their own. Each turn starts its own count, so a team apply turn
-# (one scripted call) can never reach it.
+# The repeat-call guard (backlog B5): the same call, by tool name (an
+# account's slug included, so two mailboxes are two calls) and arguments,
+# made again in one turn. From the third such call none runs and the model
+# reads REPEAT_NOTE as its result; the fifth ends the turn the way the round
+# cap does (a wrap-up reply with no tools), led by REPEAT_STOP_REPLY. Browser
+# and desktop calls are not counted: the same click or key press changes the
+# page each time, and their toolkits cap them on their own. A call that is
+# not a read (services.automation.fence.classify_tool) and ran may have
+# changed what the reads return, so it starts the reads' counts again;
+# writes keep theirs. Each turn starts its own count, so a team apply turn
+# (one scripted call) can never reach it. Repeat refusals go into the
+# refused list like a rule's refusal: the runtime has no other list the
+# owner sees.
 REPEAT_REFUSE_AT = 3
 REPEAT_STOP_AT = 5
-REPEAT_EXEMPT_PREFIXES = ("browser.", "desktop.", "screen.")
+REPEAT_EXEMPT_PREFIXES = ("browser.", "desktop.")
 REPEAT_POLICY = "tool_repeat"
 REPEAT_LIMIT_POLICY = "tool_repeat_limit"
 REPEAT_NOTE = (
@@ -1874,12 +1880,12 @@ _REPEAT_LIMIT_REFUSAL = PrecheckRefusal(
 
 
 def repeat_key(tool_name: str, arguments: Mapping[str, Any]) -> Optional[tuple[str, str]]:
-    """What the repeat guard counts a call by: its canonical tool name and
-    its arguments as JSON with sorted keys; None for a tool it never counts."""
-    canonical = canonical_tool_name(tool_name)
-    if canonical.startswith(REPEAT_EXEMPT_PREFIXES):
+    """What the repeat guard counts a call by: its tool name as called (one
+    account's slugged name differs from another's) and its arguments as JSON
+    with sorted keys; None for a tool it never counts."""
+    if canonical_tool_name(tool_name).startswith(REPEAT_EXEMPT_PREFIXES):
         return None
-    return canonical, json.dumps(arguments, sort_keys=True, default=str)
+    return tool_name, json.dumps(arguments, sort_keys=True, default=str)
 
 
 # What an Approve or Deny tap answers when the card can no longer be
@@ -5740,6 +5746,10 @@ class AgentRuntime:
                     # may have had its effect).
                     calls_ran += 1
                     ran_this_round.append(tc.name)
+                    if repeats and classify_tool(tc.name) != "read":
+                        # It may have changed what the reads return (B5).
+                        for key in [k for k in repeats if classify_tool(k[0]) == "read"]:
+                            del repeats[key]
 
                     # 3d. Scan tool response (per-item where the shape allows,
                     # so one bad email doesn't redact a whole inbox page).

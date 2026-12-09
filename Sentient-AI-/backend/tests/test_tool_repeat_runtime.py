@@ -155,3 +155,41 @@ async def test_an_unattended_turn_is_guarded_too():
     assert len(w.executor.calls) == 2
     assert resp.content.startswith(REPEAT_STOP_REPLY)
     assert [b.policy for b in resp.blocked_actions][-1] == REPEAT_LIMIT_POLICY
+
+
+@pytest.mark.asyncio
+async def test_each_account_of_a_connector_has_its_own_count():
+    # Three mailboxes read with the same query are three different calls.
+    names = [f"gmail__{c * 8}.list_messages" for c in "abc"]
+    w = World(calls(*[(n, {"query": "is:unread"}) for n in names]), LLMResponse(content="done"))
+    resp = await w.chat(tools=names)
+    assert [c["tool"] for c in w.executor.calls] == names
+    assert resp.blocked_actions == []
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_ran_lets_the_model_read_again():
+    # list, create, list, create, list: checking each write landed is no loop.
+    w = World(
+        calls(("reminders.list", {})),
+        calls(("reminders.create", {"text": "a", "at": "9:00"})),
+        calls(("reminders.list", {})),
+        calls(("reminders.create", {"text": "b", "at": "10:00"})),
+        calls(("reminders.list", {})),
+        LLMResponse(content="done"),
+    )
+    resp = await w.chat(tools=["reminders.list", "reminders.create"])
+    ran = [c["tool"] for c in w.executor.calls]
+    assert ran.count("reminders.list") == 3 and ran.count("reminders.create") == 2
+    assert resp.blocked_actions == []
+
+
+@pytest.mark.asyncio
+async def test_writes_are_still_counted_across_reads():
+    w = World(
+        *[calls(("reminders.create", {"text": "a"}), ("reminders.list", {})) for _ in range(3)],
+        LLMResponse(content="done"),
+    )
+    resp = await w.chat(tools=["reminders.list", "reminders.create"])
+    assert [c["tool"] for c in w.executor.calls].count("reminders.create") == 2
+    assert [b.policy for b in resp.blocked_actions] == [REPEAT_POLICY]

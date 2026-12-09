@@ -83,8 +83,12 @@ async def test_telegram_status_follows_the_saved_token_without_restart(
     assert resp.json()["bot_username"] == "crawler_bot"
     service = FakeService.instances[-1]
     assert service.started and service.token == BOT_TOKEN
-    # The manager's on_start hook wired the agent pipelines into the poller.
+    # The manager's on_start hook wired the agent pipelines into the poller,
+    # and the file its getUpdates offset survives a restart in.
     assert callable(service.decide) and callable(service.chat)
+    from services.platform import current as current_platform
+
+    assert service.offset_file == current_platform().data_dir() / "telegram_offset.json"
 
     # Switching the capability off stops the poller, again with no restart.
     await installation.set_capabilities({"telegram": False}, actor_id=user.id)

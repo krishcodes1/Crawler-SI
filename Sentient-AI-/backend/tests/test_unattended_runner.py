@@ -46,6 +46,10 @@ class FakeRuntime:
         self.hang = hang
         self.calls: list[dict[str, Any]] = []
 
+    async def resolve_turn_provider(self, provider, model):
+        # The account follows the install; a background run asks its cheap model.
+        return (provider or "anthropic", model or "claude-sonnet-4-6")
+
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         if self.hang:

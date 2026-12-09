@@ -13,6 +13,13 @@ tools, at most two runs per process at once, and the owner's /stop ends it
 at a step boundary like any turn (``runtime.chat`` runs under
 ``agent_cancel.watching``). The outcome names the cards a run parked and the
 browser result that ended it, if one did (``stopped_on``).
+
+A scheduled or trigger run asks the provider's cheap model (backlog B6), not
+the chat model: the scheduled_tasks ``background_model`` setting when the
+owner named one, else the agent team's tier table (``Tiers``, with the
+owner's agent_team ``cheap_model``). A cheap model that fails before any
+tool call was recorded or any token billed is given up for the chat model,
+once. An errand drives the browser, so it keeps the chat model.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import structlog
 from sqlalchemy import select
 
 from services.agent import cancel as agent_cancel
+from services.agent.team.tiers import Tiers
 from services.agent.unattended import ERRAND_ORIGIN_PREFIX, UNATTENDED_TASK_PREFIX, UnattendedRun
 from services.automation.conversations import add_message, ensure_conversation
 from services.automation.fence import ALWAYS_READS, build_fence
@@ -92,7 +100,9 @@ class UnattendedTurnRunner:
     ``runtime`` answers the AgentRuntime (read per run: tests and the app
     swap it); ``build_context`` builds a turn's tools and permissions block;
     ``usage_columns`` maps usage onto the Message columns; ``settings``
-    answers the scheduled_tasks capability settings (the shared budgets)."""
+    answers the scheduled_tasks capability settings (the shared budgets and
+    the background model); ``team_settings`` the agent_team settings (its
+    ``cheap_model``), None reading as none."""
 
     def __init__(
         self,
@@ -102,6 +112,7 @@ class UnattendedTurnRunner:
         build_context: BuildContext,
         usage_columns: UsageColumns,
         settings: SettingsSource,
+        team_settings: Optional[SettingsSource] = None,
         ledger: Optional[AutomationLedger] = None,
         max_concurrent: int = MAX_CONCURRENT_RUNS,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -111,6 +122,7 @@ class UnattendedTurnRunner:
         self._build_context = build_context
         self._usage_columns = usage_columns
         self._settings = settings
+        self._team_settings = team_settings
         self._ledger = ledger or AutomationLedger(session_factory, clock=clock)
         self._slots = asyncio.Semaphore(max_concurrent)
         self._clock = clock
@@ -135,15 +147,20 @@ class UnattendedTurnRunner:
         settings; the defaults when they cannot be read."""
         from services.capabilities.scheduled_tasks import SCHEDULE_SETTINGS_DEFAULTS as defaults
 
-        try:
-            values = dict(await self._settings())
-        except Exception as exc:
-            logger.warning("unattended_settings_unreadable", error_type=type(exc).__name__)
-            values = {}
+        values = await _read(self._settings)
         run = values.get("run_cap_cents", defaults["run_cap_cents"])
         day = values.get("day_cap_cents", defaults["day_cap_cents"])
         runs = values.get("runs_per_day", defaults["runs_per_day"])
         return float(run) / 100, float(day) / 100, int(runs)
+
+    async def _background_model(self, provider: str, chat_model: str) -> str:
+        """The model a scheduled or trigger run asks: the owner's
+        background_model exactly, else the provider's cheap model (an
+        Ollama install keeps its own model; Tiers decides)."""
+        chosen = str((await _read(self._settings)).get("background_model") or "").strip()
+        if chosen:
+            return chosen
+        return Tiers(provider, chat_model, await _read(self._team_settings)).model("cheap")
 
     async def budget_left(self, user_id: str, *, exclude_run_id: Optional[str] = None) -> BudgetState:
         """What is left of *user_id*'s rolling 24-hour unattended budget.
@@ -225,28 +242,53 @@ class UnattendedTurnRunner:
         from services.agent.providers import ProviderError, ProviderNotConfigured
         from services.agent.runtime import TurnUsage, estimate_usd
 
+        chat_pair: tuple[Any, Any] = (provider, model)
+        run_pair = chat_pair
+        if not req.origin.startswith(ERRAND_ORIGIN_PREFIX):
+            chat_pair = await runtime.resolve_turn_provider(provider, model)
+            run_pair = (chat_pair[0], await self._background_model(*chat_pair))
+        stop_mark = agent_cancel.mark(req.user_id)
         turn = TurnUsage()
+
+        async def turn_on(pair: tuple[Any, Any]) -> Any:
+            return await runtime.chat(
+                messages=[{"role": "user", "content": content}],
+                tools=fenced,
+                user_id=req.user_id,
+                conversation_id=str(conversation_id),
+                llm_provider=pair[0],
+                llm_model=pair[1],
+                memory_block=None,
+                permissions_text=permissions_text,
+                task_id=f"{UNATTENDED_TASK_PREFIX}{run_id}",
+                usage_sink=turn,
+                stop_mark=stop_mark,
+                channel=None,
+                unattended=run,
+                **({"tutor": tutor} if tutor is not None else {}),
+            )
+
+        async def run_turn() -> Any:
+            nonlocal turn
+            try:
+                return await turn_on(run_pair)
+            except ProviderNotConfigured:
+                raise
+            except ProviderError as exc:
+                # The cheap model failed. Asked again on the chat model only
+                # when nothing ran and nothing was billed, so no tool call
+                # runs twice; within the same deadline.
+                if run_pair == chat_pair or turn.tool_calls or turn.usage:
+                    raise
+                logger.info(
+                    "background_model_failed", run_id=run_id, model=run_pair[1], error_type=type(exc).__name__
+                )
+                turn = TurnUsage()
+                return await turn_on(chat_pair)
+
         status, reply, response = "ok", "", None
         try:
-            response = await asyncio.wait_for(
-                runtime.chat(
-                    messages=[{"role": "user", "content": content}],
-                    tools=fenced,
-                    user_id=req.user_id,
-                    conversation_id=str(conversation_id),
-                    llm_provider=provider,
-                    llm_model=model,
-                    memory_block=None,
-                    permissions_text=permissions_text,
-                    task_id=f"{UNATTENDED_TASK_PREFIX}{run_id}",
-                    usage_sink=turn,
-                    stop_mark=agent_cancel.mark(req.user_id),
-                    channel=None,
-                    unattended=run,
-                    **({"tutor": tutor} if tutor is not None else {}),
-                ),
-                timeout=req.deadline_s,
-            )
+            response = await asyncio.wait_for(run_turn(), timeout=req.deadline_s)
         except asyncio.TimeoutError:
             status, reply = "timed_out", _TIMED_OUT_REPLY
         except ProviderNotConfigured:
@@ -345,6 +387,17 @@ class UnattendedTurnRunner:
         except Exception as exc:
             logger.error("unattended_reply_not_stored", error_type=type(exc).__name__)
             return None
+
+
+async def _read(source: Optional[SettingsSource]) -> dict[str, Any]:
+    """A settings source's values; {} when there is none or it cannot be read."""
+    if source is None:
+        return {}
+    try:
+        return dict(await source())
+    except Exception as exc:
+        logger.warning("unattended_settings_unreadable", error_type=type(exc).__name__)
+        return {}
 
 
 def _local_now(now: datetime, zone: str) -> Optional[str]:

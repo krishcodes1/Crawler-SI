@@ -238,7 +238,7 @@ Top10 wave 1 integration (`test_top10_wave1_integration.py`): where the merged s
 
 - `Brand.tsx` — logo/wordmark variants.
 - `CapabilityList.tsx` — renders capability switches (on/blocked-with-fix/blocked-until-installed/off) for Setup and Settings; with an `onSettingsChange` handler (Settings only) it renders `CapabilitySettings` under a switch.
-- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents) and runs per 24 hours, `video_transcripts`' minutes per request and per day and days kept, `knowledge_base`'s per-person limits, `agent_team`'s limits and model names, and `model_failover`'s backup provider and model (text fields).
+- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents), runs per 24 hours and background model, `video_transcripts`' minutes per request and per day and days kept, `knowledge_base`'s per-person limits, `agent_team`'s limits and model names, and `model_failover`'s backup provider and model (text fields).
 - `ChatComposer.tsx` — message input: text, image attach/paste/drag.
 - `ConfirmDialog.tsx` — branded async `window.confirm()` replacement, focus-trapped.
 - `ErrorBoundary.tsx` — top-level React error boundary.
@@ -722,3 +722,11 @@ tool_rule_builtins (0031)`.
   ran last and carries `cost_usd` (each call priced on its own pair) after a failover. Team member
   and apply turns, and `complete_once`, never fail over. Frontend: the `model_failover` group in
   `CapabilitySettings.tsx`. Tests: `test_model_failover.py`, `CapabilitySettings.test.tsx`.
+- Cheap model for background runs (backlog B6): `backend/services/automation/turns.py`
+  (`UnattendedTurnRunner._background_model`, `team_settings`, wired with the agent_team settings in
+  `api/routes/agent.build_unattended_runner`). A scheduled or trigger run asks the scheduled_tasks
+  `background_model` when set, else `Tiers(...).model("cheap")` (agent_team `cheap_model`
+  honoured; Ollama keeps its model); a `ProviderError` before any tool call was recorded or token
+  billed retries the turn once on the chat model. Errands keep the chat model. Setting default in
+  `SCHEDULE_SETTINGS_DEFAULTS`; "Background model" field in `CapabilitySettings.tsx`. Tests:
+  `test_background_model.py`.

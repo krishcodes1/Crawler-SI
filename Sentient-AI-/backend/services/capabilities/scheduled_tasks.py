@@ -9,14 +9,22 @@ The sweeper re-reads the switch before it claims anything and again before
 every run. The budgets (in cents, whole numbers from 1 to 10000, like every
 capability setting) cap one run, one user's day of runs and how many runs a
 day may hold; event triggers (wave 2) run under the same numbers.
+``background_model`` names the model those runs ask ("" = the provider's
+cheap model, services/automation/turns.py).
 """
 
 from __future__ import annotations
 
 from services.capabilities.base import Availability, Capability, ReportContext
 
-# Per run 5 cents, per user per day 25 cents, at most 24 runs a day.
-SCHEDULE_SETTINGS_DEFAULTS = {"run_cap_cents": 5, "day_cap_cents": 25, "runs_per_day": 24}
+# Per run 5 cents, per user per day 25 cents, at most 24 runs a day; the
+# provider's cheap model.
+SCHEDULE_SETTINGS_DEFAULTS = {
+    "run_cap_cents": 5,
+    "day_cap_cents": 25,
+    "runs_per_day": 24,
+    "background_model": "",
+}
 
 
 def availability(ctx: ReportContext) -> Availability:

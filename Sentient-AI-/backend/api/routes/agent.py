@@ -2924,12 +2924,20 @@ def build_unattended_runner(app: Any, session_factory: Any = async_session):
             return {}
         return await installation.capability_settings("scheduled_tasks")
 
+    # The owner's agent_team cheap_model names a background run's cheap model
+    # too, whether or not the team itself is on.
+    async def team_settings_source() -> dict[str, Any]:
+        if installation is None:
+            return {}
+        return await installation.capability_settings("agent_team")
+
     return UnattendedTurnRunner(
         runtime=lambda: getattr(app.state, "agent_runtime", None),
         session_factory=session_factory,
         build_context=build_context,
         usage_columns=_usage_columns,
         settings=settings_source,
+        team_settings=team_settings_source,
     )
 
 

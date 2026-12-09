@@ -154,6 +154,23 @@ describe("CapabilitySettings", () => {
     expect(onChange).toHaveBeenLastCalledWith({ runs_per_day: 48 });
   });
 
+  it("names the background runs' model, blank for the cheaper automatic one", () => {
+    const onChange = vi.fn();
+    const scheduled: CapabilityStatus = {
+      ...CAPS[3],
+      key: "scheduled_tasks",
+      settings: { run_cap_cents: 5, day_cap_cents: 25, runs_per_day: 24, background_model: "" },
+    };
+    render(<CapabilitySettings item={scheduled} editable onChange={onChange} />);
+    const model = screen.getByLabelText("Background model");
+    expect(model).toHaveValue("");
+    expect(model).toHaveAttribute("placeholder", "Automatic (cheaper)");
+    fireEvent.change(model, { target: { value: "gemini-2.5-flash" } });
+    fireEvent.blur(model);
+    expect(onChange).toHaveBeenCalledWith({ background_model: "gemini-2.5-flash" });
+    expect(screen.getByText(/cheaper model/)).toBeInTheDocument();
+  });
+
   it("gives the video and knowledge base limits whole-number fields", () => {
     const onChange = vi.fn();
     const video: CapabilityStatus = { ...CAPS[3], key: "video_transcripts", settings: {} };

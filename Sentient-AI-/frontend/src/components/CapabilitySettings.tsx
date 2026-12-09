@@ -1,6 +1,6 @@
 /**
  * CapabilitySettings: the per-capability settings under a Permissions row — the spending caps of
- * `purchases`, the shared budgets of `scheduled_tasks`, the minutes and days of
+ * `purchases`, the shared budgets and background model of `scheduled_tasks`, the minutes and days of
  * `video_transcripts`, the per-person limits of `knowledge_base` and the security checks' caps
  * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`), the agent team's
  * (`agent_team`) two spending limits and three model names, and the backup provider and model of
@@ -64,11 +64,20 @@ const SETTINGS: Record<string, SettingsGroup> = {
       { key: "run_cap_cents", label: "Per run (USD)", fallback: 5, unit: "cents" },
       { key: "day_cap_cents", label: "Per 24 hours (USD)", fallback: 25, unit: "cents" },
       { key: "runs_per_day", label: "Runs per 24 hours", fallback: 24, unit: "count" },
+      {
+        key: "background_model",
+        label: "Background model",
+        fallback: "",
+        unit: "text",
+        placeholder: "Automatic (cheaper)",
+      },
     ],
     note:
       "Scheduled tasks and app-trigger task runs share these budgets for runs made while you are " +
       "away. A run stops at its per-run budget; once the last 24 hours reach the day's budget or " +
-      "run count, runs are skipped (with one message) until they are under it again.",
+      "run count, runs are skipped (with one message) until they are under it again. These runs " +
+      "use a cheaper model from your AI service unless you name one; if it fails before doing " +
+      "anything, the run is tried once on your chat model. Errands use your chat model.",
   },
   video_transcripts: {
     fields: [

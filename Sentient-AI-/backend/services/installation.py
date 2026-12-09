@@ -48,6 +48,7 @@ import asyncio
 import dataclasses
 import hashlib
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -102,6 +103,8 @@ class RegistrationLocked(Exception):
 # allowance. The Permissions page puts the same bounds on its fields.
 SETTING_MIN = 1
 SETTING_MAX = 10000
+# A model name a setting may hold (agent_team's tier overrides); "" is automatic.
+_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{0,100}$")
 # The 422 the owner reads when a value is out of bounds: the Permissions
 # page shows it as it is, so it names no internal setting. Worded per
 # capability: the purchase caps are dollars, the scheduled-task budgets are
@@ -409,14 +412,25 @@ class InstallationService:
         unknown = sorted(str(k) for k in patch if k not in defaults)
         if unknown:
             raise ValueError(f"Unknown settings for {key}: {', '.join(unknown)}")
+        patch = {k: v.strip() if isinstance(v, str) else v for k, v in patch.items()}
+        if any(
+            isinstance(defaults[k], str) and not (isinstance(v, str) and _MODEL_RE.fullmatch(v))
+            for k, v in patch.items()
+        ):
+            raise ValueError(
+                f"{key}: a model name uses letters, digits and . _ : / - only, up to 100 characters."
+            )
         bad = sorted(
             str(k)
             for k, v in patch.items()
-            if isinstance(v, bool)
-            or not isinstance(v, (int, float))
-            or v != v  # NaN
-            or not (SETTING_MIN <= v <= SETTING_MAX)
-            or v != int(v)  # a fraction of a dollar (in bounds, so int() is safe)
+            if not isinstance(defaults[k], str)
+            and (
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or v != v  # NaN
+                or not (SETTING_MIN <= v <= SETTING_MAX)
+                or v != int(v)  # a fraction of a dollar (in bounds, so int() is safe)
+            )
         )
         if bad:
             raise ValueError(settings_out_of_bounds_message(key))

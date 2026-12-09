@@ -85,6 +85,11 @@ again and asks again. A ``use_checkout`` refusal logs one line,
 ``browser_act_use_checkout``: the rule that refused and what was
 judged, as booleans, never the page's words.
 
+While the owner has any approval card waiting, no act runs on a Telegram
+or Slack web page (rule ``approval_waiting``, services.agent.approval_chats):
+an Approve tap there is the owner's. The live page's host is what counts,
+asked just before the act.
+
 Two sentences on every refusal. ``error`` is for the model and may name
 the tool to call next; ``reason`` is for the person (``_REASONS``, and
 ``markers.USE_CHECKOUT_REASON``): why the step was not done and what
@@ -195,6 +200,7 @@ from urllib.parse import urljoin
 import structlog
 
 from core.config import settings
+from services.agent import approval_chats
 from services.agent.app_approvals import (
     CHECKOUT_WORDS_RE,
     ERRAND_FIELD_KINDS,
@@ -1152,7 +1158,9 @@ class BrowserActToolkit:
     both reads (precheck, bind, describe) and writes (after every act).
     ``cancel_flag(user_id)`` is True once the user's turn was stopped; it
     is checked before the card and again just before the act runs, and a
-    flag that raises counts as set."""
+    flag that raises counts as set. ``pending_approvals`` is the approval
+    store's ``list_pending``; without one, a chat page always counts as
+    having a card waiting (``approval_chats.waiting``)."""
 
     def __init__(
         self,
@@ -1165,8 +1173,10 @@ class BrowserActToolkit:
         clock: Callable[[], float] = time.monotonic,
         picture_ttl_s: Optional[float] = None,
         egress_hooks: Optional[EgressHooks] = None,
+        pending_approvals: Optional[approval_chats.PendingLookup] = None,
     ) -> None:
         self._sessions = sessions
+        self._pending_approvals = pending_approvals
         self._guard = guard
         # Security wave (S4, S7): the owner's site rules and the link
         # lookup, bound to each context this toolkit guards (None: neither).
@@ -1860,6 +1870,12 @@ class BrowserActToolkit:
             raise _Refused("page_changed", _PAGE_CHANGED)
         if scheme != "https":
             raise _Refused("insecure_page", _INSECURE_MESSAGE)
+        chat = approval_chats.chat_site(origin)
+        if chat is not None and await approval_chats.waiting(
+            self._pending_approvals, session.user_id
+        ):
+            refusal = approval_chats.message(chat)
+            raise _Refused(approval_chats.RULE, refusal, reason=refusal)
         # Every act, a key press included, runs only on the page the card
         # showed: Enter activates whatever has the focus there.
         await self._check_outline(

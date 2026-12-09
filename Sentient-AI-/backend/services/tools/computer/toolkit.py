@@ -34,6 +34,11 @@ An act a weekly app approval runs (``WEEKLY_MARK`` on its screen) had no tap
 before it, so the owner may be typing anywhere: it never brings its app
 forward, and it switches apps only while the app in front is not one where
 they may be typing a password (``_check_front_free``).
+
+While the owner has any approval card waiting, no input goes into the Telegram
+or Slack app, nor into a window titled like Telegram Web or Slack (rule
+``approval_waiting``, services.agent.approval_chats): an Approve tap there is
+the owner's. The cards are looked up when an act runs, not before its card.
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 import structlog
 
+from services.agent import approval_chats
 from services.tools.computer import keys as keymod
 from services.tools.computer import rules
 from services.tools.computer.backend import (
@@ -365,6 +371,14 @@ def _blocked_message(app: str) -> str:
 _SECURE_MESSAGE = f"That is a password field, and Crawler never types into one. {_OWNER_STEP}"
 
 
+def _chat_rule(app: str, title: str, waiting: bool) -> None:
+    """No input into Telegram or Slack (their app, or a window titled like
+    them) while an approval card waits: a tap there is the owner's."""
+    chat = rules.chat_app(app) or rules.chat_window(title)
+    if chat and waiting:
+        raise _Refused(approval_chats.RULE, approval_chats.message(chat))
+
+
 def _characters(count: int) -> str:
     return "1 character" if count == 1 else f"{count} characters"
 
@@ -505,6 +519,8 @@ class ComputerToolkit:
     again just before any input is sent. A flag that raises counts as set.
     ``image_source`` (optional) supplies ``for_model_image`` screenshots;
     whoever wires it is responsible for the ``screen`` capability's gate.
+    ``pending_approvals`` is the approval store's ``list_pending``; without
+    one every act counts as having a card waiting (approval_chats.waiting).
     """
 
     def __init__(
@@ -513,10 +529,12 @@ class ComputerToolkit:
         *,
         cancel_flag: CancelFlag,
         image_source: Optional[ImageSource] = None,
+        pending_approvals: Optional[approval_chats.PendingLookup] = None,
     ) -> None:
         self._backend = backend
         self._cancel_flag = cancel_flag
         self._image_source = image_source
+        self._pending_approvals = pending_approvals
         # One desktop: operations run one at a time, whoever asks.
         self._op_lock = threading.Lock()
         # Guards _users only, so describe() never waits for a slow backend call.
@@ -539,8 +557,17 @@ class ComputerToolkit:
         accepted (the executor's own flag, never the model's), or from a
         weekly app approval (``WEEKLY_MARK`` on the screen). It then runs
         only with the screen that card was made from under ``CARD_KEY``
-        (see ``bind``), and only while that screen holds."""
-        return await asyncio.to_thread(self._execute, action_family, params, user_id, approved)
+        (see ``bind``), and only while that screen holds. An act asks first
+        whether any approval card waits (``approval_chats``)."""
+        # ponytail: asked once before the act takes the desktop lock, so a
+        # card parked in the seconds the act then takes is not seen; ask
+        # from the worker thread at the click if that window ever matters.
+        waiting = action_family == "act" and await approval_chats.waiting(
+            self._pending_approvals, user_id
+        )
+        return await asyncio.to_thread(
+            self._execute, action_family, params, user_id, approved, waiting
+        )
 
     def describe(
         self, params: Optional[Mapping[str, Any]], *, user_id: Optional[str] = None
@@ -644,7 +671,9 @@ class ComputerToolkit:
 
     # ── dispatch ────────────────────────────────────────────────────────
 
-    def _execute(self, family: str, params: Any, user_id: str, approved: bool) -> dict[str, Any]:
+    def _execute(
+        self, family: str, params: Any, user_id: str, approved: bool, waiting: bool = False
+    ) -> dict[str, Any]:
         if family not in ("observe", "act"):
             return _error(f"Unknown desktop tool '{clean_text(family, 40)}'.")
         if not isinstance(user_id, str) or not user_id:
@@ -662,7 +691,7 @@ class ComputerToolkit:
             with self._op_lock:
                 if family == "observe":
                     return self._observe(params, user_id)
-                return self._act(params, user_id, approved=approved, card=card)
+                return self._act(params, user_id, approved=approved, card=card, waiting=waiting)
         except _Refused as refusal:
             logger.info(
                 "computer_refused",
@@ -979,7 +1008,13 @@ class ComputerToolkit:
     # ── act ─────────────────────────────────────────────────────────────
 
     def _act(
-        self, params: dict[str, Any], user_id: str, *, approved: bool = False, card: Any = None
+        self,
+        params: dict[str, Any],
+        user_id: str,
+        *,
+        approved: bool = False,
+        card: Any = None,
+        waiting: bool = False,
     ) -> dict[str, Any]:
         request = _parse_act(params)
         self._check_cancel(user_id)
@@ -988,7 +1023,7 @@ class ComputerToolkit:
         if approved:
             self._check_card(request, snapshot, card)
         # Static rules: no backend call of any kind before these pass.
-        request = self._static_rules(request, snapshot)
+        request = self._static_rules(request, snapshot, waiting=waiting)
         self._preflight()
         if request.action in _APP_ACTIONS:
             if weekly:
@@ -997,7 +1032,7 @@ class ComputerToolkit:
             assert snapshot is not None  # _static_rules refuses input without one
             if approved and not weekly:
                 self._bring_forward(snapshot)
-            self._live_rules(request, snapshot)
+            self._live_rules(request, snapshot, waiting=waiting)
         # The last word before input is sent: the user may have hit Stop
         # while the screen was being checked.
         self._check_cancel(user_id)
@@ -1062,8 +1097,12 @@ class ComputerToolkit:
         ):
             raise _Refused("screen_changed", _SCREEN_CHANGED)
 
-    def _static_rules(self, request: _Request, snapshot: Optional[_Snapshot]) -> _Request:
-        """Rules decided from the request and the user's last outline alone."""
+    def _static_rules(
+        self, request: _Request, snapshot: Optional[_Snapshot], *, waiting: bool = False
+    ) -> _Request:
+        """Rules decided from the request and the user's last outline alone.
+        *waiting*: an approval card waits (the precheck, before the card,
+        never says so)."""
         if request.action in _APP_ACTIONS:
             blocked = rules.blocked_app(request.app)
             if blocked:
@@ -1079,6 +1118,7 @@ class ComputerToolkit:
             raise _Refused("blocked_app", _blocked_message(blocked))
         if rules.crawler_window(snapshot.window_title):
             raise _Refused("blocked_app", _blocked_message("Crawler AI"))
+        _chat_rule(snapshot.app, snapshot.window_title, waiting)
         node = None
         if request.ref is not None:
             node = snapshot.refs.get(request.ref)
@@ -1161,16 +1201,16 @@ class ComputerToolkit:
                 "once they are done there.",
             )
 
-    def _live_rules(self, request: _Request, snapshot: _Snapshot) -> None:
+    def _live_rules(self, request: _Request, snapshot: _Snapshot, *, waiting: bool = False) -> None:
         """Rules that need the screen as it is now. They read (frontmost app,
         focused element, the target window) and send no input. The front app
         is checked first and again last: the window scan in between can take
         seconds, and input goes to whatever is in front when it is sent."""
-        self._check_front(snapshot)
+        self._check_front(snapshot, waiting)
         self._check_window(request, snapshot)
-        self._check_front(snapshot)
+        self._check_front(snapshot, waiting)
 
-    def _check_front(self, snapshot: _Snapshot) -> None:
+    def _check_front(self, snapshot: _Snapshot, waiting: bool = False) -> None:
         front_app, front_title = self._frontmost()
         if not front_app:
             raise _Refused(
@@ -1190,6 +1230,9 @@ class ComputerToolkit:
                 f"latest outline showed), so nothing was done. Call desktop.observe again, or "
                 f"focus_window to bring {_label(snapshot.app)} back.",
             )
+        # The app is the outline's (checked above); its window may have
+        # turned into Telegram Web or Slack since.
+        _chat_rule(front_app, front_title, waiting)
 
     def _check_window(self, request: _Request, snapshot: _Snapshot) -> None:
         typing = (request.action == "type" and request.node is None) or (

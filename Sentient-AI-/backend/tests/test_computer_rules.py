@@ -718,14 +718,15 @@ def test_probe_on_windows_needs_no_grant_and_mentions_elevated_windows():
 
 
 def test_probe_on_macos_granted():
-    cap = cc.build_capability(trusted=lambda: True)
+    cap = cc.build_capability(trusted=lambda: True, post_events=lambda: True)
     result = cap.probe(ctx("darwin"))
     assert result.state == "granted"
     assert "/opt/crawler/python3.12" in result.detail
+    assert "Accessibility" in result.detail and "Event Posting" in result.detail
 
 
 def test_probe_on_macos_denied_names_the_binary_and_the_pane():
-    cap = cc.build_capability(trusted=lambda: False)
+    cap = cc.build_capability(trusted=lambda: False, post_events=lambda: True)
     result = cap.probe(ctx("darwin"))
     assert result.state == "denied"
     assert result.fix_url == cc.ACCESSIBILITY_SETTINGS_URL
@@ -734,21 +735,70 @@ def test_probe_on_macos_denied_names_the_binary_and_the_pane():
     assert any("Accessibility" in step for step in result.fix_steps)
 
 
+# Each macOS permission is its own bucket: what is missing is said by name.
+
+
+def test_probe_without_accessibility_names_accessibility_only():
+    cap = cc.build_capability(trusted=lambda: False, post_events=lambda: True)
+    result = cap.probe(ctx("darwin"))
+    assert result.state == "denied"
+    assert result.detail == "macOS has not granted Accessibility to /opt/crawler/python3.12."
+    assert "Event Posting" not in " ".join(result.fix_steps)
+
+
+def test_probe_without_event_posting_names_event_posting_only():
+    cap = cc.build_capability(trusted=lambda: True, post_events=lambda: False)
+    result = cap.probe(ctx("darwin"))
+    assert result.state == "denied"
+    assert result.detail.startswith(
+        "macOS has not granted Event Posting to /opt/crawler/python3.12."
+    )
+    assert "clicks" in result.detail and "Accessibility" in result.detail
+    # macOS lists Event Posting under Accessibility: that is the pane.
+    assert result.fix_url == cc.EVENT_POSTING_SETTINGS_URL == cc.ACCESSIBILITY_SETTINGS_URL
+    assert any("Event Posting" in step and "Accessibility" in step for step in result.fix_steps)
+    assert any("/opt/crawler/python3.12" in step for step in result.fix_steps)
+
+
+def test_probe_without_either_names_both():
+    cap = cc.build_capability(trusted=lambda: False, post_events=lambda: False)
+    result = cap.probe(ctx("darwin"))
+    assert result.state == "denied"
+    assert result.detail.startswith(
+        "macOS has not granted Accessibility or Event Posting to /opt/crawler/python3.12."
+    )
+    assert any("Event Posting" in step for step in result.fix_steps)
+
+
+def test_event_posting_that_cannot_be_asked_does_not_block():
+    # macOS before 10.15 has no separate Event Posting gate.
+    cap = cc.build_capability(trusted=lambda: True, post_events=lambda: None)
+    result = cap.probe(ctx("darwin"))
+    assert result.state == "granted"
+    assert "Event Posting" not in result.detail
+
+
 def test_probe_unknown_when_macos_cannot_be_asked():
-    cap = cc.build_capability(trusted=lambda: None)
+    cap = cc.build_capability(trusted=lambda: None, post_events=lambda: False)
     assert cap.probe(ctx("darwin")).state == "unknown"
-    assert cap.probe(ctx("linux")).state == "unknown"
 
 
-def test_request_access_prompts_then_opens_the_pane():
+def test_probe_off_macos_is_not_applicable_and_asks_nothing():
+    cap = cc.build_capability(trusted=must_not_run, post_events=must_not_run)
+    for platform in ("linux", "win32"):
+        assert cap.probe(ctx(platform)).state == "not_required"
+
+
+def test_request_access_prompts_for_each_permission_then_opens_the_pane():
     calls = []
     cap = cc.build_capability(
         prompt=lambda: calls.append("prompt"),
+        request_post_events=lambda: calls.append("post_events"),
         open_settings=lambda: calls.append("open"),
     )
     assert cap.request_access is not None
     cap.request_access()
-    assert calls == ["prompt", "open"]
+    assert calls == ["prompt", "post_events", "open"]
 
 
 def test_accessibility_url_is_a_settings_deep_link():
@@ -760,3 +810,10 @@ def test_accessibility_shims_answer_none_off_macos(monkeypatch):
     monkeypatch.setattr(cc, "_framework", lambda path: None)
     assert cc.accessibility_trusted() is None
     assert cc.accessibility_prompt() is None
+
+
+def test_event_posting_shims_answer_none_off_macos(monkeypatch):
+    # Linux and CI: no CoreGraphics (Quartz) to ask.
+    monkeypatch.setattr(macos, "_core_graphics", lambda: None)
+    assert macos.post_event_preflight() is None
+    assert macos.post_event_request() is None

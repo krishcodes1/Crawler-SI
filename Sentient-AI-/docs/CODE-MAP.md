@@ -120,7 +120,7 @@ the chat gets what ran and why it stopped, in plain words
 - `_template.py` — copy-and-fill starting point for a new capability.
 - `env.py` — one-shot environment facts (container/platform/executable path) fed into `ReportContext`.
 - `installs.py` — the `installs` capability (gates `system.install_capability`).
-- `macos.py` — ctypes shims over CoreGraphics for macOS Screen Recording permission preflight/request.
+- `macos.py` — ctypes shims over CoreGraphics for the macOS Screen Recording and Event Posting permissions' preflight/request (Event Posting is computer control's second bucket, beside Accessibility; `test_computer_rules.py`).
 - `screen.py` — the `desktop.screenshot` capability (high-risk, off by default, blocked in containers).
 - `site_screenshots.py` — the `web.screenshot` capability.
 - `telegram.py` — the Telegram capability (a channel, claims no tools).

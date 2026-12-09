@@ -17,10 +17,15 @@ selects the backend with, so the report and the wired toolkit agree. The
 backend check is ``select_backend(name).available()`` unless one is injected
 (``build_capability(backend_available=...)``); tests inject fakes and never
 import an OS toolkit.
-Probe: on macOS, ``AXIsProcessTrustedWithOptions`` without a prompt; denied →
-the Accessibility pane, and steps naming the binary that needs the grant.
-Windows needs no grant; windows running as administrator cannot be controlled
-(UIPI), which the probe detail and ``desktop.observe`` say.
+Probe: on macOS two permissions, each checked on its own without a prompt:
+Accessibility (``AXIsProcessTrustedWithOptions``: reading apps and pressing
+their controls) and Event Posting (``CGPreflightPostEventAccess``: the
+synthetic clicks and key presses; without it reading works while clicks
+silently do nothing). The detail names whichever is missing; both are
+switched on in the Accessibility pane (macOS lists Event Posting there), and
+the steps name the binary that needs them. Windows needs no grant; windows
+running as administrator cannot be controlled (UIPI), which the probe detail
+and ``desktop.observe`` say. Elsewhere there is nothing to check.
 
 Registered in ``services.capabilities.REGISTRY``; the ``desktop`` catalog
 entry carries ``observe`` and ``act``.
@@ -39,6 +44,9 @@ from services.capabilities.base import Availability, Capability, ProbeResult, Re
 ACCESSIBILITY_SETTINGS_URL = (
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 )
+# macOS has no pane of its own for Event Posting: it lists the apps allowed
+# to post input events under Accessibility.
+EVENT_POSTING_SETTINGS_URL = ACCESSIBILITY_SETTINGS_URL
 _APP_SERVICES = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 
@@ -175,6 +183,7 @@ def make_availability(
 
 def make_probe(
     trusted: Callable[[], Optional[bool]],
+    post_events: Callable[[], Optional[bool]],
 ) -> Callable[[ReportContext], ProbeResult]:
     def probe(ctx: ReportContext) -> ProbeResult:
         platform = platform_of(ctx)
@@ -185,19 +194,39 @@ def make_probe(
                 "controlled (Windows blocks it).",
             )
         if platform != "mac":
-            return ProbeResult("unknown", "No permission check on this platform.")
-        granted = trusted()
-        if granted is None:
+            return ProbeResult("not_required", "No permission to check on this platform.")
+        accessibility = trusted()
+        if accessibility is None:
             return ProbeResult("unknown", "Could not query the macOS Accessibility permission.")
+        # None: macOS before 10.15, which has no Event Posting gate of its own.
+        events = post_events()
         who = ctx.executable or "the Crawler process"
-        if granted:
-            return ProbeResult("granted", f"Accessibility is granted to {who}.")
+        missing = [
+            name
+            for name, granted in (("Accessibility", accessibility), ("Event Posting", events))
+            if granted is False
+        ]
+        if not missing:
+            both = " and Event Posting are" if events else " is"
+            return ProbeResult("granted", f"Accessibility{both} granted to {who}.")
+        detail = f"macOS has not granted {' or '.join(missing)} to {who}."
+        where = "Open System Settings → Privacy & Security → Accessibility."
+        if events is False:
+            where = (
+                "Open System Settings → Privacy & Security → Accessibility (macOS lists "
+                "Event Posting there)."
+            )
+            if accessibility:
+                detail += (
+                    " Crawler can read apps, but its clicks and key presses would not reach "
+                    "them. macOS lists Event Posting under Accessibility."
+                )
         return ProbeResult(
             "denied",
-            f"macOS has not granted Accessibility to {who}.",
+            detail,
             fix_url=ACCESSIBILITY_SETTINGS_URL,
             fix_steps=(
-                "Open System Settings → Privacy & Security → Accessibility.",
+                where,
                 f"Turn on the switch for {who} (use + to add it if it is not listed; if Crawler "
                 "was started from Terminal, that is the app to switch on).",
                 "Restart Crawler.",
@@ -209,10 +238,13 @@ def make_probe(
 
 def make_request_access(
     prompt: Callable[[], Optional[bool]],
+    request_post_events: Callable[[], Optional[bool]],
     open_settings: Callable[[], None],
 ) -> Callable[[], None]:
     def request_access() -> None:
+        # Each shows its prompt only while its permission is missing.
         prompt()
+        request_post_events()
         open_settings()
 
     return request_access
@@ -224,6 +256,8 @@ def build_capability(
     trusted: Optional[Callable[[], Optional[bool]]] = None,
     prompt: Optional[Callable[[], Optional[bool]]] = None,
     open_settings: Optional[Callable[[], None]] = None,
+    post_events: Optional[Callable[[], Optional[bool]]] = None,
+    request_post_events: Optional[Callable[[], Optional[bool]]] = None,
 ) -> Capability:
     """The capability, with its OS checks injectable (tests pass fakes)."""
     return Capability(
@@ -241,9 +275,13 @@ def build_capability(
             "Settings → Permissions."
         ),
         availability=make_availability(backend_available or _default_backend_available),
-        probe=make_probe(trusted or accessibility_trusted),
+        probe=make_probe(
+            trusted or accessibility_trusted, post_events or macos.post_event_preflight
+        ),
         request_access=make_request_access(
-            prompt or accessibility_prompt, open_settings or _open_accessibility_settings
+            prompt or accessibility_prompt,
+            request_post_events or macos.post_event_request,
+            open_settings or _open_accessibility_settings,
         ),
     )
 

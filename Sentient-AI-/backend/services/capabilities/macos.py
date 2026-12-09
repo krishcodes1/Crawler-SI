@@ -1,11 +1,15 @@
 """Calls CoreGraphics through ctypes to check or request the macOS Screen
-Recording permission and to open its Settings pane.
+Recording and Event Posting permissions and to open their Settings pane.
 
 Why it exists: The screen capability's probe needs a prompt-free permission
-check, and isolating the ctypes calls here lets every function return None off
-macOS instead of crashing.
+check, and so does computer control's for Event Posting (the synthetic clicks
+and key presses the Mac backend posts need it, apart from Accessibility:
+without it screenshots and reading work while clicks silently do nothing).
+Isolating the ctypes calls here lets every function return None off macOS
+instead of crashing.
 
-ctypes shims over CoreGraphics for the Screen Recording permission.
+ctypes shims over CoreGraphics for the Screen Recording and Event Posting
+permissions.
 
 Every function returns None (or False) when not on macOS or when the
 framework cannot be loaded, so callers degrade to "unknown" instead of
@@ -62,6 +66,21 @@ def screen_capture_preflight() -> Optional[bool]:
 def screen_capture_request() -> Optional[bool]:
     """Ask macOS to show the Screen Recording prompt (once per binary)."""
     fn = _bool_function("CGRequestScreenCaptureAccess")
+    return None if fn is None else bool(fn())
+
+
+def post_event_preflight() -> Optional[bool]:
+    """Whether this process may post synthetic input events (Event Posting;
+    no prompt shown). None off macOS or before 10.15, which has no such
+    gate."""
+    fn = _bool_function("CGPreflightPostEventAccess")
+    return None if fn is None else bool(fn())
+
+
+def post_event_request() -> Optional[bool]:
+    """Ask macOS to show the Event Posting prompt (once per binary); it
+    sends the person to Privacy & Security, Accessibility."""
+    fn = _bool_function("CGRequestPostEventAccess")
     return None if fn is None else bool(fn())
 
 

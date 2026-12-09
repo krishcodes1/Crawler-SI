@@ -91,7 +91,7 @@ from services.agent.prompt_guard import _INVISIBLE_CHARS as _HIDDEN_CHARS
 from services.agent.prompt_guard import PromptGuard as InjectionScanEngine
 from services.agent.prompt_guard import _HiddenMarkupScanner
 from services.agent.failover import Cooldowns, backup_pair, provider_trouble
-from services.agent.taint import TaintTracker, read_place
+from services.agent.taint import TaintTracker, plain_place, read_place
 from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
 from services.agent.unattended import (
@@ -415,6 +415,10 @@ class ApprovedStep(NamedTuple):
     tool_name: str
     result: Any
     image_delivered: bool = True
+    # The places the paused turn had read before its card (approve_action's
+    # "read_places"), in read order: the resumed turn's TaintTracker starts
+    # from them, so a memory proposed after the approval still says so.
+    read_places: tuple[str, ...] = ()
 
 
 @dataclass()
@@ -609,7 +613,7 @@ class TurnUsage:
 
 # memory.remember, whose card carries where it was proposed after reading
 # someone else's words (services.tools.memory.READ_FROM_KEY, from the
-# turn's TaintTracker.last_read). The places a read with no tool name is
+# turn's TaintTracker.read_label). The places a read with no tool name is
 # from: a team's apply turn's seed, and words the owner shared (a forwarded
 # voice note).
 MEMORY_TOOL = "memory.remember"
@@ -2417,6 +2421,13 @@ class AgentRuntime:
         # by every turn: a pair that just failed rests before turns try it.
         self._failover_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
         self._cooldowns = Cooldowns()
+        # card action id -> the places the turn that parked it had read
+        # (TaintTracker.places), handed to the turn resumed after it is
+        # approved (approve_action's "read_places", ApprovedStep.read_places).
+        # ponytail: in memory, so a card approved after a restart resumes
+        # with only its own result; a column on pending_actions if that
+        # matters. Bounded by _CARD_PLACES_MAX (oldest dropped).
+        self._card_places: dict[str, tuple[str, ...]] = {}
         # The daily_spend_cap reader (use_daily_budget); None: no cap.
         self._daily_budget: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]] = None
 
@@ -3260,7 +3271,8 @@ class AgentRuntime:
                 )
             return "The shop name came from a web page. Make sure it's the shop you meant to buy from."
         read_from = card_arguments.get(MEMORY_READ_FROM_KEY) if tool_name == MEMORY_TOOL else None
-        if isinstance(read_from, str) and read_from:
+        read_from = plain_place(read_from) if isinstance(read_from, str) else None
+        if read_from:
             note = f"Proposed after reading {read_from}. Check it says what you want remembered."
             if not taint_reason:
                 return note
@@ -3917,14 +3929,16 @@ class AgentRuntime:
             usage_sink = TurnUsage()
         # The person's daily spend cap (daily_spend_cap): a turn that starts at
         # or over today's limit calls no model. A team member's or apply turn
-        # belongs to a turn already let through, and a resumed approval
-        # finishes what the owner just approved.
+        # belongs to a turn already let through. A turn resumed after an
+        # approval is checked too: the approved call has run (the owner said
+        # yes), and over the limit its follow-up is one fixed line, so
+        # approve -> new card -> approve cannot keep model turns going.
         budget = (
-            None if team_member or scripted is not None or approved_step is not None
+            None if team_member or scripted is not None
             else await self._daily_budget_for(user_id)
         )
         if budget is not None and budget.spent_usd >= budget.limit_usd:
-            return await self._over_daily_budget(user_id, budget)
+            return await self._over_daily_budget(user_id, budget, approved_step)
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
         with agent_cancel.watching(user_id, stop_mark):
@@ -4058,6 +4072,15 @@ class AgentRuntime:
         response.provider, response.model = usage_sink.provider, usage_sink.model
         return self._with_budget_warning(response, user_id, budget)
 
+    _CARD_PLACES_MAX = 1000
+
+    def _keep_card_places(self, action_id: str, places: tuple[str, ...]) -> None:
+        """Remember what the turn that parked *action_id* had read, for the
+        turn resumed after it (``_card_places``)."""
+        self._card_places[action_id] = places
+        while len(self._card_places) > self._CARD_PLACES_MAX:
+            self._card_places.pop(next(iter(self._card_places)))
+
     def use_daily_budget(
         self, read: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]]
     ) -> None:
@@ -4076,19 +4099,50 @@ class AgentRuntime:
             logger.warning("daily_budget_unreadable", error_type=type(exc).__name__)
             return None
 
-    async def _over_daily_budget(self, user_id: str, budget: DailyBudget) -> AgentResponse:
+    async def daily_budget_reached(self, user_id: str) -> Optional[DailyBudget]:
+        """*user_id*'s DailyBudget when today's spend has reached the limit
+        (one ``daily_budget_reached`` row written), else None: for a
+        background run, checked before it writes its conversation
+        (services/automation/turns.py). The turn's own check stays the
+        backstop."""
+        budget = await self._daily_budget_for(user_id)
+        if budget is None or budget.spent_usd < budget.limit_usd:
+            return None
+        await self._audit_daily_budget(user_id, budget, daily_spend.skip_text(budget))
+        return budget
+
+    async def _over_daily_budget(
+        self, user_id: str, budget: DailyBudget, approved_step: Optional[ApprovedStep] = None
+    ) -> AgentResponse:
         """The turn refused for the daily cap: the fixed sentence, no model
-        call, one ``daily_budget_reached`` row (best effort: nothing ran)."""
-        reply = daily_spend.refusal_text(budget)
+        call, one ``daily_budget_reached`` row (best effort: nothing ran).
+        After an approval the sentence first says what the approved call
+        did."""
+        if approved_step is None:
+            reply = daily_spend.refusal_text(budget)
+        else:
+            phrase = action_text.short_phrase(approved_step.tool_name)
+            result = approved_step.result
+            failed = isinstance(result, Mapping) and (result.get("ok") is False or bool(result.get("error")))
+            done = f"I tried to {phrase}, but it didn't work." if failed else f"Done: {phrase}."
+            reply = daily_spend.stopped_there_text(budget, done)
+        await self._audit_daily_budget(
+            user_id, budget, reply, approved_step.tool_name if approved_step is not None else None
+        )
+        return AgentResponse(content=reply, unattended_stop="daily_budget")
+
+    async def _audit_daily_budget(
+        self, user_id: str, budget: DailyBudget, reply: str, approved_tool: Optional[str] = None
+    ) -> None:
+        arguments: dict[str, Any] = {"spent_usd": round(budget.spent_usd, 4), "limit_usd": budget.limit_usd}
+        if approved_tool:
+            arguments["approved_tool"] = approved_tool
         try:
             await self._audit.log(
                 {
                     "event": "daily_budget_reached",
                     "user_id": user_id,
-                    "arguments": {
-                        "spent_usd": round(budget.spent_usd, 4),
-                        "limit_usd": budget.limit_usd,
-                    },
+                    "arguments": arguments,
                     "reason": reply,
                     "policy": daily_spend.KEY,
                     "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -4096,7 +4150,6 @@ class AgentRuntime:
             )
         except Exception as exc:
             logger.error("audit_write_failed_daily_budget", error=str(exc))
-        return AgentResponse(content=reply, unattended_stop="daily_budget")
 
     @staticmethod
     def _with_budget_warning(
@@ -4601,6 +4654,12 @@ class AgentRuntime:
         # data. Populated as results come back; checked before each write.
         taint = TaintTracker()
         if approved_step is not None:
+            # What the paused turn read before its card, in order, then the
+            # approved call's own result: a memory this turn proposes names
+            # them all (best effort within the turn chain: words carried
+            # through the owner's own stores are not traced).
+            for place in approved_step.read_places:
+                taint.note_read(place)
             # A write this turn makes with a value copied from the approved
             # call's result is tainted like one copied from any tool result.
             taint.add_result(
@@ -5432,11 +5491,12 @@ class AgentRuntime:
                             )
                         )
                         precheck = self._bind_refusal(tc.name, card_arguments)
-                    if precheck is None and taint.last_read and canonical_tool_name(tc.name) == MEMORY_TOOL:
+                    read_label = taint.read_label
+                    if precheck is None and read_label and canonical_tool_name(tc.name) == MEMORY_TOOL:
                         # A memory proposed after reading someone else's words
                         # carries where (set here, never by the model): its
                         # card says so and the approved call stores it.
-                        card_arguments = {**card_arguments, MEMORY_READ_FROM_KEY: taint.last_read}
+                        card_arguments = {**card_arguments, MEMORY_READ_FROM_KEY: read_label}
                     # top10:call_after_bind:tutor_mode
                     if tutor is not None and precheck is None:
                         # No card for a browser.act on a Canvas quiz,
@@ -5590,6 +5650,8 @@ class AgentRuntime:
                             image=self._approval_image(stored.tool_name, stored.arguments, user_id),
                         )
                         pending_approvals.append(pending)
+                        if taint.places:
+                            self._keep_card_places(stored.action_id, taint.places)
                         # Emit the SAME shape the REST contract uses
                         # (PendingApprovalOut), so a streamed approval card
                         # renders complete — tool name, arguments, reason,
@@ -6583,6 +6645,8 @@ class AgentRuntime:
     async def deny_action(self, action_id: str, user_id: str) -> dict[str, Any]:
         """Drop a pending action without executing it."""
         outcome, action = await self._approvals.decide(action_id, user_id, approved=False)
+        if outcome == "ok":
+            self._card_places.pop(action_id, None)
         if outcome == "expired":
             return {"error": ACTION_EXPIRED_ERROR}
         if outcome != "ok" or action is None:
@@ -6644,6 +6708,7 @@ class AgentRuntime:
         # (services.agent.cancel) before anything else happens.
         action_mark = agent_cancel.mark(user_id)
         outcome, action = await self._approvals.decide(action_id, user_id, approved=True)
+        read_places = self._card_places.pop(action_id, ()) if outcome == "ok" else ()
         if outcome == "expired":
             await self._audit.log(
                 {
@@ -6856,6 +6921,9 @@ class AgentRuntime:
             "conversation_id": action.conversation_id,
             "resume_stop_mark": resume_mark,
         }
+        if read_places:
+            # For the resumed turn only (ApprovedStep.read_places); never shown.
+            ran["read_places"] = list(read_places)
         if weekly is not None:
             # "site": the same shape for a website allowed for an hour.
             ran["site" if weekly.tool == SITE_TOOL else "weekly"] = {

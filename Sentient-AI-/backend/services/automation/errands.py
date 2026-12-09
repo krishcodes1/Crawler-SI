@@ -837,6 +837,11 @@ class ErrandService:
             elif outcome.status == "skipped_budget":
                 row.status, row.attempts = "planned", job.attempts - 1
                 row.run_on, text = today + timedelta(days=1), _BUDGET
+            elif outcome.status == "skipped_daily_budget":
+                # The person's daily AI budget (daily_spend_cap): tomorrow,
+                # with the runner's notice.
+                row.status, row.attempts = "planned", job.attempts - 1
+                row.run_on, text = today + timedelta(days=1), outcome.reply or _BUDGET
             elif outcome.stopped_on and "cap" not in outcome.stopped_on:
                 row.status, text = "waiting", _needs_you(outcome.stopped_on)
             elif outcome.status == "stopped":

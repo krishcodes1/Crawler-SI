@@ -2,11 +2,13 @@
 backlog B2, services/usage/budget.py, AgentRuntime.chat): today's spend is the
 figure /usage shows for today, counted from midnight in the person's time
 zone; a turn that starts at or over the limit makes no model call, answers
-the fixed sentence and writes one ``daily_budget_reached`` row; a resumed
-approval, a team member's and an apply turn still run; the 80% line is added
-once a day; /budget answers on the web chat, Telegram and Slack; with the
-capability off there is no cap; a background run refused by the cap is
-reported as skipped for the budget.
+the fixed sentence and writes one ``daily_budget_reached`` row; a turn
+resumed after an approval over the limit ends on one fixed line after the
+approved call ran; a team member's and an apply turn still run; the 80% line
+is added once a day; /budget answers on the web chat, Telegram and Slack, and
+Telegram's /usage counts today in the same zone; with the capability off
+there is no cap; a background run over the cap is skipped
+("skipped_daily_budget") before it writes a conversation.
 
 Why it exists: the cap is the promise that one person cannot spend past the
 owner's limit in a day, and the refusal must cost nothing. Fake providers,
@@ -42,6 +44,11 @@ REFUSAL = (
     "The owner can raise it in Settings → Permissions."
 )
 WARNING = "You've used 80% of today's $5.00 AI budget."
+SKIP = (
+    "Skipped: today's AI budget of $5.00 is used up. It resets at midnight your time; "
+    "the owner can raise it in Settings → Permissions."
+)
+STOPPED_THERE = "You've reached today's AI budget of $5.00, so I've stopped there."
 # 280,000 input tokens on gemini-3.5-flash ($1.50 a million) is $0.42.
 PAIR = ("gemini", "gemini-3.5-flash")
 
@@ -225,12 +232,65 @@ async def test_with_the_capability_off_a_turn_runs():
 
 
 @pytest.mark.asyncio
-async def test_a_resumed_approval_still_runs_over_the_cap():
+async def test_a_turn_resumed_over_the_cap_ends_on_a_fixed_line_with_no_model_call():
+    # approve -> resumed turn parks a card -> approve ... must not keep model
+    # turns running past the limit: the approved call ran (the owner said
+    # yes), and the follow-up turn is one fixed line.
     model = Model()
     rt, audit = runtime_with(DailyBudget(9.0, 5.0, "2026-12-09"), model)
+    resp = await chat(rt, approved_step=ApprovedStep("google_workspace.send_email", {"ok": True}))
+    assert resp.content == f"Done: send an email. {STOPPED_THERE}"
+    assert model.calls == 0 and resp.unattended_stop == "daily_budget"
+    [row] = audit.rows("daily_budget_reached")
+    assert row["arguments"] == {"spent_usd": 9.0, "limit_usd": 5.0, "approved_tool": "google_workspace.send_email"}
+    failed = await chat(
+        rt, approved_step=ApprovedStep("google_workspace.send_email", {"ok": False, "error": "x"})
+    )
+    assert failed.content == f"I tried to send an email, but it didn't work. {STOPPED_THERE}"
+    assert model.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_a_turn_resumed_under_the_cap_runs():
+    model = Model()
+    rt, audit = runtime_with(DailyBudget(1.0, 5.0, "2026-12-09"), model)
     resp = await chat(rt, approved_step=ApprovedStep("reminders.create", {"ok": True}))
     assert resp.content == "Here you go." and model.calls == 1
     assert "daily_budget_reached" not in audit.events()
+
+
+@pytest.mark.asyncio
+async def test_an_approval_over_the_cap_runs_the_call_then_stops_there(client, session_factory):
+    from api.routes import agent as agent_routes
+    from main import app
+    from tests.conftest import auth_headers
+    from tests.test_resume_after_approval import RecordingExecutor as Executor
+    from tests.test_resume_after_approval import _park_action, _runtime
+
+    model = Model()
+    runtime, executor = _runtime(session_factory, model, Executor(result={"ok": True, "result": "sent"}))
+
+    async def read(user_id: str) -> DailyBudget:
+        return DailyBudget(5.0, 5.0, "2026-12-09")
+
+    runtime.use_daily_budget(read)
+    app.dependency_overrides[agent_routes.get_runtime] = lambda: runtime
+    try:
+        user, token = await make_user(session_factory, "budget-resume@example.com")
+        conv = (await client.post("/api/agent/conversations", headers=auth_headers(token), json={})).json()
+        action = await _park_action(session_factory, user, conv["id"])
+        decided = await client.post(
+            f"/api/agent/approvals/{action.action_id}", headers=auth_headers(token), json={"approved": True}
+        )
+        assert decided.status_code == 200
+        messages = (
+            await client.get(f"/api/agent/conversations/{conv['id']}", headers=auth_headers(token))
+        ).json()["messages"]
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_runtime, None)
+    assert executor.calls == [{"tool": "google_workspace.send_email", "approved": True}]
+    assert model.calls == 0
+    assert [m["content"] for m in messages][-1] == f"Done: send an email. {STOPPED_THERE}"
 
 
 @pytest.mark.asyncio
@@ -284,20 +344,53 @@ async def test_main_wires_the_cap_and_the_switch(session_factory, wired_app):  #
 # ── background runs ───────────────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_a_background_run_over_the_cap_is_skipped_for_the_budget(session_factory):
+async def _conversations(session_factory, user_id) -> list[Conversation]:
+    from sqlalchemy import select
+
+    async with session_factory() as session:
+        rows = await session.execute(select(Conversation).where(Conversation.user_id == user_id))
+        return list(rows.scalars().all())
+
+
+def _background(user) -> Any:
     from services.automation.runner import UnattendedRequest
+
+    return UnattendedRequest(
+        user_id=str(user.id), origin="schedule:abc", label="Canvas", prompt="What is due?",
+        reads=("canvas.get_upcoming",), run_id="run-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_background_run_over_the_cap_is_skipped_before_it_writes_anything(session_factory):
     from tests.test_background_model import runner
 
     model = Model()
     rt, audit = runtime_with(DailyBudget(5.0, 5.0, "2026-12-09"), model)
     user, _ = await make_user(session_factory, "budget-background@example.com")
-    request = UnattendedRequest(
-        user_id=str(user.id), origin="schedule:abc", label="Canvas", prompt="What is due?",
-        reads=("canvas.get_upcoming",), run_id="run-1",
-    )
-    outcome = await runner(session_factory, rt).run(request)
-    assert outcome.status == "skipped_budget" and outcome.reply == REFUSAL
+    outcome = await runner(session_factory, rt).run(_background(user))
+    assert (outcome.status, outcome.reply, outcome.conversation_id) == ("skipped_daily_budget", SKIP, None)
+    assert model.calls == 0 and await _conversations(session_factory, user.id) == []
+    assert len(audit.rows("daily_budget_reached")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_background_run_the_runtime_refuses_after_all_is_skipped_too(session_factory):
+    # The cap reached between the runner's check and the turn's own (another
+    # turn finished meanwhile): the runtime's check is the backstop.
+    from tests.test_background_model import runner
+
+    model = Model()
+    rt, audit = runtime_with(None, model)
+    reads = iter([DailyBudget(1.0, 5.0, "d"), DailyBudget(5.0, 5.0, "d")])
+
+    async def read(user_id: str) -> DailyBudget:
+        return next(reads)
+
+    rt.use_daily_budget(read)
+    user, _ = await make_user(session_factory, "budget-background-race@example.com")
+    outcome = await runner(session_factory, rt).run(_background(user))
+    assert outcome.status == "skipped_daily_budget"
     assert model.calls == 0 and len(audit.rows("daily_budget_reached")) == 1
 
 
@@ -399,3 +492,40 @@ async def test_the_channels_budget_reply_reads_the_same_figure(session_factory):
     app = SimpleNamespace(state=SimpleNamespace(installation=Installation()))
     reply = budget_mod.budget_replier(app, session_factory)
     assert await reply(str(user.id)) == "Today: $0.42 of $5.00 (8%). Resets at midnight your time."
+
+
+# ── Telegram /usage counts today in the person's zone, like /budget ───────
+
+
+@pytest.mark.asyncio
+async def test_telegram_usage_counts_today_from_midnight_in_the_persons_zone(session_factory, monkeypatch):
+    import httpx
+
+    from models.user import User
+    from services.notifications.telegram import TelegramService
+    from tests.test_telegram import FakeTelegramAPI
+
+    api = FakeTelegramAPI()
+    real_client_cls = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real_client_cls(**{**kw, "transport": httpx.MockTransport(api.handler)})
+    )
+    user, _ = await make_user(session_factory, "budget-tg-usage@example.com")
+    async with session_factory() as session:
+        row = await session.get(User, user.id)
+        row.telegram_chat_id, row.timezone = 5151, "Pacific/Kiritimati"  # UTC+14
+        await session.commit()
+    # Just after midnight in Kiritimati: before 14:00 local that is still
+    # yesterday in UTC, which a UTC count would leave out.
+    from zoneinfo import ZoneInfo
+
+    now = datetime.now(timezone.utc)
+    local_midnight = now.astimezone(ZoneInfo("Pacific/Kiritimati")).replace(hour=0, minute=0, second=0, microsecond=0)
+    await spend(session_factory, user.id, 1234, min(local_midnight + timedelta(seconds=1), now))
+    service = TelegramService(token="123:fake", session_factory=session_factory)
+    try:
+        await service._handle_message(telegram_dm(5151, "/usage"))
+        text = api.sent_messages()[-1]["text"]
+    finally:
+        await service._client.aclose()
+    assert "Since midnight your time: 1,234 tokens" in text

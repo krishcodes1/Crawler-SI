@@ -47,6 +47,7 @@ _LAST_RUN_WORDS = {
     "skipped_gate": "skipped (its feature was turned off)",
     "skipped_busy": "skipped (I was busy)",
     "skipped_budget": "skipped (daily budget used up)",
+    "skipped_daily_budget": "skipped (today's AI budget used up)",
     "skipped_empty": "nothing to send",
 }
 

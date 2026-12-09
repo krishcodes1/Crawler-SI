@@ -26,6 +26,7 @@ OUTCOME_STATUSES = (
     "timed_out",
     "not_configured",
     "skipped_budget",
+    "skipped_daily_budget",
     "skipped_busy",
 )
 # The ones that count as a failed run for a task's error limit.

@@ -21,6 +21,7 @@ from typing import Iterable
 
 from models.memory import Memory, MemoryOrigin
 from services.agent.prompt_guard import PromptGuard, ThreatLevel
+from services.agent.taint import plain_place
 from services.security.policies import MEMORY
 from services.security.redact import DETECTOR_ERROR_LABEL, first_finding
 
@@ -145,7 +146,7 @@ def render_memory_block(memories: Iterable[Memory]) -> str | None:
         category = getattr(m.category, "value", str(m.category))
         if getattr(m, "origin", None) == MemoryOrigin.untrusted.value:
             marked = True
-            place = (m.origin_detail or "a page or an email").replace("\n", " ")
+            place = plain_place(m.origin_detail or "") or "a page or an email"
             content = f"(from {place}) {content}"
         lines.append(f"- [{category}] {content}")
     if not lines:

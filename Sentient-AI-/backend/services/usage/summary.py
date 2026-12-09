@@ -315,18 +315,19 @@ def format_turn_usage_line(
     return f"{_format_token_count(total)} tokens · {_format_turn_cost(cost)}"
 
 
-def format_usage_text(summary: dict[str, Any]) -> str:
+def format_usage_text(summary: dict[str, Any], *, local: bool = False) -> str:
     """Plain-text rendering for chat channels (Telegram).
 
-    A chat channel has no way to learn the reader's timezone and accounts
-    store none, so the summary behind this is computed in UTC and the label
-    says so ("Since midnight UTC") rather than letting "today" silently
-    mean someone else's day.
+    *local*: the summary was computed in the person's own time zone
+    (users.timezone, as /budget counts "today"), and the label says
+    "Since midnight your time"; otherwise it was computed in UTC and the
+    label says so rather than letting "today" silently mean someone
+    else's day.
     """
     windows = summary["windows"]
     return (
         "What I've used (costs are rough estimates)\n\n"
-        + _format_window("Since midnight UTC", windows["today"])
+        + _format_window("Since midnight your time" if local else "Since midnight UTC", windows["today"])
         + "\n"
         + _format_window("Last 30 days", windows["last_30_days"])
     )

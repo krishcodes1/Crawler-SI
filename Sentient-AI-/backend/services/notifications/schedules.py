@@ -448,11 +448,14 @@ class ScheduleService:
             # A nudge with nothing to say: skipped silently.
             await self._ledger.finish_run(run_id, status="skipped_empty")
             return
-        if outcome.status == "skipped_budget":
-            await self._ledger.finish_run(run_id, status="skipped_budget")
-            await self._after(item, "skipped_budget", conversation_id=None)
-            await self._audit(item, "skipped", {"run_id": run_id, "status": "skipped_budget"})
-            await self._budget_notice(item, run_id)
+        if outcome.status in ("skipped_budget", "skipped_daily_budget"):
+            # The tasks' own rolling budget, or the person's daily AI budget
+            # (daily_spend_cap; the runner's reply is its notice).
+            await self._ledger.finish_run(run_id, status=outcome.status)
+            await self._after(item, outcome.status, conversation_id=None)
+            await self._audit(item, "skipped", {"run_id": run_id, "status": outcome.status})
+            daily = outcome.reply if outcome.status == "skipped_daily_budget" else None
+            await self._budget_notice(item, run_id, outcome.status, daily)
             return
         if outcome.status == "skipped_busy":
             # No runner slot came free in time: the occurrence did not run
@@ -696,20 +699,21 @@ class ScheduleService:
             await deliver(str(item.user_id), texts, item.channels, self.senders, pause_s=0)
             await self._audit(item, "paused_after_errors", {"failures": failures, "status": "error"})
 
-    async def _budget_notice(self, item: _Claim, run_id: str) -> None:
+    async def _budget_notice(
+        self, item: _Claim, run_id: str, status: str = "skipped_budget", text: Optional[str] = None
+    ) -> None:
         """Tell the owner once per 24 hours that runs are being skipped for
-        the daily budget."""
+        the tasks' daily budget, or (*status* "skipped_daily_budget", *text*
+        the runner's notice) for the person's daily AI budget."""
         since = self._clock() - timedelta(hours=24)
         try:
-            earlier = await self._ledger.count_since(
-                item.user_id, "skipped_budget", since, exclude=run_id
-            )
+            earlier = await self._ledger.count_since(item.user_id, status, since, exclude=run_id)
         except Exception as exc:
             logger.warning("schedule_budget_notice_lookup_failed", error_type=type(exc).__name__)
             return
         if earlier:
             return
-        text = (
+        text = f"⏸ {text}" if text else (
             "⏸ I'm skipping your scheduled tasks for now: today's budget for tasks that run "
             "on their own is used up. They start again once the spending over the last 24 "
             "hours is back under it. You can change this budget in Settings → Permissions, "

@@ -17,7 +17,7 @@ api/routes/agent.py (/budget in the web chat) and services/agent/runtime.py.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from typing import Any, Callable, NamedTuple, Optional
 
 from sqlalchemy import select
@@ -47,16 +47,12 @@ async def daily_budget(
     capability is off (or there is no installation service to ask). "Today"
     starts at midnight in the person's time zone (users.timezone), UTC when
     they have none, as /usage counts it."""
-    from models.user import User
-    from services.scheduler.timezones import parse_zone
-
     if installation is None or KEY not in await installation.enabled_keys():
         return None
     settings = await installation.capability_settings(KEY)
     cents = settings.get("daily_limit_cents", DAILY_SPEND_SETTINGS_DEFAULTS["daily_limit_cents"])
     owner = uuid.UUID(str(user_id))
-    zone = await db.scalar(select(User.timezone).where(User.id == owner))
-    tz = (parse_zone(zone)[0] if zone else None) or UTC
+    tz = await person_zone(db, owner) or UTC
     now = now or datetime.now(timezone.utc)
     # ponytail: the whole /usage summary per turn (one GROUP BY over the
     # person's replies), so the two figures can never differ; a today-only
@@ -64,6 +60,16 @@ async def daily_budget(
     today = (await usage_summary(db, owner, now=now, tz=tz))["windows"]["today"]
     spent = float(today["estimated_cost_usd"] or 0.0)
     return DailyBudget(spent, int(cents) / 100, now.astimezone(tz).date().isoformat())
+
+
+async def person_zone(db: Any, owner: uuid.UUID) -> Optional[tzinfo]:
+    """The person's time zone (users.timezone), or None when they have none
+    or it is not a zone: where their "today" starts for /budget and /usage."""
+    from models.user import User
+    from services.scheduler.timezones import parse_zone
+
+    zone = await db.scalar(select(User.timezone).where(User.id == owner))
+    return parse_zone(zone)[0] if zone else None
 
 
 def budget_text(budget: Optional[DailyBudget]) -> str:
@@ -83,6 +89,21 @@ def refusal_text(budget: DailyBudget) -> str:
     return (
         f"You've reached today's AI budget of ${budget.limit_usd:,.2f}, so I've stopped for "
         "today. The owner can raise it in Settings → Permissions."
+    )
+
+
+def stopped_there_text(budget: DailyBudget, done: str) -> str:
+    """The turn resumed after an approval, at or over the limit: *done* (what
+    the approved call did, one sentence) and no model call after it."""
+    return f"{done} You've reached today's AI budget of ${budget.limit_usd:,.2f}, so I've stopped there."
+
+
+def skip_text(budget: DailyBudget) -> str:
+    """The notice for a background run (scheduled task, trigger, errand) the
+    cap skipped before it started."""
+    return (
+        f"Skipped: today's AI budget of ${budget.limit_usd:,.2f} is used up. It resets at "
+        "midnight your time; the owner can raise it in Settings → Permissions."
     )
 
 

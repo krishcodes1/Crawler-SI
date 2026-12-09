@@ -44,6 +44,7 @@ returned by another account, is still taint.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
@@ -263,10 +264,11 @@ class TaintTracker:
         self._indicators: set[str] = set()
         # source -> the object ids its results returned (``_collect_ids``).
         self._object_ids: dict[str, set[str]] = {}
-        # Where the most recent untrusted result came from (``read_place``),
-        # or None while nothing untrusted was read this turn: a memory
-        # proposed now is stored as "untrusted" with it.
-        self.last_read: str | None = None
+        # Every place an untrusted result came from this turn (``read_place``),
+        # once each, in read order: a memory proposed now is stored as
+        # "untrusted" with them all (``read_label``), so a page cannot hide
+        # itself by making the model read somewhere trusted last.
+        self._places: list[str] = []
 
     def add_result(
         self, payload: Any, source: str | None = None, read_from: str | None = None
@@ -276,8 +278,7 @@ class TaintTracker:
         it carries in ``id`` and ``*_id`` fields are remembered for that
         source (see ``taint_reason``'s ``ref_args``). ``read_from`` is where
         it came from when that was someone else's words (``read_place``)."""
-        if read_from:
-            self.last_read = read_from
+        self.note_read(read_from)
         if source:
             _collect_ids(payload, self._object_ids.setdefault(source, set()))
         text = payload if isinstance(payload, str) else _stringify(payload)
@@ -286,6 +287,36 @@ class TaintTracker:
         self._corpus_parts.append(text)
         self._normalized_corpus = _normalize(" ".join(self._corpus_parts))
         self._indicators |= extract_indicators(text)
+
+    def note_read(self, place: str | None) -> None:
+        """Record that someone else's words were read from *place* (a host or
+        an app in plain words); a place already recorded keeps its turn."""
+        place = plain_place(place) if place else ""
+        if place and place not in self._places:
+            self._places.append(place)
+
+    @property
+    def places(self) -> tuple[str, ...]:
+        return tuple(self._places)
+
+    @property
+    def read_label(self) -> str | None:
+        """The places read this turn in words for a memory's origin: "a",
+        "a and b", "a and 3 other places", at most 120 characters (the
+        first place is shortened, with "…", to make it fit). None while
+        nothing untrusted was read."""
+        if not self._places:
+            return None
+        first, others = self._places[0], len(self._places) - 1
+        if others == 0:
+            return first
+        both = f"{first} and {self._places[1]}"
+        if others == 1 and len(both) <= _PLACE_CHARS:
+            return both
+        tail = f" and {others} other place{'s' if others > 1 else ''}"
+        if len(first) + len(tail) > _PLACE_CHARS:
+            first = first[: _PLACE_CHARS - len(tail) - 1] + "…"
+        return first + tail
 
     def returned_id(self, source: str, value: Any) -> bool:
         """Whether *source* returned *value* as an object id this turn."""
@@ -372,26 +403,62 @@ _OWN_FAMILIES = frozenset(
 )
 # A result with no page address of its own, named in plain words.
 _PLACES = {"web": "web search results", "browser": "a web page", "desktop": "your screen"}
+_PAGE = "a web page"  # a page whose host is not a plain name
 _PLACE_CHARS = 120  # memories.origin_detail
+# A host as a place may be named: ASCII (IDNA-encoded), lower-case letters,
+# digits, dots and hyphens.
+_PLAIN_HOST_RE = re.compile(r"[a-z0-9.-]{1,%d}" % _PLACE_CHARS)
+# The keys of a failed result that hold only Crawler's own words about the
+# failure: a failed result with any other key still carries what was read.
+_ERROR_KEYS = frozenset({"ok", "error", "rule", "refused", "blocked", "url", "capability", "reason", "policy"})
+_DROPPED_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def plain_place(text: str) -> str:
+    """*text* safe to show as a place inside a sentence or the memory block:
+    no control or format characters (bidi overrides, zero-width
+    characters), no line breaks, no angle brackets, one space between
+    words, at most 120 characters. Applied where a place is named
+    (``read_place``, the card note, the memory block) whatever wrote it."""
+    kept = "".join(
+        " " if ch in "\n\r\t" else ch
+        for ch in str(text)
+        if ch in "\n\r\t" or (unicodedata.category(ch) not in _DROPPED_CATEGORIES and ch not in "<>")
+    )
+    return " ".join(kept.split())[:_PLACE_CHARS]
+
+
+def _plain_host(url: str) -> str | None:
+    """The host of *url* as a place may name it, or None when it has none
+    or it is not a plain name (spaces, markup, an address in brackets, a
+    character IDNA refuses, over 120 characters)."""
+    try:
+        host = urlsplit(url).hostname
+        if not host:
+            return None
+        host = host.encode("idna").decode("ascii").lower()
+    except (ValueError, UnicodeError):
+        return None
+    return host if _PLAIN_HOST_RE.fullmatch(host) else None
 
 
 def read_place(tool_name: str, payload: Any) -> str | None:
     """Where an untrusted result came from, for a memory proposed after it:
-    the host of its ``url`` ("tips.example.org"), else the app in plain words
-    ("Gmail", "Brave Search", "web search results"). None for the owner's
-    own records (``_OWN_FAMILIES``) and for a result that failed (nothing was
-    read)."""
+    the host of its ``url`` ("tips.example.org"; "a web page" when that is
+    not a plain host name), else the app in plain words ("Gmail", "Brave
+    Search", "web search results"). None for the owner's own records
+    (``_OWN_FAMILIES``) and for a failed result that holds nothing but
+    Crawler's own words about the failure (``_ERROR_KEYS``); a failed result
+    that still carries content is a read."""
     family = tool_name.partition(".")[0].split("__")[0] if isinstance(tool_name, str) else ""
     if not family or family in _OWN_FAMILIES:
         return None
-    if isinstance(payload, dict) and payload.get("ok") is False:
+    if isinstance(payload, dict) and payload.get("ok") is False and set(payload) <= _ERROR_KEYS:
         return None
     url = payload.get("url") if isinstance(payload, dict) else None
-    try:
-        host = urlsplit(url).hostname if isinstance(url, str) else None
-    except ValueError:
-        host = None
-    return (host or _PLACES.get(family) or app_name(tool_name))[:_PLACE_CHARS]
+    if isinstance(url, str) and url:
+        return _plain_host(url) or _PAGE
+    return plain_place(_PLACES.get(family) or app_name(tool_name)) or None
 
 
 # How deep ``_collect_ids`` looks into a result, and how many ids it keeps

@@ -799,19 +799,36 @@ tool_rule_builtins (0031)`.
   the limit, or None while the switch is off; `budget_text`, `refusal_text`, `warning_text`,
   `warn_now` with its in-memory once-a-day record, `budget_replier` for the chat channels).
   `runtime.py`: `use_daily_budget` (wired in `main.py`), and `chat` refuses a turn at or over the
-  limit before any model call (not a team member's or apply turn, nor a resumed approval) with the
-  fixed sentence and one `daily_budget_reached` row (blocked), `unattended_stop="daily_budget"`,
-  which `services/automation/turns.py` reports as `skipped_budget`; `_with_budget_warning` adds
-  the 80% line once a day. `/budget` in the web chat (`api/routes/agent._record_budget_command`),
-  Telegram (`_handle_budget`) and Slack (the "budget" keyword). Frontend: the `daily_spend_cap`
-  group in `CapabilitySettings.tsx`. Tests: `test_daily_spend_cap.py`.
+  limit before any model call (not a team member's or apply turn) with the fixed sentence and one
+  `daily_budget_reached` row (blocked), `unattended_stop="daily_budget"`. A turn resumed after an
+  approval is checked too: the approved call has run, and over the limit the follow-up is "Done:
+  <action>. You've reached today's AI budget …, so I've stopped there." (`stopped_there_text`).
+  `_with_budget_warning` adds the 80% line once a day. Background runs:
+  `UnattendedTurnRunner._run` asks `runtime.daily_budget_reached` before it writes the run's
+  conversation and returns `skipped_daily_budget` with `skip_text` as its reply, which the
+  schedule (`_budget_notice`, once per 24 h), trigger (`_suppress`, note `daily_budget`) and errand
+  sweepers send as their notice; the turn's own check is the backstop and maps to the same status.
+  `/budget` in the web chat (`api/routes/agent._record_budget_command`), Telegram
+  (`_handle_budget`) and Slack (the "budget" keyword); Telegram's `/usage` counts today in the same
+  zone (`budget.person_zone`). Not capped: spend outside chat turns, which `/usage` does not count
+  either: the `complete_once` callers (`/scam` checks, mail-scan reviews, the briefing overview,
+  voice-note transcription, the errand finder). Frontend: the `daily_spend_cap` group in
+  `CapabilitySettings.tsx`. Tests: `test_daily_spend_cap.py`, and the daily-budget tests in
+  `test_schedule_sweeper.py`, `test_trigger_service.py`, `test_errand_runs.py`.
 - Memory provenance: `memories.origin` (owner, agent, untrusted, system; migration
   `0039_memory_origin` maps old rows from `source`) and `origin_detail`.
   `services/agent/taint.py` `read_place` names where an untrusted result came from (the `url`'s
-  host, else the app; none for the owner's own records, `_OWN_FAMILIES`) and
-  `TaintTracker.last_read` keeps the latest; the runtime adds it to a `memory.remember` card as
-  `_read_from` after the bind (never from the model: the toolkit refuses the key), and
-  `_card_risk_note` gives the fixed "Proposed after reading …" note. The Memory routes write
+  host, IDNA-encoded and only `[a-z0-9.-]`, else "a web page"; else the app; none for the owner's
+  own records, `_OWN_FAMILIES`, or a failed result holding only Crawler's error words) and
+  `TaintTracker` keeps every place once, in read order (`read_label`: "a and b", "a and 2 other
+  places", at most 120 characters), so a page cannot hide behind a later trusted read. A card's
+  places ride to the turn resumed after its approval (`AgentRuntime._card_places`, in memory;
+  `ApprovedStep.read_places`). The label is best effort within that turn chain: words carried
+  through the owner's own stores (say `study.save` then `study.review`) are not traced. The
+  runtime adds the label to a `memory.remember` card as `_read_from` after the bind (never from
+  the model: the toolkit refuses the key), and `_card_risk_note` gives the fixed "Proposed after
+  reading …" note; `plain_place` strips control and format characters wherever a place is shown
+  (the note, the memory block). The Memory routes write
   "owner" (an edit of the words too); any other writer gets "system". The key is hidden on every
   card (`cards.card_arguments`, Telegram's `_RESERVED_KEY_TOOLS`, `approvalArguments.ts`).
   Tests: `test_memory_origin.py`, `Memory.test.tsx`.

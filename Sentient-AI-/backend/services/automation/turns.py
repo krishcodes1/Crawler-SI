@@ -1,4 +1,5 @@
-"""Runs one unattended agent turn end to end: the budget check, the run's own
+"""Runs one unattended agent turn end to end: the budget checks (the tasks'
+rolling budget, then the person's daily AI budget), the run's own
 conversation and message, the fenced tools, ``runtime.chat`` with the
 ``UnattendedRun`` contract under a deadline, and the stored reply.
 
@@ -199,6 +200,17 @@ class UnattendedTurnRunner:
         runtime = self._runtime()
         if runtime is None:
             return UnattendedOutcome(status="failed", reply=_NOT_READY_REPLY, run_id=req.run_id)
+        # The person's daily AI budget (daily_spend_cap), before the run
+        # writes its conversation or message: a skipped run leaves nothing
+        # behind but its notice (the reply) and the audit row.
+        reached = getattr(runtime, "daily_budget_reached", None)
+        daily = await reached(req.user_id) if callable(reached) else None
+        if daily is not None:
+            from services.usage.budget import skip_text
+
+            return UnattendedOutcome(
+                status="skipped_daily_budget", reply=skip_text(daily), run_id=req.run_id, budget_usd=max_usd
+            )
         # shortcut: a run still in flight shows cost 0 in the ledger, so the
         # MAX_CONCURRENT_RUNS slots can overshoot the day cap by one run cap
         # (5 of 25 cents by default); reserve run_cap per "running" row if the
@@ -333,9 +345,9 @@ class UnattendedTurnRunner:
             elif response.unattended_stop == "budget":
                 status = "over_budget"
             elif response.unattended_stop == "daily_budget":
-                # The person's daily spend cap refused it before any model
-                # call: skipped for the budget, as the sweepers already handle.
-                status = "skipped_budget"
+                # The turn's own check (the backstop: the limit was reached
+                # after the check above) refused it before any model call.
+                status = "skipped_daily_budget"
             elif cards:
                 status = "card_parked"
         usage = dict(response.usage if response is not None else turn.usage)

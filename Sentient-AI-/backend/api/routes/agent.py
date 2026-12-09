@@ -2135,6 +2135,8 @@ class ApprovedCall:
     tool_name: str
     result: Any
     row_id: Any
+    # What the paused turn had read before the card (ApprovedStep.read_places).
+    read_places: tuple[str, ...] = ()
 
 
 @dataclass
@@ -2297,6 +2299,7 @@ async def _resume_after_approval(
             approved.tool_name,
             approved.result,
             image_delivered=_channel_image(approved.tool_name, approved.result) is not None,
+            read_places=approved.read_places,
         )
     else:
         history = _history_from_rows(rows)
@@ -2516,6 +2519,7 @@ async def _apply_decision(
     )
     # For the resumed turn only; never shown to the user.
     resume_stop_mark = result.pop("resume_stop_mark", None)
+    read_places = tuple(result.pop("read_places", None) or ())
     if approved and "error" not in result and result.get("origin"):
         # A card an unattended run parked: its one call ran and is recorded;
         # no model turn resumes (services.agent.unattended).
@@ -2543,7 +2547,7 @@ async def _apply_decision(
     # swallowed failure left Telegram with a line that said nothing.
     turn = TurnUsage()
     approved_call = (
-        ApprovedCall(str(result.get("tool", "")), result.get("result"), recorded.id)
+        ApprovedCall(str(result.get("tool", "")), result.get("result"), recorded.id, read_places)
         if recorded is not None
         else None
     )

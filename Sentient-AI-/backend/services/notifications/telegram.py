@@ -1999,12 +1999,17 @@ class TelegramService:
 
     async def _handle_usage(self, chat_id: int, user_id: str) -> None:
         """Token totals for the linked account, from the same aggregation
-        the dashboard reads, so the two can never disagree."""
+        the dashboard reads, so the two can never disagree. "Today" starts
+        at midnight in the person's time zone when they have one, as /budget
+        counts it, else in UTC (and the text says which)."""
         from services.usage import format_usage_text, usage_summary
+        from services.usage.budget import person_zone
 
+        owner = uuid_module.UUID(user_id)
         async with self._session_factory() as session:
-            summary = await usage_summary(session, uuid_module.UUID(user_id))
-        await self._api("sendMessage", chat_id=chat_id, text=format_usage_text(summary))
+            zone = await person_zone(session, owner)
+            summary = await usage_summary(session, owner, **({"tz": zone} if zone else {}))
+        await self._api("sendMessage", chat_id=chat_id, text=format_usage_text(summary, local=zone is not None))
 
     async def _handle_budget(self, chat_id: int, user_id: str) -> None:
         """Today's AI spend for the linked account against the daily cap,

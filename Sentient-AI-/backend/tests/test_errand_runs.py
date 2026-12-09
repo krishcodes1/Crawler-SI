@@ -759,6 +759,28 @@ async def test_a_run_that_found_nothing_tries_again_tomorrow_and_gives_up_after_
 
 
 @pytest.mark.asyncio
+async def test_a_run_over_the_persons_daily_ai_budget_waits_for_tomorrow_and_says_why(
+    session_factory, owner
+):
+    notice = (
+        "Skipped: today's AI budget of $5.00 is used up. It resets at midnight your time; "
+        "the owner can raise it in Settings → Permissions."
+    )
+    runner = FakeRunner(UnattendedOutcome(status="skipped_daily_budget", reply=notice))
+    sent: list[str] = []
+    now = [datetime(2026, 12, 1, 9, tzinfo=timezone.utc)]
+    service = _service(session_factory, runner, sent=sent, clock=lambda: now[0])
+    errand = await service.create(owner, source="chat", title=TITLE, item=ITEM)
+    assert await service.sweep_once() == 1
+    await service.wait_idle()
+    async with session_factory() as session:
+        row = await session.get(Errand, errand.id)
+    assert (row.status, row.attempts, row.last_message) == ("planned", 0, notice)
+    assert row.run_on == now[0].date() + timedelta(days=1)
+    assert sent[-1].endswith(notice)
+
+
+@pytest.mark.asyncio
 async def test_a_run_that_keeps_crashing_is_given_up_rather_than_retried_every_minute(
     session_factory, owner
 ):

@@ -90,7 +90,7 @@ _MORE_RE = re.compile(r"^and ([0-9]{1,6}) more$")
 
 _TERMINAL = ("notified", "ran", "suppressed", "failed")
 # The notes of events suppressed by a cap (one notice a day covers them).
-_CAP_NOTES = ("daily_limit", "user_daily_limit", "budget")
+_CAP_NOTES = ("daily_limit", "user_daily_limit", "budget", "daily_budget")
 # A trigger's last problem, in the owner's words: stored as last_error (the
 # /triggers list's "problem:" and triggers.list) and, after ERROR_LIMIT
 # failures in a row, the reason in the "Stopped trigger" message. Never an
@@ -908,9 +908,11 @@ class TriggerService:
             )
             await session.commit()
 
-    async def _suppress(self, trig: _Trigger, events: list[_Event], reason: str, note: str) -> None:
+    async def _suppress(
+        self, trig: _Trigger, events: list[_Event], reason: str, note: str, *, text: Optional[str] = None
+    ) -> None:
         """Over a cap: the events are suppressed, and the owner is told once
-        per trigger per UTC day."""
+        per trigger per UTC day (*text*, or the limit message with *reason*)."""
         from models.event_trigger import TriggerEvent
 
         now = self._clock()
@@ -930,7 +932,7 @@ class TriggerService:
         await self._finish(events, "suppressed", note)
         delivered = False
         if not earlier:
-            delivered = await self._deliver(trig.user_id, shape.limit_text(trig.label, reason))
+            delivered = await self._deliver(trig.user_id, text or shape.limit_text(trig.label, reason))
         await self._audit(
             trig.user_id,
             "trigger_suppressed",
@@ -1018,6 +1020,16 @@ class TriggerService:
             if run_id is not None:
                 await self._ledger.finish_run(run_id, status="skipped_budget")
             await self._suppress(trig, events, _BUDGET_USED_UP, "budget")
+            return
+        if outcome.status == "skipped_daily_budget":
+            # The person's daily AI budget (daily_spend_cap): the runner's
+            # reply is the notice, under the trigger's name.
+            await self._give_back_run(trig)
+            if run_id is not None:
+                await self._ledger.finish_run(run_id, status="skipped_daily_budget")
+            name = shape.defang(shape.clean_line(trig.label, shape.NAME_CHARS))
+            text = f"{shape.PAUSE} The trigger \"{name}\" didn't run its task.\n{outcome.reply}"
+            await self._suppress(trig, events, "", "daily_budget", text=text)
             return
         if outcome.status in FAILED_STATUSES:
             line = shape.NOT_CONFIGURED_LINE if outcome.status == "not_configured" else shape.RUN_FAILED_LINE

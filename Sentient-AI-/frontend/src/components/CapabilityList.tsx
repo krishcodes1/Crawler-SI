@@ -123,7 +123,7 @@ interface RowHandlers {
   onToggle: (key: string, enabled: boolean) => void;
   onRequestAccess: (key: string) => void;
   onInstall: (key: string) => void;
-  onSettingsChange?: (key: string, patch: Record<string, number>) => void;
+  onSettingsChange?: (key: string, patch: Record<string, number | string>) => void;
 }
 
 function CapabilityRow({ item, ...h }: RowHandlers & { item: CapabilityStatus }) {
@@ -465,7 +465,7 @@ export interface CapabilityListProps {
   busyKey?: string | null;
   /** Saves one changed setting of a capability (the purchase caps). When
    *  absent, no settings fields are rendered. */
-  onSettingsChange?: (key: string, patch: Record<string, number>) => void;
+  onSettingsChange?: (key: string, patch: Record<string, number | string>) => void;
   /** Saves a protection level's switches in one request; throw to show the error in its dialog.
    *  When absent, no level picker is shown. */
   onApplyLevel?: (patch: Record<string, boolean>) => Promise<void>;

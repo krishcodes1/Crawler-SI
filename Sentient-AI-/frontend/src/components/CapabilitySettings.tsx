@@ -2,8 +2,8 @@
  * CapabilitySettings: the per-capability settings under a Permissions row — the spending caps of
  * `purchases`, the shared budgets of `scheduled_tasks`, the minutes and days of
  * `video_transcripts`, the per-person limits of `knowledge_base` and the security checks' caps
- * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`) — each field saved on
- * blur.
+ * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`) and the agent team's
+ * (`agent_team`) two spending limits and three model names — each field saved on blur.
  *
  * Why it exists: Turning a capability on is only half of the decision; how much it may spend or
  * keep is the other half and belongs right under that switch, where the messages that say "the
@@ -18,14 +18,15 @@ import type { CapabilityStatus } from "@/types";
 // (backend/services/installation.py SETTING_MIN / SETTING_MAX) and refuses anything else, so each
 // kind keeps the page to the same bounds: "usd" is whole dollars, "cents" is stored in cents and
 // shown in dollars ($0.01 to $100.00), "count" is a plain whole number.
-type Unit = "usd" | "cents" | "count";
+// "text" is a model name: empty means automatic, and the server takes letters, digits and . _ : / -.
+type Unit = "usd" | "cents" | "count" | "text";
 
 interface SettingField {
   key: string;
   label: string;
   /** The backend default; the server merges defaults into `settings`, so this only covers a
    * response that predates them. */
-  fallback: number;
+  fallback: number | string;
   unit: Unit;
 }
 
@@ -42,7 +43,8 @@ interface SettingsGroup {
 // (services/capabilities/mail_scam_scan.py), SCAM_CHECK_SETTINGS_DEFAULTS
 // (services/capabilities/scam_check.py), LINK_REPUTATION_SETTINGS_DEFAULTS
 // (services/capabilities/link_reputation.py) and FILE_REPUTATION_SETTINGS_DEFAULTS
-// (services/capabilities/file_reputation.py).
+// (services/capabilities/file_reputation.py), and AGENT_TEAM_SETTINGS_DEFAULTS
+// (services/capabilities/agent_team.py).
 const SETTINGS: Record<string, SettingsGroup> = {
   purchases: {
     fields: [
@@ -153,6 +155,18 @@ const SETTINGS: Record<string, SettingsGroup> = {
       "(uploads, email attachments) stop at their own share so you can always check a file " +
       "yourself.",
   },
+  agent_team: {
+    fields: [
+      { key: "live_limit_cents", label: "Live task limit (USD)", fallback: 25, unit: "cents" },
+      { key: "background_limit_cents", label: "Background task limit (USD)", fallback: 15, unit: "cents" },
+      { key: "cheap_model", label: "Cheap model", fallback: "", unit: "text" },
+      { key: "standard_model", label: "Standard model", fallback: "", unit: "text" },
+      { key: "strong_model", label: "Strong model", fallback: "", unit: "text" },
+    ],
+    note:
+      "Most of a team's spend is its workers; each limit is the most one task may cost. Leave a " +
+      "model blank for Automatic, which picks a model from your provider for that tier.",
+  },
 };
 
 // The server's bounds (SETTING_MIN / SETTING_MAX), in each unit.
@@ -162,7 +176,9 @@ const BOUNDS: Record<Unit, string> = {
   usd: "Enter a whole number of dollars between $1 and $10,000.",
   cents: "Enter an amount between $0.01 and $100.00.",
   count: "Enter a whole number from 1 to 10,000.",
+  text: "Use letters, digits and . _ : / - only (100 characters at most), or leave blank for Automatic.",
 };
+const MODEL_NAME = /^[A-Za-z0-9._:/-]{0,100}$/;
 
 const inputStyle = {
   background: "var(--bg-input)",
@@ -170,23 +186,26 @@ const inputStyle = {
   color: "var(--text-primary)",
 };
 
-function storedNumber(
+function stored(
   settings: Record<string, unknown> | undefined,
   key: string,
-  fallback: number,
-): number {
+  fallback: number | string,
+): number | string {
   const value = settings?.[key];
+  if (typeof fallback === "string") return typeof value === "string" ? value : fallback;
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
 /** What the field shows for a stored value. */
-function shown(stored: number, unit: Unit): string {
+function shown(stored: number | string, unit: Unit): string {
+  if (typeof stored === "string") return stored;
   return unit === "cents" ? (stored / 100).toFixed(2) : String(stored);
 }
 
 /** The stored value for what was typed, or null when the server would refuse it. */
-function parsed(text: string, unit: Unit): number | null {
+function parsed(text: string, unit: Unit): number | string | null {
   const trimmed = text.trim();
+  if (unit === "text") return MODEL_NAME.test(trimmed) ? trimmed : null;
   if (trimmed === "") return null;
   const value = Number(trimmed);
   if (!Number.isFinite(value)) return null;
@@ -200,9 +219,9 @@ function parsed(text: string, unit: Unit): number | null {
 
 interface SettingInputProps {
   field: SettingField;
-  stored: number;
+  stored: number | string;
   editable: boolean;
-  onCommit: (value: number) => void;
+  onCommit: (value: number | string) => void;
 }
 
 function SettingInput({ field, stored, editable, onCommit }: SettingInputProps) {
@@ -213,7 +232,8 @@ function SettingInput({ field, stored, editable, onCommit }: SettingInputProps) 
   // into local state; a draft exists only between the first keystroke and blur.
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const money = field.unit !== "count";
+  const money = field.unit === "usd" || field.unit === "cents";
+  const text = field.unit === "text";
 
   const commit = () => {
     if (draft === null) return;
@@ -250,11 +270,15 @@ function SettingInput({ field, stored, editable, onCommit }: SettingInputProps) 
         )}
         <input
           id={id}
-          type="number"
-          inputMode={field.unit === "count" ? "numeric" : "decimal"}
-          min={field.unit === "cents" ? SETTING_MIN / 100 : SETTING_MIN}
-          max={field.unit === "cents" ? SETTING_MAX / 100 : SETTING_MAX}
-          step={field.unit === "cents" ? 0.01 : 1}
+          {...(text
+            ? { type: "text", placeholder: "Automatic", maxLength: 200, spellCheck: false }
+            : {
+                type: "number",
+                inputMode: field.unit === "count" ? "numeric" : "decimal",
+                min: field.unit === "cents" ? SETTING_MIN / 100 : SETTING_MIN,
+                max: field.unit === "cents" ? SETTING_MAX / 100 : SETTING_MAX,
+                step: field.unit === "cents" ? 0.01 : 1,
+              })}
           value={draft ?? shown(stored, field.unit)}
           disabled={!editable}
           aria-invalid={error ? true : undefined}
@@ -281,7 +305,7 @@ export interface CapabilitySettingsProps {
   item: CapabilityStatus;
   editable: boolean;
   /** Called with the one field that changed, e.g. `{ per_day_cap_usd: 80 }`. */
-  onChange: (patch: Record<string, number>) => void;
+  onChange: (patch: Record<string, number | string>) => void;
 }
 
 /**
@@ -301,7 +325,7 @@ export default function CapabilitySettings({ item, editable, onChange }: Capabil
           <SettingInput
             key={field.key}
             field={field}
-            stored={storedNumber(item.settings, field.key, field.fallback)}
+            stored={stored(item.settings, field.key, field.fallback)}
             editable={editable}
             onCommit={(value) => onChange({ [field.key]: value })}
           />

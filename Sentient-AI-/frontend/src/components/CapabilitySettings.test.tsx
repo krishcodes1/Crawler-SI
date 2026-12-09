@@ -180,3 +180,47 @@ describe("CapabilitySettings", () => {
     expect(screen.getByLabelText("Per day (USD)")).toBeDisabled();
   });
 });
+
+describe("CapabilitySettings agent_team", () => {
+  const team = (settings?: Record<string, unknown>): CapabilityStatus => ({
+    ...CAPS[3],
+    key: "agent_team",
+    label: "Agent team",
+    settings,
+  });
+
+  it("saves a model name on blur only when it changed", () => {
+    const onChange = vi.fn();
+    render(<CapabilitySettings item={team({ cheap_model: "" })} editable onChange={onChange} />);
+    const field = screen.getByLabelText("Cheap model");
+    expect(field).toHaveAttribute("placeholder", "Automatic");
+    fireEvent.change(field, { target: { value: " claude-haiku-4-5 " } });
+    fireEvent.blur(field);
+    expect(onChange).toHaveBeenCalledWith({ cheap_model: "claude-haiku-4-5" });
+    onChange.mockClear();
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("refuses text the server would reject", () => {
+    const onChange = vi.fn();
+    render(<CapabilitySettings item={team()} editable onChange={onChange} />);
+    const field = screen.getByLabelText("Strong model");
+    fireEvent.change(field, { target: { value: "a b" } });
+    fireEvent.blur(field);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+  });
+
+  it("shows the limits in dollars and saves cents", () => {
+    const onChange = vi.fn();
+    render(<CapabilitySettings item={team({ live_limit_cents: 25 })} editable onChange={onChange} />);
+    const field = screen.getByLabelText("Live task limit (USD)");
+    expect(field).toHaveValue(0.25);
+    fireEvent.change(field, { target: { value: "0.50" } });
+    fireEvent.blur(field);
+    expect(onChange).toHaveBeenCalledWith({ live_limit_cents: 50 });
+    expect(screen.getByLabelText("Background task limit (USD)")).toHaveValue(0.15);
+  });
+});

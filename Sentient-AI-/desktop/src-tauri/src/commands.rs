@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,8 +25,9 @@ use crate::native::NativeLayout;
 use crate::platform::{self, Os, OwnerOnly};
 use crate::preflight::{CommandRunner, Preflight, PreflightReport, SystemRunner};
 use crate::stack::{
-    looks_like_bundle, HttpProbe, Phase, Stack, StackEvent, StackLayout, SystemClock,
+    looks_like_bundle, HttpProbe, Phase, PhaseUpdate, Stack, StackEvent, StackLayout, SystemClock,
 };
+use crate::supervisor::{self, Backoff, Decision};
 use crate::updates::{self, UpdateInfo};
 use crate::windows::{self, SETUP_WINDOW};
 
@@ -344,6 +346,24 @@ pub struct AppInfo {
 pub struct DesktopState {
     core: OnceLock<Result<Arc<Core>, String>>,
     job: Arc<Mutex<JobState>>,
+    supervisor: Supervisor,
+}
+
+/// Crash-restart state (see supervisor.rs). `stopping` is set by Stop/Quit so a deliberate
+/// stop is never restarted; `gave_up` holds restarts off until the user's Retry/Start.
+#[derive(Default)]
+struct Supervisor {
+    backoff: Mutex<Backoff>,
+    stopping: AtomicBool,
+    gave_up: AtomicBool,
+}
+
+impl Supervisor {
+    fn reset(&self) {
+        self.backoff.lock().unwrap_or_else(|p| p.into_inner()).reset();
+        self.stopping.store(false, Ordering::SeqCst);
+        self.gave_up.store(false, Ordering::SeqCst);
+    }
 }
 
 fn lock(job: &Mutex<JobState>) -> MutexGuard<'_, JobState> {
@@ -388,6 +408,17 @@ fn start_job_then<R: Runtime>(
     kind: JobKind,
     on_healthy: Option<OnHealthy>,
 ) -> Result<JobStart, String> {
+    start_job_inner(app, kind, on_healthy, true)
+}
+
+/// `by_user`: a Start/Retry the user asked for, which clears the crash count. The
+/// supervisor's own restarts pass false so the backoff keeps counting.
+fn start_job_inner<R: Runtime>(
+    app: AppHandle<R>,
+    kind: JobKind,
+    on_healthy: Option<OnHealthy>,
+    by_user: bool,
+) -> Result<JobStart, String> {
     let core = core(&app)?;
     let job = job(&app);
     if !lock(&job).begin() {
@@ -396,6 +427,9 @@ fn start_job_then<R: Runtime>(
             started: false,
             reason: Some("busy".into()),
         });
+    }
+    if by_user {
+        app.state::<DesktopState>().supervisor.reset();
     }
     let thread_job = job.clone();
     let spawned = std::thread::Builder::new()
@@ -446,6 +480,11 @@ fn start_job_then<R: Runtime>(
 fn stop_stack<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let core = core(app)?;
     let job = job(app);
+    // Deliberate: the supervisor must not read the backend's exit as a crash.
+    app.state::<DesktopState>()
+        .supervisor
+        .stopping
+        .store(true, Ordering::SeqCst);
     if lock(&job).is_busy() {
         core.stack.cancel();
         let deadline = Instant::now() + CANCEL_WAIT;
@@ -519,6 +558,99 @@ pub fn stop_native_on_exit<R: Runtime>(app: &AppHandle<R>) {
             eprintln!("crawler-ai: could not stop Crawler AI: {err}");
         }
     }
+}
+
+/// Mac: keep the backend alive. Polls the pid file; when the backend died on its own it
+/// restarts it through the normal Start job after 1, 2, 4, 8 s, and after the 5th rapid
+/// failure stops and shows the log with Retry (the setup window's failed state).
+pub fn supervise_backend<R: Runtime>(app: &AppHandle<R>) {
+    let Ok(core) = core(app) else { return };
+    if !core.is_native() {
+        return;
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("crawler-ai-supervisor".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            supervise_tick(&app, &core);
+        });
+    if let Err(err) = spawned {
+        eprintln!("crawler-ai: could not start the supervisor: {err}");
+    }
+}
+
+fn supervise_tick<R: Runtime>(app: &AppHandle<R>, core: &Core) {
+    let state = app.state::<DesktopState>();
+    let sup = &state.supervisor;
+    let Some(native) = &core.stack.native else { return };
+    let stopped = || sup.stopping.load(Ordering::SeqCst) || sup.gave_up.load(Ordering::SeqCst);
+    if stopped() || lock(&state.job).is_busy() {
+        return;
+    }
+    let pid_file = native.pid_file();
+    if !pid_file.exists() {
+        return;
+    }
+    let backoff = || sup.backoff.lock().unwrap_or_else(|p| p.into_inner());
+    if !supervisor::crashed(&pid_file) {
+        if core.stack.backend_healthy() {
+            backoff().healthy(Instant::now());
+        }
+        return;
+    }
+    let decision = backoff().crashed(Instant::now());
+    match decision {
+        Decision::RestartAfter(delay) => {
+            emit_log(
+                app,
+                &format!("The backend stopped unexpectedly; restarting in {} s.", delay.as_secs()),
+            );
+            let until = Instant::now() + delay;
+            while Instant::now() < until && !stopped() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if !stopped() {
+                // Starts only when the old process is gone (it is) and the port is free
+                // (the script waits for it); "busy" means the user got there first.
+                let _ = start_job_inner(app.clone(), JobKind::Start, None, false);
+            }
+        }
+        Decision::GiveUp => {
+            sup.gave_up.store(true, Ordering::SeqCst);
+            give_up(app, core);
+        }
+    }
+}
+
+fn give_up<R: Runtime>(app: &AppHandle<R>, core: &Core) {
+    let message = "The backend keeps crashing, so Crawler AI stopped restarting it. \
+                   The last lines of its log are above. Click Retry to try again."
+        .to_string();
+    let mut events = vec![StackEvent::Log("----- last backend log lines -----".into())];
+    if let Some(native) = &core.stack.native {
+        events.extend(
+            crate::native::tail(&native.backend_log(), supervisor::GIVE_UP_LOG_LINES)
+                .into_iter()
+                .map(StackEvent::Log),
+        );
+    }
+    events.push(StackEvent::Phase(PhaseUpdate {
+        phase: Phase::Failed,
+        error: Some(message),
+        elapsed_s: 0,
+    }));
+    let job = job(app);
+    for event in events {
+        lock(&job).apply(&event);
+        match &event {
+            StackEvent::Log(line) => emit_log(app, line),
+            StackEvent::Phase(update) => {
+                let _ = app.emit_to(SETUP_WINDOW, EVENT_PHASE, update);
+            }
+        }
+    }
+    let _ = windows::show_setup_window(app);
 }
 
 /// Tray "Stop": stop the stack on a background thread and return at once.

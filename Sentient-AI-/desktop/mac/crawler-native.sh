@@ -87,8 +87,13 @@ env_has_our_database() {
 
 check_port() {
   pid_alive "$RUN/backend.pid" && return 0
-  local owner
-  owner="$(port_owner "$PORT")"
+  local owner i
+  # A backend that just died may still hold the port for a moment: never start a second one.
+  for ((i = 0; i < 20; i++)); do
+    owner="$(port_owner "$PORT")"
+    [ -z "$owner" ] && break
+    sleep 0.5
+  done
   [ -z "$owner" ] || die "Port $PORT is in use by $owner. Quit that app (or an older Crawler AI started from Terminal), then click Retry."
 }
 

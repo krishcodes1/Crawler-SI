@@ -13,6 +13,7 @@ pub mod native;
 pub mod platform;
 pub mod preflight;
 pub mod stack;
+pub mod supervisor;
 pub mod updates;
 pub mod windows;
 

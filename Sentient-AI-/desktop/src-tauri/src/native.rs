@@ -80,6 +80,11 @@ impl NativeLayout {
         self.home.join("logs").join("backend.log")
     }
 
+    /// Written by the script when it starts the backend, removed when it stops it.
+    pub fn pid_file(&self) -> PathBuf {
+        self.home.join("run").join("backend.pid")
+    }
+
     pub fn is_installed(&self, version: &str) -> bool {
         fs::read_to_string(self.installed_marker()).is_ok_and(|v| v.trim() == version)
     }

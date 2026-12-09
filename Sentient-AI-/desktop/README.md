@@ -42,6 +42,13 @@ Accessibility and Automation in the name **Crawler AI**. Design:
 - The backend serves the web app and `/api` on `http://127.0.0.1:3000` (`FRONTEND_DIST`).
   Postgres has **no TCP port**: a Unix socket in an owner-only folder.
 - Opening the app starts Crawler AI; closing the window keeps it running; **Quit stops it**.
+- **Crash supervision** (`src-tauri/src/supervisor.rs`, driven from `commands.rs`): the script
+  starts the backend detached and exits, so the app watches `native/run/backend.pid`. A pid file
+  whose process is gone is a crash; the app restarts it through the normal Start job (same
+  script, health check and `logs/backend.log`) after 1, 2, 4, then 8 s. 60 s healthy resets the
+  count; the 5th rapid failure stops restarting and shows the setup window as failed with the
+  last 40 log lines and Retry (which resets the count). Stop, Quit, updates and `crawler-native.sh
+  stop` remove the pid file (and Stop/Quit also set a flag), so they are never restarted.
 - Files: `~/Library/Application Support/Crawler AI/native` (Python, venv, Chromium, database,
   logs) and `stack/<version>` (source, `.env`); `~/Library/Caches/Crawler AI/uv` (downloads).
 - Builds without the bundled uv/Postgres (`tauri dev`, `cargo test`, plain `tauri build`) keep

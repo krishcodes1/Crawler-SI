@@ -21,7 +21,7 @@ conversation. Simple requests therefore skip the team.
 | Question | Decision |
 |---|---|
 | When does the team run? | The master decides per request (triage). Simple requests use today's single agent. |
-| Where? | Live turns (web, streaming, Telegram, Slack) **and** background runs (scheduled tasks, event triggers, webhooks, errands). |
+| Where? | Live turns (web, streaming, Telegram, Slack) **and** background runs (scheduled tasks, event triggers, webhooks). Errand runs stay single-agent. |
 | Model choice | Three tiers (cheap / standard / strong) from the chat's own provider, set automatically, editable in Settings. |
 | Checker rejects | Up to 2 reworks per sub-task, then an honest reply saying what is done and what is not. |
 | Checker powers | Reads the worker's report and tool results, and may look again with read-only tools. Never writes. |
@@ -38,9 +38,11 @@ The team is **never** used for:
 - a turn resuming after an approval (`approved_step` set);
 - a tutor-mode turn (`tutor` set);
 - a turn that is itself part of a team (workers and checkers pass `team_member=True`);
+- an errand run (`origin` starting `errand:`): a step-by-step browser flow gains nothing from parts;
 - a turn when the capability `agent_team` is off.
 
-Everything else first asks triage (§4.1). `direct` runs the existing loop unchanged.
+A newest message of fewer than 8 words goes direct with no model call. Everything else first asks
+triage (§4.1). `direct` runs the existing loop unchanged.
 
 ## 4. Flow
 
@@ -64,18 +66,18 @@ One `complete_once` call on the **strong** tier. Output JSON, validated by `team
 
 Validation (all enforced in code):
 - 1 to 5 sub-tasks; ids unique, `^s[1-5]$`;
-- every tool is one the turn already offers (for a background run: one the task lists); a tool
-  family prefix is expanded against that list; no team tool can appear;
+- every tool is one the turn already offers (for a background run: one the task lists) **and**
+  one the background-run fence can classify as a read or a write
+  (`services/automation/fence.classify_tool`). That fence never hands out browser, desktop,
+  memory, skills, schedule, MCP or tool-finder tools, so a worker never gets them either;
 - `tier` is `cheap`, `standard` or `strong`;
 - `after` names only earlier ids, so there are no cycles;
-- a sub-task with no tools is allowed (pure writing or reasoning);
-- in a **live** turn, a plan that gives any sub-task a browser or desktop action tool
-  (`browser.act`, `desktop.act` and the like: form filling, clicking) falls back to `direct`, because
-  those flows depend on step-by-step approvals in front of the owner. Browser and desktop *reads*
-  are fine. Errand runs are the exception (§6).
+- a sub-task with no tools is allowed (pure writing or reasoning).
 
-An invalid plan gets one repair call with the validation errors; a second invalid plan, or a
-plan of exactly one sub-task whose tools equal the whole turn's, falls back to `direct`.
+A request that needs Crawler's browser or desktop in a live chat (form filling, clicking) therefore
+cannot be planned and falls back to `direct`, which keeps the step-by-step approvals those flows
+need in front of the owner. An invalid plan gets one repair call with the validation errors; a
+second invalid plan falls back to `direct`.
 
 ### 4.3 Workers
 A worker is an ordinary `AgentRuntime.chat()` turn with `team_member=True` and a `WorkerFence`
@@ -83,9 +85,7 @@ A worker is an ordinary `AgentRuntime.chat()` turn with `team_member=True` and a
 replies of the sub-tasks it waits on (as untrusted data). It does not get the conversation
 history or memory beyond what the master puts in the goal.
 
-Scheduling: sub-tasks start when everything in `after` is done; at most **3** run at once. A
-sub-task whose tools include Crawler's browser (`browser.*`) or desktop control (`desktop.*`,
-`screen.*`) holds a single **device lock** while it runs, so only one worker drives them at a time.
+Scheduling: sub-tasks start when everything in `after` is done; at most **3** run at once.
 
 A worker that calls a write tool does not run it: the call is recorded as a **proposal** (tool,
 arguments, the worker's one-line reason) and the worker is told the change is proposed and to
@@ -107,7 +107,9 @@ the second attempt. At most **2** reworks per sub-task; after that it is `failed
 Sub-tasks waiting on a failed one are `skipped`.
 
 ### 4.6 Reply and final check
-One `complete_once` call on the **strong** tier writes the reply from the passed results only,
+Runs after the writes are applied (§4.7), so the reply can say what ran and what waits for
+approval. One `chat()` turn with no tools on the **strong** tier (`team_member=True`, so the
+owner's memory, the output scan and the privacy switch apply as in any reply) writes the reply from the passed results only,
 and lists in plain words anything failed, skipped, not checked or waiting for approval. The
 checker (standard tier, no tools) then checks every claim in the reply against the results:
 `{"verdict": "pass" | "fail", "issues": [...]}`. A fail gets one revision; if the revision also
@@ -115,12 +117,16 @@ fails, the reply is sent with the line "I couldn't fully verify this answer." an
 audited.
 
 ### 4.7 Writes
-For each proposal the checker marked "ok":
-- **live turn**, and the existing low-risk rules allow it (`_allow_low_risk`, the low-risk tier
-  and 7-day grants): it runs now, through the same execution path as an approved card, and its
-  result is in the reply;
-- **otherwise**: it becomes an approval card through `AgentRuntime.park_card` with origin
-  `team:<task id>` (background runs keep their task's TTL and note). Approving runs the one call.
+The proposals the checker marked "ok" go through one **apply turn**: an ordinary `_run_turn` whose
+model is a scripted stand-in (`team/scripted.py`) that asks for exactly those calls and then stops.
+So every gate of a normal turn applies unchanged (permission check, standing consent, the taint
+gate, call checks, the card path, audit rows), with no second implementation:
+- **live turn**: standing consent decides as it does today, so a write the low-risk tier or a
+  7-day grant covers runs now and its result is in the reply; anything else becomes the usual
+  approval card (with its grant offer). The apply turn's messages carry the workers' tool results
+  inside an untrusted fence, so the taint gate and the injection tripwire see them;
+- **background turn**: the apply turn runs under the task's own `UnattendedRun`, so every write
+  becomes a card with the task's TTL, note and origin, as today.
 
 A proposal the checker rejected never becomes a card; the reply says it was not proposed and why.
 A write that needs another write's result (create a doc, then share it) is planned as one
@@ -137,8 +143,9 @@ resume path finishes the rest as a normal single-agent turn.
 
 Cheap defaults: `gemini → gemini-3.1-flash-lite`, `anthropic → claude-haiku-4-5`,
 `openai → gpt-6-luna`, `deepseek → deepseek-flash`, `groq → openai/gpt-oss-120b`. Other providers
-use the chat's model. A cheap default is used only if it appears in the provider's live model
-list (the Settings model picker's source); otherwise the chat's model.
+use the chat's model. A cheap default (or an owner's override) that the provider refuses is
+replaced by the chat's model for the rest of that team task, so a missing model costs one failed
+call, never a failed task.
 
 The owner may set each tier's model in Settings ▸ Models ▸ Agent team. Every tier is always
 on the **chat's own provider**: a team never sends data to a provider the owner did not pick for
@@ -182,6 +189,10 @@ stop at their next step boundary, and the reply is an honest partial one.
 The owner's stop (`services/agent/cancel.py`) stops every worker and checker of the task at its
 next step boundary, because they all run under the same user's stop mark.
 
+Accounting: budget checks price every call on its own model, exactly. The reply's stored usage is
+the sum of all tokens recorded on the master's (strong) model, so `/usage` and the Telegram cost
+line show an upper bound for a team turn; the Team card shows the exact total.
+
 ## 8. What the owner sees
 
 Events from the orchestrator go through the turn's `event_sink`:
@@ -194,9 +205,10 @@ Web chat shows a collapsible **Team** card above the reply with one row per sub-
 total in the existing cost footer. The final plan and statuses are stored with the assistant
 message, so the card survives a reload.
 
-Telegram and Slack: one progress message, edited in place, at most 8 lines of 120 characters,
-repeated statuses collapsed; it is replaced by the reply. This is the same progress-message
-change the OpenClaw report ranked eighth, built once here.
+Telegram and Slack: team events become progress lines through the existing paced progress helper
+(`services/notifications/progress.py`), in fixed words with numbers only ("Working on part 2 of
+3…"), never a model-written goal. Turning those lines into one message edited in place is the
+separate guardrail item from the OpenClaw report and applies to team and single-agent turns alike.
 
 ## 9. Audit
 

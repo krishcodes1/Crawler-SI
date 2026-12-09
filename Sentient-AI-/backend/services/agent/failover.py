@@ -20,6 +20,8 @@ from __future__ import annotations
 import time
 from typing import Any, Callable, Mapping, Optional
 
+from services.security.egress import OLLAMA_CLOUD_SUFFIXES
+
 Pair = tuple[str, str]
 
 # A key the provider refused or an account it will not bill (``key_refused``):
@@ -35,7 +37,6 @@ REPEAT_COOLDOWN_S = 300.0
 # any 5xx (529 overloaded included) too.
 TROUBLE_STATUSES = frozenset({401, 402, 403, 404, 408, 429})
 # Ollama names the models it runs online, not on this computer, like this.
-OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
 
 
 def key_refused(error: Any) -> bool:

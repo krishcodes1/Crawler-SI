@@ -37,6 +37,7 @@ from services.security.egress import (
     ModelEgress,
     bind_egress,
     current_egress,
+    hide_personal_for,
     is_local_provider,
     redact_for_embedding,
     redact_for_model,
@@ -379,6 +380,30 @@ async def test_ollama_on_a_lan_host_counts_as_cloud(monkeypatch):
 )
 def test_is_local_provider(provider, url, local):
     assert is_local_provider(provider, url) is local
+
+
+@pytest.mark.parametrize(
+    ("model", "local"),
+    [
+        ("llama3.2", True),
+        ("gpt-oss:120b-cloud", False),
+        ("deepseek-v3.1:cloud", False),
+        ("", True),
+    ],
+)
+def test_an_ollama_cloud_model_is_not_local(model, local):
+    """Ollama runs a -cloud / :cloud model on ollama.com, so it is no local
+    provider whatever the base URL says."""
+    assert is_local_provider("ollama", "http://localhost:11434", model=model) is local
+
+
+@pytest.mark.asyncio
+async def test_an_ollama_cloud_model_hides_contact_details():
+    async def switch_on():
+        return True
+
+    assert await hide_personal_for(switch_on, "ollama", "http://localhost:11434", model="gpt-oss:120b-cloud")
+    assert not await hide_personal_for(switch_on, "ollama", "http://localhost:11434", model="llama3.2")
 
 
 # ── refusals and failures ────────────────────────────────────────────────

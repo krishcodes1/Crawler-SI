@@ -3997,6 +3997,7 @@ class AgentRuntime:
                 self._personal_details_hidden,
                 turn_provider,
                 ollama_base_url(getattr(self._config, "OLLAMA_BASE_URL", "") or ""),
+                model=turn_model or "",
             )
             messages = self._with_system_prompt(
                 messages,
@@ -7126,6 +7127,7 @@ class AgentRuntime:
                     self._personal_details_hidden,
                     name,
                     ollama_base_url(getattr(self._config, "OLLAMA_BASE_URL", "") or ""),
+                    model=model or "",
                 )
             )
         async with self._lease(name, model) as provider, bind_egress(egress):

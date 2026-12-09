@@ -23,6 +23,7 @@ from services.tools.browser.actions import (
     BROWSER_MAX_ACTIONS,
     BROWSER_MAX_USD,
     BrowserReadToolkit,
+    _BLOCKED_NOTE as BLOCKED_NOTE,
 )
 from services.tools.browser.checkout import markers
 from services.tools.browser.pagememory import PageMemory
@@ -1120,6 +1121,8 @@ async def test_a_wall_against_automated_browsers_is_a_block_not_a_handoff(kit, f
         result = await run(kit, "open", url=fakesite.url(path))
         assert result["ok"] is True and "needs_human" not in result, result
         assert result["blocked"] is True and result["error_page"] == _shared.TRAFFIC_WALL_NOTE
+        # The person gets the link to finish this exact site in their own browser.
+        assert result["finish_link"] == fakesite.url(path), result
     captcha = await run(kit, "open", url=fakesite.url("/captcha"))
     assert captcha["ok"] is False and captcha["needs_human"]["kind"] == "captcha"
 
@@ -1432,13 +1435,6 @@ async def test_a_film_page_is_read_once_it_has_loaded_and_says_its_showtimes_are
     assert any('link "7:15 PM"' in line for line in down["outline"]) and down["below"] == 0
 
 
-BLOCKED_NOTE = (
-    "The site refused Crawler's browser (HTTP {status}). This is the site's own block, not a "
-    "Crawler permission, and the person can't clear it. Don't retry or hand off: get the same "
-    "information from another site and tell the person this one blocked Crawler."
-)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403, 429, 451, 503])
 async def test_a_page_the_site_refused_is_called_blocked_and_not_shown_as_an_ordinary_page(
@@ -1449,6 +1445,8 @@ async def test_a_page_the_site_refused_is_called_blocked_and_not_shown_as_an_ord
     assert result["ok"] is True and result["http_status"] == status and result["blocked"] is True
     assert result["error_page"] == BLOCKED_NOTE.format(status=status)
     assert result["summary"].endswith(f" · HTTP {status}")
+    # The person gets the link to finish this step in their own browser.
+    assert result["finish_link"] == fakesite.url(path), result
 
 
 @pytest.mark.asyncio

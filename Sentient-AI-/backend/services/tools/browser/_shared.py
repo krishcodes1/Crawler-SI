@@ -330,18 +330,58 @@ async def jpeg(page: Any, ref: Optional[str], *, mask_refs: Sequence[str] = ()) 
 # What an observation of a bot wall says in place of handing the page over.
 TRAFFIC_WALL_NOTE = (
     "This site is checking for automated browsers and stopped Crawler's. It is the site's own "
-    "block, not a Crawler permission. Do not retry here: get the same thing from another site "
-    "or with web.search, and tell the person this one blocked Crawler. Only if the task needs "
-    "this very site, hand the page over with browser.read handoff so the person can clear it."
+    "block, not a Crawler permission. Do not retry here. If the task can be done elsewhere, get "
+    "the same thing from another site or with web.search, and tell the person this one blocked "
+    "Crawler. If the task needs this exact site (a booking or an account only it has), give the "
+    "person finish_link, the exact link to open and finish in their own browser; or, when they "
+    "are at the computer, hand the page over with browser.read handoff so they can clear it here."
 )
 
 
+# After the DOM is parsed, lazy content keeps arriving and mutating it,
+# and Playwright's positional refs ([ref=eN]) renumber under it, so an
+# outline read now hands the model refs that are stale by the time an
+# approved act runs (the stale_ref / re-snapshot loop on shopping pages).
+# So settle also waits for the DOM to stop mutating. Bounded both ways: a
+# page already quiet returns about _SETTLE_IDLE_MS later, and one that
+# never stops (an ad carousel, a live price ticker) is read as-is after
+# _SETTLE_CAP_MS.
+# ponytail: fixed 250ms idle / 2.5s cap; tune only if real pages need it.
+_SETTLE_IDLE_MS = 250
+_SETTLE_CAP_MS = 2_500
+_SETTLE_QUIESCE_JS = """
+({idle, cap}) => new Promise((resolve) => {
+  let last = performance.now();
+  const start = last;
+  let obs;
+  const done = () => { try { obs && obs.disconnect(); } catch (e) {} resolve(true); };
+  try {
+    obs = new MutationObserver(() => { last = performance.now(); });
+    obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  } catch (e) { resolve(true); return; }
+  const tick = () => {
+    const now = performance.now();
+    if (now - last >= idle || now - start >= cap) done();
+    else setTimeout(tick, 50);
+  };
+  tick();
+});
+"""
+
+
 async def settle(page: Any) -> None:
-    """Give a click that navigates a moment to land; one that does not
-    returns at once because the state is already reached."""
+    """Give a click that navigates a moment to land, then wait for the DOM
+    to stop mutating, so the outline read next is taken from a settled page
+    and its positional refs do not go stale under lazy-loaded content. Both
+    waits are bounded and never raise: a page already quiet returns fast,
+    one that never settles is read as-is after the cap."""
     try:
         await page.wait_for_load_state("domcontentloaded", timeout=5_000)
     except PlaywrightError:
+        pass
+    try:
+        await page.evaluate(_SETTLE_QUIESCE_JS, {"idle": _SETTLE_IDLE_MS, "cap": _SETTLE_CAP_MS})
+    except Exception:  # noqa: BLE001 - settle must never raise; a page it cannot ask is read as-is
         pass
 
 
@@ -561,7 +601,14 @@ async def observe(
     if challenge is not None and not traffic_wall and not note:
         return await needs_human(session, page, challenge.kind, challenge.detail, guard=guard)
     if traffic_wall:
-        extra = {**(extra or {}), "blocked": True, "error_page": TRAFFIC_WALL_NOTE}
+        extra = {
+            **(extra or {}),
+            "blocked": True,
+            "error_page": TRAFFIC_WALL_NOTE,
+            # The address the person opens to finish on their own device,
+            # the same key a site-refused page gives (SITE_REFUSED_NOTE).
+            "finish_link": finish_link(session, page),
+        }
     elif challenge is not None and note:
         extra = {**(extra or {}), "signin_note": challenge.detail}
     account = session.mode == "account"

@@ -1809,6 +1809,53 @@ def _is_rule_refusal(precheck: PrecheckRefusal) -> bool:
 PARKED_ROUND_POLICY = "parked_round"
 PARKED_ROUND_REASON = "Not run: waiting for the approval above first."
 
+# The repeat-call guard (backlog B5): the same call, by canonical tool name
+# and arguments, made again in one turn. From the third such call none runs
+# and the model reads REPEAT_NOTE as its result; the fifth ends the turn the
+# way the round cap does (a wrap-up reply with no tools), led by
+# REPEAT_STOP_REPLY. Browser, desktop and screen calls are not counted: the
+# same click or key press changes the page each time, and their toolkits cap
+# them on their own. Each turn starts its own count, so a team apply turn
+# (one scripted call) can never reach it.
+REPEAT_REFUSE_AT = 3
+REPEAT_STOP_AT = 5
+REPEAT_EXEMPT_PREFIXES = ("browser.", "desktop.", "screen.")
+REPEAT_POLICY = "tool_repeat"
+REPEAT_LIMIT_POLICY = "tool_repeat_limit"
+REPEAT_NOTE = (
+    "You already made this exact call twice in this turn. "
+    "Use the result you have or try something different."
+)
+REPEAT_STOP_REPLY = "I stopped because I kept repeating the same step. Here is what I have so far."
+# Closes the follow-up after the fifth repeat: the next call offers no tools.
+REPEAT_WRAP_UP_CLOSING_LINE = (
+    "You kept repeating the same step, so the next reply gets no tools; do not ask "
+    "for one. In plain words and two or three short sentences, tell the person what "
+    "you have found so far and what is left to do, without naming tools. A line "
+    "saying you stopped is added before your reply."
+)
+# What the owner reads beside "I didn't ..." in the refused list.
+_REPEAT_REFUSAL = PrecheckRefusal(
+    reason="I had already done this exact step twice.",
+    policy=REPEAT_POLICY,
+    result={"ok": False, "refused": True, "error": REPEAT_NOTE},
+)
+_REPEAT_LIMIT_REFUSAL = PrecheckRefusal(
+    reason="I kept repeating the same step, so I stopped.",
+    policy=REPEAT_LIMIT_POLICY,
+    result={"ok": False, "refused": True, "error": REPEAT_STOP_REPLY},
+)
+
+
+def repeat_key(tool_name: str, arguments: Mapping[str, Any]) -> Optional[tuple[str, str]]:
+    """What the repeat guard counts a call by: its canonical tool name and
+    its arguments as JSON with sorted keys; None for a tool it never counts."""
+    canonical = canonical_tool_name(tool_name)
+    if canonical.startswith(REPEAT_EXEMPT_PREFIXES):
+        return None
+    return canonical, json.dumps(arguments, sort_keys=True, default=str)
+
+
 # What an Approve or Deny tap answers when the card can no longer be
 # decided (approve_action, deny_action). The web shows it as the error and
 # Telegram and Slack after a warning sign, so it is in plain words.
@@ -4492,6 +4539,10 @@ class AgentRuntime:
         # whether the turn ended with nothing a person can read.
         text_call_steers = 0
         not_off_steered = False
+        # The repeat guard (REPEAT_*): each counted call's key -> how many
+        # times this turn made it; set once the fifth ended the tool rounds.
+        repeats: dict[tuple[str, str], int] = {}
+        repeat_stopped = False
         left_to_act_steered = 0
         ask_next_steered = 0
         steer_gave_up = False
@@ -4542,7 +4593,7 @@ class AgentRuntime:
                 await self._record_unattended_stop(user_id, turn_meter.usd, unattended)
                 break
 
-            allow_tools = bool(tool_schemas) and rounds_used < round_budget()
+            allow_tools = bool(tool_schemas) and rounds_used < round_budget() and not repeat_stopped
             try:
                 llm_response: LLMResponse = await self._provider_complete(
                     provider,
@@ -4630,14 +4681,14 @@ class AgentRuntime:
                 else:
                     final_content = llm_response.content
                 if not allow_tools and tool_schemas:
-                    hit_round_limit = True
+                    hit_round_limit = not repeat_stopped
                 break
 
             if not allow_tools:
                 # The model produced tool calls even though no tools were
                 # offered on this call — never execute them.
                 final_content = llm_response.content
-                hit_round_limit = True
+                hit_round_limit = not repeat_stopped
                 break
 
             rounds_used += 1
@@ -4677,6 +4728,29 @@ class AgentRuntime:
                     await self._refuse_call(emit, user_id, tc, arguments_not_object().precheck(),
                                             blocked_actions, (round_results, tool_results))
                     continue
+
+                # The repeat guard (backlog B5), before anything else decides
+                # the call: a third identical call gets the note instead of a
+                # run; the fifth ends the tool rounds, and the rest of its
+                # round is left unrun.
+                repeat = repeat_key(tc.name, tc.arguments)
+                if repeat is not None:
+                    repeats[repeat] = seen = repeats.get(repeat, 0) + 1
+                    if seen >= REPEAT_STOP_AT:
+                        await self._refuse_call(emit, user_id, tc, _REPEAT_LIMIT_REFUSAL,
+                                                blocked_actions, (round_results, tool_results))
+                        if index + 1 < len(llm_response.tool_calls):
+                            await self._record_not_run(
+                                user_id, llm_response.tool_calls[index + 1:],
+                                reason=_REPEAT_LIMIT_REFUSAL.reason, policy=REPEAT_LIMIT_POLICY,
+                            )
+                        repeat_stopped = True
+                        logger.info("turn_repeat_stopped", user_id=user_id, tool=repeat[0])
+                        break
+                    if seen >= REPEAT_REFUSE_AT:
+                        await self._refuse_call(emit, user_id, tc, _REPEAT_REFUSAL,
+                                                blocked_actions, (round_results, tool_results))
+                        continue
 
                 # top10:call_pre_permission:scheduler_briefing
                 fenced = None if unattended is None else fence_refusal(
@@ -5576,8 +5650,18 @@ class AgentRuntime:
                 provider,
                 observation_slots=observation_slots,
                 summaries=browser_summaries,
-                closing=WRAP_UP_CLOSING_LINE if rounds_used >= round_budget() else None,
+                closing=(
+                    REPEAT_WRAP_UP_CLOSING_LINE if repeat_stopped
+                    else WRAP_UP_CLOSING_LINE if rounds_used >= round_budget()
+                    else None
+                ),
             )
+
+        if repeat_stopped and not stopped and unattended_stop is None:
+            # The fixed line, then the model's wrap-up (asked for by
+            # REPEAT_WRAP_UP_CLOSING_LINE), as the round cap ends a turn.
+            final_content = (final_content or "").strip()
+            final_content = f"{REPEAT_STOP_REPLY}\n\n{final_content}" if final_content else REPEAT_STOP_REPLY
 
         if hit_round_limit:
             # The model's own account of where the task stands (asked for
@@ -5709,11 +5793,19 @@ class AgentRuntime:
             return None
         return await self._approvals.create(user_id=user_id, **card)
 
-    async def _record_not_run(self, user_id: str, calls: list[ToolCall]) -> None:
+    async def _record_not_run(
+        self,
+        user_id: str,
+        calls: list[ToolCall],
+        *,
+        reason: str = PARKED_ROUND_REASON,
+        policy: str = PARKED_ROUND_POLICY,
+    ) -> None:
         """Audit the calls a round left unrun because an earlier call in it
         was parked for approval: each gets a ``tool_blocked`` row under
-        ``parked_round``. They are not added to ``blocked_actions`` (every
-        channel renders those as a security block). Best effort: nothing
+        ``parked_round`` (or *policy*, with *reason*, when an earlier call
+        ended the turn instead: the repeat guard). They are not added to
+        ``blocked_actions`` (every channel renders those as a security block). Best effort: nothing
         ran, so a failed audit write changes nothing."""
         now = datetime.now(timezone.utc).isoformat()
         for tc in calls:
@@ -5724,14 +5816,14 @@ class AgentRuntime:
                         "user_id": user_id,
                         "tool": tc.name,
                         "arguments": tc.arguments,
-                        "reason": PARKED_ROUND_REASON,
-                        "policy": PARKED_ROUND_POLICY,
+                        "reason": reason,
+                        "policy": policy,
                         "timestamp": now,
                     }
                 )
             except Exception as exc:
                 logger.error("audit_write_failed_parked_round", tool=tc.name, error=str(exc))
-        logger.info("parked_round_calls_not_run", user_id=user_id, calls=len(calls))
+        logger.info("round_calls_not_run", user_id=user_id, calls=len(calls), policy=policy)
 
     async def _file_guard_refusal(
         self,

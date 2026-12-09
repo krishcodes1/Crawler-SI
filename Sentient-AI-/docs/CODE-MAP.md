@@ -701,3 +701,13 @@ tool_rule_builtins (0031)`.
 - Intake hooks: `services/files/intake.py` calls `screen` for every inbound file and `annotate`
   for attachment entries; `services/files/prompting.py` appends `attachment_check_line`.
 - Backend tests: `backend/tests/file_reputation/` and `backend/tests/connectors/test_attachment_hash.py`.
+
+### Runtime guardrails (2026-12, from the OpenClaw comparison)
+
+- Repeat-call guard (backlog B5): `backend/services/agent/runtime.py` — `repeat_key`, the
+  `REPEAT_*` constants and the check at the top of each call in `_run_turn`. The same call (canonical
+  tool name, arguments as sorted-key JSON) a third time in one turn is not run and the model reads
+  `REPEAT_NOTE` (`tool_repeat`, audited, in the web's refused list); the fifth ends the tool rounds
+  (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and the turn closes like the
+  round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. `browser.*`, `desktop.*` and
+  `screen.*` are not counted. Tests: `test_tool_repeat_runtime.py`.

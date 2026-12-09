@@ -30,7 +30,13 @@ from services.agent.unattended import ERRAND_ORIGIN_PREFIX, UNATTENDED_TASK_PREF
 from services.automation.conversations import add_message, ensure_conversation
 from services.automation.fence import ALWAYS_READS, build_fence
 from services.automation.ledger import AutomationLedger
-from services.automation.runner import BudgetState, UnattendedOutcome, UnattendedRequest
+from services.automation.runner import (
+    QUIET_OK,
+    BudgetState,
+    UnattendedOutcome,
+    UnattendedRequest,
+    is_quiet_ok,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -198,7 +204,8 @@ class UnattendedTurnRunner:
                 db, owner, req.conversation_id, req.conversation_title or req.label, req.origin
             )
             content = run_message(req.label, when_local, req.prompt, req.origin)
-            await add_message(db, conversation, "user", content)
+            asked = await add_message(db, conversation, "user", content)
+            asked_id = asked.id
             ctx = await self._build_context(user, db, conversation)
             run = UnattendedRun(
                 label=req.label,
@@ -286,10 +293,18 @@ class UnattendedTurnRunner:
         used_model = (response.model if response is not None else turn.model) or ""
         served = (response.served_model if response is not None else turn.served_model) or None
         cost = estimate_usd(usage, used_provider, used_model, served) if usage else 0.0
-        message_id = await self._store(conversation_id, reply, turn, response, tutor=tutor)
+        quiet = req.quiet and status == "ok" and not cards and is_quiet_ok(reply)
+        if quiet:
+            # A heartbeat with nothing to report leaves no trace in the
+            # chat (the ledger and the audit log still hold the run).
+            await self._drop_message(asked_id)
+            message_id = None
+        else:
+            message_id = await self._store(conversation_id, reply, turn, response, tutor=tutor)
         return UnattendedOutcome(
             status=status,
-            reply=reply,
+            # A quiet reply's reasoning (before </think>) goes nowhere.
+            reply=QUIET_OK if quiet else reply,
             cards=cards,
             unavailable=tuple(missing),
             usage=usage,
@@ -303,7 +318,20 @@ class UnattendedTurnRunner:
             budget_usd=max_usd,
             card_ids=card_ids,
             stopped_on=stopped_on(response.tool_calls) if response is not None else None,
+            quiet=quiet,
         )
+
+    async def _drop_message(self, message_id: Any) -> None:
+        from models.conversation import Message
+
+        try:
+            async with self._session_factory() as db:
+                row = await db.get(Message, message_id)
+                if row is not None:
+                    await db.delete(row)
+                    await db.commit()
+        except Exception as exc:
+            logger.warning("unattended_quiet_drop_failed", error_type=type(exc).__name__)
 
     async def _store(
         self, conversation_id: Any, reply: str, turn: Any, response: Any, *, tutor: Any = None

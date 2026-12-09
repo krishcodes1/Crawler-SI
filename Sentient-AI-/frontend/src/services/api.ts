@@ -1639,7 +1639,7 @@ export async function forgetFileCheck(checkId: string): Promise<void> {
 
 // Automations page: scheduled tasks, reminders and triggers. A refusal (the switch is off, a
 // rule, a taken label) arrives as an ApiError whose message says why.
-import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem } from "@/types";
+import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem, WebhookToken } from "@/types";
 
 export async function listSchedules(): Promise<ScheduleList> {
   return request<ScheduleList>("/schedules");
@@ -1709,4 +1709,13 @@ export async function updateSkill(
 
 export async function deleteSkill(id: string): Promise<void> {
   return request<void>(`/skills/${id}`, { method: "DELETE" });
+}
+
+/** Turn a task's webhook on, or make a new token (the old one stops working). Shown once. */
+export async function enableWebhook(id: string): Promise<WebhookToken> {
+  return request<WebhookToken>(`/schedules/${id}/webhook`, { method: "POST" });
+}
+
+export async function disableWebhook(id: string): Promise<void> {
+  return request<void>(`/schedules/${id}/webhook`, { method: "DELETE" });
 }

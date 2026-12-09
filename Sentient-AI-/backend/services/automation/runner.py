@@ -31,6 +31,23 @@ OUTCOME_STATUSES = (
 # The ones that count as a failed run for a task's error limit.
 FAILED_STATUSES = frozenset({"failed", "timed_out", "not_configured"})
 
+# A heartbeat (a quiet task) answers exactly this when nothing needs the
+# owner; any schedule-service run (clock, run now, hook or webhook) that
+# answers it is kept out of the chats and the web conversation.
+QUIET_OK = "HEARTBEAT_OK"
+QUIET_RULE = (
+    "\n\nThis is a regular check-in. If nothing above needs the owner's attention "
+    f"right now, reply with exactly {QUIET_OK} and nothing else. Otherwise say only "
+    "what needs their attention."
+)
+
+
+def is_quiet_ok(reply: str) -> bool:
+    """Whether *reply* is only the quiet token. Reasoning a model wrote
+    before a closing ``</think>`` is ignored, so such a reply is still quiet
+    and its reasoning is never stored or sent."""
+    return reply.upper().rpartition("</THINK>")[2].strip().strip("`*.! ") == QUIET_OK
+
 
 @dataclass(frozen=True)
 class UnattendedRequest:
@@ -43,7 +60,9 @@ class UnattendedRequest:
     ``queue_wait_s`` bounds the wait for a free runner slot, which is not
     part of ``deadline_s`` (no slot in time: "skipped_busy");
     ``card_ttl_minutes`` is how long a card the run parks waits (an
-    errand's purchase card waits longer)."""
+    errand's purchase card waits longer); ``quiet`` keeps a run that
+    answered ``QUIET_OK`` out of the conversation (the schedule service sets
+    it on every run, a heartbeat's or not)."""
 
     user_id: str
     origin: str
@@ -61,6 +80,7 @@ class UnattendedRequest:
     run_id: Optional[str] = None
     queue_wait_s: float = 60.0
     card_ttl_minutes: int = 180
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -72,7 +92,8 @@ class UnattendedOutcome:
     ``budget_usd`` the per-run cap it ran under; ``stopped_on`` the browser
     result that ended the run, when one did (a page that needs the owner:
     ``needs_human``; a site that turned the browser away: ``site_refused``;
-    a browser cap: ``cap``), with those keys and the link only."""
+    a browser cap: ``cap``), with those keys and the link only; ``quiet``
+    a heartbeat run with nothing to report (nothing stored or sent)."""
 
     status: str
     reply: str = ""
@@ -89,6 +110,7 @@ class UnattendedOutcome:
     budget_usd: Optional[float] = None
     card_ids: tuple[str, ...] = ()
     stopped_on: Optional[dict[str, Any]] = None
+    quiet: bool = False
 
 
 @dataclass(frozen=True)

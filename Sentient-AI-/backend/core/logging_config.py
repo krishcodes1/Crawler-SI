@@ -5,8 +5,8 @@ Why it exists: main.py calls ``configure_logging()`` before importing the
 routers so every module's logger shares one renderer and the request_id the
 middleware binds; it also silences httpx's per-request INFO lines, which would
 print the Telegram bot token inside Bot API URLs, and strips the query string
-(an OAuth code and state) from uvicorn's access-log lines for the OAuth
-callback. Every structlog event and every uvicorn and httpx record also passes
+(an OAuth code and state, a one-time export token, a webhook token sent by
+mistake) from uvicorn's access-log lines for the paths that can carry one. Every structlog event and every uvicorn and httpx record also passes
 the shared secret detector (services/security, policy LOGS), so a key, token,
 card or ID number that reaches a log line is masked.
 
@@ -35,8 +35,11 @@ _OAUTH_CALLBACK_PATH = "/api/oauth/callback/"
 # A flashcard deck's one-time download link, /api/study/export?t=cse_...
 # (api/routes/study.py): the token is a secret until it is used.
 _STUDY_EXPORT_PATH = "/api/study/export"
+# A scheduled task's webhook (api/routes/webhooks.py) refuses a ?token=, but
+# uvicorn's access line still quotes the URL it was sent.
+_WEBHOOK_PATH = "/api/webhooks/"
 # Paths whose query string is a secret and never reaches an access log.
-_SECRET_QUERY_PATHS = (_OAUTH_CALLBACK_PATH, _STUDY_EXPORT_PATH)
+_SECRET_QUERY_PATHS = (_OAUTH_CALLBACK_PATH, _STUDY_EXPORT_PATH, _WEBHOOK_PATH)
 
 
 def _has_secret_query_path(value: str) -> bool:

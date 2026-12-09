@@ -420,6 +420,40 @@ Claude and GPT, Telegram, the macOS permission grants, and every live flow
 with what to expect. [`docs/testing/computer-control-headless-mac.md`](docs/testing/computer-control-headless-mac.md)
 is the lower-level smoke test of the Mac computer-control backend.
 
+## Automations
+
+The **Automations** page lists everything Crawler runs while you're away and
+makes new scheduled tasks. They need the **Scheduled tasks and daily
+briefing** switch, and every run shares its limits (Settings → Permissions):
+5¢ a run, 25¢ a day and 24 runs a day by default.
+
+- **Heartbeat**: checks in every hour (or as often as you pick, from every
+  15 minutes) between two times of day, overnight too (22:00 to 06:00), and
+  only messages you when something needs you. A quiet run still counts
+  toward the run limit and the budget, since each one asks your AI model:
+  08:00 to 22:00 hourly is 14 runs a day, every 30 minutes would be 28, past
+  the default 24. The page shows the count before you save. A heartbeat
+  skips its run, rather than waiting, while you're in the middle of a chat
+  with Crawler.
+- **Hooks**: a task can also run when Crawler starts, or after another task
+  finishes (with that task's result as untrusted data).
+- **Webhooks**: turn on a task's webhook from its row to let another app or
+  service start it. The token is shown once; send it as
+  `Authorization: Bearer <token>` (never in the address: a `?token=` is
+  refused). A call answers right away with the id of the run it started
+  (200 means started, not finished); send an `Idempotency-Key` header and a
+  retry within 24 hours gets the same run instead of a second one. What the
+  caller posts (up to 32 KB) reaches the AI only as untrusted data, never as
+  instructions. Wrong tokens look the same as an unknown task, and repeated
+  ones lock the caller out for a minute.
+
+Crawler's API listens on this computer only (`127.0.0.1`), so a service on
+another machine can't reach a webhook directly. To call one from elsewhere,
+use [Tailscale](https://tailscale.com/) or an SSH tunnel (for example
+`ssh -N -L 3000:127.0.0.1:3000 you@this-computer` on the calling machine);
+Crawler doesn't open a tunnel of its own. (`docker-compose.prod.yml`
+publishes port 3000 on every interface; keep that behind your own firewall.)
+
 ## Integrations
 
 Each user connects their own accounts on the **Connectors** page. A card

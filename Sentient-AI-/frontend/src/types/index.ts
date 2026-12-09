@@ -1358,6 +1358,12 @@ export interface ScheduledTask {
   last_status: string | null;
   prompt?: string;
   last_error?: string;
+  /** A heartbeat: a run with nothing to report is sent nowhere. */
+  quiet?: boolean;
+  /** Crawler events that also fire it: "crawler.started", "task.finished:<task id>". */
+  hooks?: string[];
+  /** Whether a webhook token is set (never the token). */
+  webhook?: boolean;
 }
 
 export interface ScheduleList {
@@ -1366,18 +1372,31 @@ export interface ScheduleList {
   tasks: ScheduledTask[];
 }
 
-export type ScheduleFreq = "once" | "daily" | "weekdays" | "weekly" | "monthly";
+export type ScheduleFreq = "once" | "daily" | "weekdays" | "weekly" | "monthly" | "interval" | "event";
 
 export interface ScheduleCreate {
   label: string;
   prompt: string;
   freq: ScheduleFreq;
-  time: string;
+  /** HH:MM; for "interval" the start of the window; left out for "event". */
+  time?: string;
   days?: string[];
   day_of_month?: number;
   date?: string;
+  /** "interval" only: minutes between runs, and the end of the window (HH:MM). */
+  every_minutes?: number;
+  until?: string;
+  quiet?: boolean;
+  hooks?: string[];
   tools: string[];
   timezone?: string;
+}
+
+/** A task's webhook token, returned once by POST /schedules/{id}/webhook. */
+export interface WebhookToken {
+  task_id: string;
+  url: string;
+  token: string;
 }
 
 /** A read tool a scheduled task may use (GET /schedules/tools). */

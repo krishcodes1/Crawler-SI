@@ -1,10 +1,15 @@
 /**
  * Tests for the Automations page: it lists the user's scheduled tasks, reminders and triggers,
  * pauses a task, shows the server's own sentence when an action is refused, and creates a task
- * with only the tools that were ticked and the browser's time zone.
+ * with only the tools that were ticked and the browser's time zone. A heartbeat is sent as a quiet
+ * hourly interval task with its hooks, and its runs a day are shown against the daily run limit
+ * (with a warning past it, overnight windows counted across midnight); a webhook-only task is sent
+ * without a time; a webhook token is shown once, on its row.
  *
  * Why it exists: a task created here runs unattended with exactly the tools it lists, so the form
- * must send what the person chose, and a refusal (the switch is off) must reach them as written.
+ * must send what the person chose, and a refusal (the switch is off) must reach them as written. A
+ * heartbeat sent without `quiet` would message the owner every run, and one over the run limit
+ * would have its later runs skipped without the owner knowing why.
  */
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -24,6 +29,9 @@ vi.mock("@/services/api", () => ({
   runScheduleNow: vi.fn(),
   setSchedulePaused: vi.fn(),
   setTriggerPaused: vi.fn(),
+  getCapabilities: vi.fn(),
+  enableWebhook: vi.fn(),
+  disableWebhook: vi.fn(),
 }));
 
 import Automations from "@/pages/Automations";
@@ -70,7 +78,18 @@ beforeEach(() => {
     { name: "canvas.get_upcoming", description: "What's due" },
     { name: "web.search", description: "Search the web" },
   ]);
+  mocked.getCapabilities.mockResolvedValue([
+    { key: "scheduled_tasks", settings: { run_cap_cents: 5, day_cap_cents: 25, runs_per_day: 24 } },
+  ] as never);
 });
+
+async function openForm(freq: string) {
+  render(<Automations />);
+  fireEvent.click(await screen.findByRole("button", { name: /New task/ }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Inbox check-in" } });
+  fireEvent.change(screen.getByLabelText("What should Crawler do?"), { target: { value: "Anything urgent?" } });
+  fireEvent.change(screen.getByLabelText("Repeat"), { target: { value: freq } });
+}
 
 describe("Automations page", () => {
   it("lists everything and pauses a task", async () => {
@@ -117,5 +136,102 @@ describe("Automations page", () => {
         timezone: "America/New_York",
       }),
     );
+  });
+
+  it("sends a heartbeat as a quiet hourly task with its hooks and shows its runs against the limit", async () => {
+    mocked.createSchedule.mockResolvedValue();
+    await openForm("interval");
+    expect(await screen.findByText(/About 14 runs a day/)).toHaveTextContent("Your limit is 24 runs a day");
+    expect(screen.getByText(/About 14 runs a day/)).toHaveTextContent("Quiet runs still count");
+    fireEvent.click(screen.getByLabelText("When Crawler starts"));
+    fireEvent.change(screen.getByLabelText("Run after this task"), { target: { value: "t1" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save task/ }));
+
+    await waitFor(() =>
+      expect(mocked.createSchedule).toHaveBeenCalledWith({
+        label: "Inbox check-in",
+        prompt: "Anything urgent?",
+        freq: "interval",
+        time: "08:00",
+        every_minutes: 60,
+        until: "22:00",
+        quiet: true,
+        tools: [],
+        hooks: ["crawler.started", "task.finished:t1"],
+        timezone: "America/New_York",
+      }),
+    );
+  });
+
+  it("warns when a heartbeat would go over the daily run limit", async () => {
+    await openForm("interval");
+    fireEvent.change(screen.getByLabelText("Every"), { target: { value: "30" } });
+    expect(await screen.findByText(/About 28 runs a day/)).toHaveTextContent("would go over it");
+    // Overnight, 22:00 to 06:00 hourly: 8 runs, inside the limit.
+    fireEvent.change(screen.getByLabelText("Every"), { target: { value: "60" } });
+    fireEvent.change(screen.getByLabelText(/^From/), { target: { value: "22:00" } });
+    fireEvent.change(screen.getByLabelText("Until"), { target: { value: "06:00" } });
+    expect(await screen.findByText(/About 8 runs a day \(overnight/)).not.toHaveTextContent("would go over");
+  });
+
+  it("counts a heartbeat's runs as the server does", async () => {
+    await openForm("interval");
+    // 08:00 to 22:00, end exclusive: every 15 minutes is 56 runs; every 4 hours 8, 12, 16, 20.
+    fireEvent.change(screen.getByLabelText("Every"), { target: { value: "15" } });
+    expect(await screen.findByText(/About 56 runs a day/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Every"), { target: { value: "240" } });
+    expect(await screen.findByText(/About 4 runs a day/)).toBeTruthy();
+  });
+
+  it("sends a webhook-only task without a time", async () => {
+    mocked.createSchedule.mockResolvedValue();
+    await openForm("event");
+    expect(screen.queryByLabelText(/^Time/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Save task/ }));
+    await waitFor(() => expect(mocked.createSchedule).toHaveBeenCalledTimes(1));
+    const body = mocked.createSchedule.mock.calls[0][0];
+    expect(body.freq).toBe("event");
+    expect("time" in body).toBe(false);
+  });
+
+  it("shows a new webhook token once, on its row", async () => {
+    mocked.enableWebhook.mockResolvedValue({ task_id: "t1", url: "/api/webhooks/t1", token: "SECRET-TOKEN" });
+    mocked.disableWebhook.mockResolvedValue();
+    render(<Automations />);
+    fireEvent.click(await screen.findByRole("button", { name: "Turn on webhook for Canvas summary" }));
+    expect(await screen.findByText(/Bearer SECRET-TOKEN/)).toBeTruthy();
+    expect(screen.getByText(/not shown again/)).toBeTruthy();
+    expect(screen.getByText(/Tailscale or an SSH tunnel/)).toBeTruthy();
+    expect(mocked.enableWebhook).toHaveBeenCalledWith("t1");
+  });
+
+  it("lists a heartbeat's hooks and webhook, and turns the webhook off", async () => {
+    mocked.listSchedules.mockResolvedValue({
+      timezone: "America/New_York",
+      count: 1,
+      tasks: [
+        {
+          id: "t2",
+          kind: "prompt",
+          label: "Inbox check-in",
+          schedule: "Every hour from 8:00 AM to 10:00 PM",
+          timezone: "America/New_York",
+          status: "active",
+          next_run_local: null,
+          last_run_local: null,
+          last_status: null,
+          quiet: true,
+          hooks: ["crawler.started"],
+          webhook: true,
+        },
+      ],
+    });
+    mocked.disableWebhook.mockResolvedValue();
+    render(<Automations />);
+    expect(await screen.findByText("Heartbeat: only messages you when something needs you")).toBeTruthy();
+    expect(screen.getByText("Also runs when Crawler starts")).toBeTruthy();
+    expect(screen.getByText("Webhook on")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Turn off webhook for Inbox check-in" }));
+    await waitFor(() => expect(mocked.disableWebhook).toHaveBeenCalledWith("t2"));
   });
 });

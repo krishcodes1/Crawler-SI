@@ -28,6 +28,11 @@ answers for the work in progress. The turn resumed after an approval uses
 card waited, or after the tap, ends it (the approved action itself still
 runs, since the tap came after that stop).
 
+``watching`` also counts each user's work in progress, so ``busy`` answers
+whether they have a turn or approved action running right now (a chat turn,
+or an automation's run); a heartbeat skips its run while it is true
+(services/notifications/schedules.py).
+
 Who requests a stop: ``POST /api/agent/stop`` (the web Stop button), and
 Telegram /stop (``TelegramService._handle_stop``), which also cancels that
 chat's running tasks outright. The two coexist: the runtime's checks end a
@@ -70,6 +75,8 @@ _last_mark: dict[str, int] = {}
 # The (user id, mark) of the turn or approved action running in this
 # context, set by ``watching``.
 _running: ContextVar[Optional[tuple[str, int]]] = ContextVar("agent_stop_running", default=None)
+# How many ``watching`` blocks each user has open: their work in progress.
+_active: dict[str, int] = {}
 
 
 def request_cancel(user_id: str) -> None:
@@ -115,11 +122,26 @@ def watching(user_id: str, since_mark: int) -> Iterator[None]:
     """Run a block as *user_id*'s work marked *since_mark*, so that
     ``is_cancelled`` inside it (and in threads and tasks it starts) answers
     for this work. The runtime wraps each turn and each approved action."""
-    token = _running.set((str(user_id), since_mark))
+    uid = str(user_id)
+    token = _running.set((uid, since_mark))
+    with _lock:
+        _active[uid] = _active.get(uid, 0) + 1
     try:
         yield
     finally:
+        with _lock:
+            left = _active.get(uid, 1) - 1
+            if left > 0:
+                _active[uid] = left
+            else:
+                _active.pop(uid, None)
         _running.reset(token)
+
+
+def busy(user_id: str) -> bool:
+    """Whether *user_id* has a turn or approved action running now."""
+    with _lock:
+        return _active.get(str(user_id), 0) > 0
 
 
 def is_cancelled(user_id: str) -> bool:

@@ -146,6 +146,9 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     # top10:flashcards_quizzes: the one-time deck download link; anything
     # but a live token is a 404.
     ("GET", "/api/study/export"),
+    # A scheduled task's webhook: called by outside services with the task's
+    # own token (sha256 compared in constant time); anything else is a 404.
+    ("POST", "/api/webhooks/{task_id}"),
 }
 
 

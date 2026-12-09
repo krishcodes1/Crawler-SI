@@ -15,7 +15,12 @@ from the web and a feature's nudge are held to the same limits:
   given at all (services/automation/fence.py); writes only ever become cards;
 - time: a real recurrence and a real IANA zone, resolved from the call, then
   the user's saved zone, then CRAWLER_TIMEZONE, else the model is told to ask;
-- limits: 10 tasks per user (nudges excluded), one daily briefing per user.
+- limits: 10 tasks per user (nudges excluded), one daily briefing per user;
+- automations: ``quiet`` makes a task a heartbeat (a run with nothing to
+  report says ``HEARTBEAT_OK`` and is not delivered); ``hooks`` lists the
+  Crawler events that also fire it (``HOOK_EVENTS``); a webhook token is
+  only ever made by the owner's own REST call (api/routes/webhooks.py) and
+  only its hash is stored, never shown here.
 
 The approval card's hooks live here too: ``precheck`` (the rules, before any
 card), ``bind`` (the resolved zone written into the card's arguments) and
@@ -97,6 +102,10 @@ _CREATE_KEYS = frozenset(
         "days",
         "day_of_month",
         "date",
+        "every_minutes",
+        "until",
+        "quiet",
+        "hooks",
         "tools",
         "write_tools",
         "timezone",
@@ -106,7 +115,12 @@ _CREATE_KEYS = frozenset(
 _BRIEFING_KEYS = frozenset(
     {"freq", "time", "days", "sections", "topic", "summary", "timezone", "channels"}
 )
-_RECURRENCE_KEYS = ("freq", "time", "days", "day_of_month", "date")
+_RECURRENCE_KEYS = ("freq", "time", "days", "day_of_month", "date", "every_minutes", "until")
+# The Crawler events a task can hook: the app starting, and another task's
+# scheduled run finishing ("task.finished:<task id>").
+HOOK_STARTED = "crawler.started"
+HOOK_FINISHED_PREFIX = "task.finished:"
+MAX_HOOKS = 5
 _LINE_SEPARATORS = (chr(0x2028), chr(0x2029))
 # How the briefing card names each section it lists.
 _SECTION_WORDS = {
@@ -244,6 +258,28 @@ def _clean_tools(
     return canonical, None, ""
 
 
+def clean_hooks(value: Any) -> tuple[Optional[list[str]], Optional[str]]:
+    """The events a task hooks: "crawler.started" or "task.finished:<task id>"."""
+    names, err = _string_list(value, "hooks")
+    if err or names is None:
+        return None, err
+    if len(names) > MAX_HOOKS:
+        return None, f"'hooks' may list at most {MAX_HOOKS} events."
+    out: list[str] = []
+    for name in names:
+        if name == HOOK_STARTED:
+            out.append(name)
+            continue
+        if name.startswith(HOOK_FINISHED_PREFIX):
+            try:
+                out.append(HOOK_FINISHED_PREFIX + str(uuid.UUID(name[len(HOOK_FINISHED_PREFIX):])))
+                continue
+            except ValueError:
+                pass
+        return None, f"'hooks' may list {HOOK_STARTED} or {HOOK_FINISHED_PREFIX}<task id>."
+    return out, None
+
+
 def _clean_channels(value: Any) -> tuple[Optional[list[str]], Optional[str]]:
     if value is None:
         return list(CHANNELS), None
@@ -319,6 +355,17 @@ def validate_create(params: Mapping[str, Any]) -> tuple[Optional[TaskSpec], Opti
     zone_arg, err = _clean_zone_arg(params.get("timezone"))
     if err:
         return None, _error(err)
+    hooks, err = clean_hooks(params.get("hooks"))
+    if err or hooks is None:
+        return None, _error(err or "Invalid hooks.")
+    quiet = params.get("quiet", False)
+    if not isinstance(quiet, bool):
+        return None, _error("'quiet' must be true or false.")
+    options: dict[str, Any] = {"tools": reads, "write_tools": writes}
+    if quiet:
+        options["quiet"] = True
+    if hooks:
+        options["hooks"] = hooks
     return (
         TaskSpec(
             kind="prompt",
@@ -326,7 +373,7 @@ def validate_create(params: Mapping[str, Any]) -> tuple[Optional[TaskSpec], Opti
             rule=recurrence,
             channels=channels,
             prompt=prompt,
-            options={"tools": reads, "write_tools": writes},
+            options=options,
             zone_arg=zone_arg,
         ),
         None,
@@ -977,7 +1024,10 @@ def task_row(row: Any) -> dict[str, Any]:
         "status": row.status,
         "next_run_local": (
             local_label(_utc(row.next_run_at), tz)
-            if row.status == "active" and tz is not None and row.next_run_at is not None
+            if row.status == "active"
+            and tz is not None
+            and row.next_run_at is not None
+            and (rule is None or rule.freq != "event")
             else None
         ),
         "last_run_local": (
@@ -993,6 +1043,10 @@ def task_row(row: Any) -> dict[str, Any]:
         item["write_tools"] = list(options.get("write_tools") or [])
         item["prompt"] = prompt[:PROMPT_PREVIEW_CHARS]
         item["prompt_truncated"] = len(prompt) > PROMPT_PREVIEW_CHARS
+        item["quiet"] = bool(options.get("quiet"))
+        item["hooks"] = list(options.get("hooks") or [])
+        # Whether a webhook is on, never its hash.
+        item["webhook"] = bool(options.get("webhook"))
     elif row.kind == "briefing":
         item["sections"] = list(options.get("sections") or [])
         item["topic"] = options.get("topic")

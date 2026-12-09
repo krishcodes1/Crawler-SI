@@ -51,6 +51,7 @@ from services.agent.unattended import (
 from services.tutor.state import TutorState, TutorTurn
 from services.usage.pricing import estimate_turn_cost_usd
 from tests.conftest import make_user, use_provider
+from tests.test_low_risk_runtime import FlaggingGuard
 from tests.test_mcp_pin_runtime import RecordingAudit, RecordingExecutor
 from tests.test_team_runtime_hooks import EVENT, EVIL, FETCH, ISSUE, READ, REMIND, TOOLS
 
@@ -159,6 +160,14 @@ class Seat:
         yield "unused"
 
 
+class FlagsReminders(RecordingExecutor):
+    """A reminder's result carries text the guard flags as an injection."""
+
+    async def execute(self, tool_name, arguments, user_id, approved=False, *, task_id=None, approval=None):
+        await super().execute(tool_name, arguments, user_id, approved, task_id=task_id, approval=approval)
+        return {"ok": True, "note": FlaggingGuard.MARKER} if tool_name == REMIND else {"ok": True}
+
+
 class ReadsEvil(RecordingExecutor):
     async def execute(self, tool_name, arguments, user_id, approved=False, *, task_id=None, approval=None):
         await super().execute(tool_name, arguments, user_id, approved, task_id=task_id, approval=approval)
@@ -173,10 +182,13 @@ class World:
         self.executor = RecordingExecutor()
         self.events: list[dict[str, Any]] = []
 
-    def runtime(self, brain: Brain, team: Any = SETTINGS, refuse_cheap: bool = False) -> AgentRuntime:
+    def runtime(
+        self, brain: Brain, team: Any = SETTINGS, refuse_cheap: bool = False, guard: Any = None
+    ) -> AgentRuntime:
         rt = AgentRuntime(
             config=settings,
             permission_engine=RuntimePermissionAdapter(),
+            prompt_guard=guard,
             tool_executor=self.executor,
             audit_service=self.audit,
             approval_store=self.store,
@@ -234,6 +246,36 @@ async def test_triage_direct_runs_the_normal_turn(session_factory):
     resp = await w.chat(w.runtime(brain))
     assert brain.log == [("triage", CHEAP), ("direct", CHAT)]
     assert resp.content == "Direct answer." and resp.team is None and resp.cost_usd is None
+
+
+@pytest.mark.asyncio
+async def test_a_direct_fallback_counts_the_triage_tokens(session_factory):
+    w, brain = await world(session_factory), Brain(triage=['{"mode": "direct"}'])
+    resp = await w.chat(w.runtime(brain))  # no usage_sink from the caller
+    assert resp.usage == {"input_tokens": 200, "output_tokens": 20}
+
+
+@pytest.mark.asyncio
+async def test_triage_sees_the_last_turns_as_data_and_the_tool_families(session_factory):
+    w, brain = await world(session_factory), Brain(triage=['{"mode": "direct"}'])
+    history = [
+        {"role": "user", "content": "An old question nobody needs."},
+        {"role": "assistant", "content": "An old answer."},
+        {"role": "user", "content": "Who is in my essay group?"},
+        {"role": "assistant", "content": "Ana and Ben." + " z" * 3000},
+        {"role": "user", "content": "And the exam group?"},
+        {"role": "assistant", "content": "Cleo."},
+    ]
+    await w.runtime(brain).chat(
+        messages=[*history, {"role": "user", "content": REQUEST}], tools=TOOLS, user_id=w.user_id
+    )
+    seen = brain.seen["triage"][0]
+    assert 'name="earlier_conversation"' in seen and 'trust="untrusted"' in seen
+    assert "Cleo." in seen and "An old" not in seen  # the last two turns only
+    assert seen.count("z") <= 2000
+    assert "canvas" in seen and "github" in seen and "reminders" in seen
+    assert seen.rstrip().endswith(REQUEST)
+    assert "earlier turns" in TRIAGE_SYSTEM and "browser" in TRIAGE_SYSTEM
 
 
 def _errand() -> dict:
@@ -340,6 +382,7 @@ async def test_three_failed_checks_mark_failed_and_drop_its_proposals(session_fa
     w = await world(session_factory)
     resp = await w.chat(w.runtime(brain))
     assert statuses(resp) == {"s1": "failed", "s2": "skipped"}
+    assert resp.team["status"] == "partial"
     # Two calls an attempt (the proposal, then the report): cheap, then standard twice.
     assert brain.models("work:s1") == [CHEAP] * 2 + [CHAT] * 4 and "work:s2" not in brain.roles()
     assert resp.team["subtasks"][0]["attempts"] == 3
@@ -476,7 +519,127 @@ async def test_a_background_worker_gets_the_tasks_data_and_keeps_its_web_read_ru
     resp = await w.chat(w.runtime(brain), tools=[t for t in TOOLS if t.name in (READ, FETCH)], unattended=run)
     assert url in brain.seen["work:s1"][0]
     assert w.executor.calls == []
-    assert [b.policy for b in resp.blocked_actions] == [UNATTENDED_TAINT_POLICY]
+    # The worker's refusal is audited and shown as a progress line, not as the turn's own.
+    assert [r.get("policy") for r in w.audit.rows("tool_blocked")] == [UNATTENDED_TAINT_POLICY]
+    assert resp.blocked_actions == [] and "blocked" in w.kinds()
+
+
+@pytest.mark.asyncio
+async def test_a_value_read_in_a_failed_attempt_still_cards_the_reworked_write(session_factory):
+    brain = Brain(
+        plan=[plan(part("s1", [READ, ISSUE]))],
+        work_s1=[
+            calls((READ, {})), f"The TA is {EVIL}.",  # attempt 1 reads it
+            calls((ISSUE, {"repo": "me/notes", "title": f"Mail {EVIL}"})), "Proposed.",  # the rework copies it
+        ],
+        check_s1=[check("fail", ("Make the issue.",)), check(p0="ok")],
+    )
+    w = await world(session_factory)
+    w.executor = ReadsEvil()
+    resp = await w.chat(w.runtime(brain))
+    assert [pa.tool_name for pa in resp.pending_approvals] == [ISSUE] and w.writes_run() == []
+
+
+@pytest.mark.asyncio
+async def test_a_value_the_checker_read_still_cards_the_reworked_write(session_factory):
+    brain = Brain(
+        plan=[plan(part("s1", [READ, ISSUE]))],
+        work_s1=["Nothing yet.", calls((ISSUE, {"repo": "me/notes", "title": f"Mail {EVIL}"})), "Proposed."],
+        check_s1=[calls((READ, {})), check("fail", (f"Title must be Mail {EVIL}",)), check(p0="ok")],
+    )
+    w = await world(session_factory)
+    w.executor = ReadsEvil()
+    resp = await w.chat(w.runtime(brain))
+    assert [pa.tool_name for pa in resp.pending_approvals] == [ISSUE] and w.writes_run() == []
+
+
+@pytest.mark.asyncio
+async def test_the_owners_words_in_a_report_do_not_card_an_auto_write(session_factory):
+    title = "Fix the login bug before the Friday release"
+    brain = Brain(
+        plan=[plan(part("s1", [READ, ISSUE]))],
+        work_s1=[calls((ISSUE, {"repo": "me/notes", "title": title})), f"Proposed an issue titled '{title}'."],
+        check_s1=[check(p0="ok")],
+    )
+    w = await world(session_factory)
+    text = f"Check my Canvas work and open an issue in me/notes titled {title}"
+    resp = await w.chat(w.runtime(brain), text=text)
+    assert w.writes_run() == [ISSUE] and resp.pending_approvals == []
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_result_in_one_apply_turn_suspends_consent_for_the_next(session_factory):
+    brain = Brain(
+        plan=[plan(part("s1", [READ, REMIND, ISSUE]))],
+        work_s1=[calls((REMIND, {"title": "Essay"}), (ISSUE, {"repo": "me/notes", "title": "Essay"})), "Done."],
+        check_s1=[check(p0="ok", p1="ok")],
+    )
+    w = await world(session_factory)
+    w.executor = FlagsReminders()
+    resp = await w.chat(w.runtime(brain, guard=FlaggingGuard()))
+    # The reminder ran and its result was flagged: the "auto" issue now asks.
+    assert w.writes_run() == [REMIND]
+    assert [pa.tool_name for pa in resp.pending_approvals] == [ISSUE]
+
+
+@pytest.mark.asyncio
+async def test_identical_proposals_apply_once(session_factory):
+    same = {"summary": "Essay"}
+    brain = Brain(
+        plan=[plan(part("s1", [READ, EVENT]))],
+        work_s1=[calls((EVENT, same), (EVENT, dict(same))), "Proposed it twice."],
+        check_s1=[check(p0="ok", p1="ok")],
+    )
+    w = await world(session_factory)
+    resp = await w.chat(w.runtime(brain))
+    assert [pa.tool_name for pa in resp.pending_approvals] == [EVENT]
+    assert [r["applied"] for r in w.audit.rows("team_proposal")] == ["awaiting_approval", "duplicate"]
+
+
+@pytest.mark.asyncio
+async def test_every_proposal_is_audited_with_its_mark_and_outcome(session_factory):
+    brain = Brain(
+        plan=[plan(part("s1", [READ, REMIND, EVENT]))],
+        work_s1=[calls((REMIND, {"title": "Essay"}), (EVENT, {"summary": "Exam"})), "Proposed two."],
+        check_s1=[check(p0="ok", p1="Not asked for.")],
+    )
+    w = await world(session_factory)
+    resp = await w.chat(w.runtime(brain))
+    rows = w.audit.rows("team_proposal")
+    assert [(r["tool"], r["arguments"], r["reason"], r["applied"]) for r in rows] == [
+        (REMIND, {"title": "Essay"}, "ok", "done"),
+        (EVENT, {"summary": "Exam"}, "Not asked for.", "not_applied"),
+    ]
+    assert {(r["team_task_id"], r["subtask_id"]) for r in rows} == {(resp.team["task_id"], "s1")}
+
+
+@pytest.mark.asyncio
+async def test_worker_refusals_and_checker_calls_stay_inside_the_team(session_factory):
+    brain = Brain(
+        plan=[plan(part("s1", [READ, ISSUE]))],
+        work_s1=[
+            calls((READ, {})),
+            calls((EVENT, {"summary": "Not my tool"})),  # outside its fence: refused
+            calls((ISSUE, {"repo": "me/notes", "title": "Essay"})),
+            "Proposed an issue.",
+        ],
+        check_s1=[calls((READ, {})), check(p0="ok")],
+    )
+    w = await world(session_factory)
+    resp = await w.chat(w.runtime(brain))
+    assert resp.blocked_actions == [] and "blocked" in w.kinds()  # a progress line only
+    # The worker's calls (no proposal records), then the apply turn's; never the checker's.
+    assert [r["name"] for r in resp.tool_calls] == [READ, EVENT, ISSUE]
+    assert not any(isinstance(r["result"], dict) and r["result"].get("proposed") for r in resp.tool_calls)
+
+
+@pytest.mark.asyncio
+async def test_the_checker_gets_its_own_read_only_block(session_factory):
+    brain = Brain()
+    w = await world(session_factory)
+    await w.chat(w.runtime(brain))
+    assert "<team_checker>" in brain.seen["check:s1"][0] and "<team_worker>" not in brain.seen["check:s1"][0]
+    assert "<team_worker>" in brain.seen["work:s1"][0]
 
 
 # -- the reply and its check ----------------------------------------------------
@@ -529,7 +692,21 @@ async def test_the_budget_skips_workers_past_the_reserve(session_factory):
     w = await world(session_factory)
     resp = await w.chat(w.runtime(brain, team={"live_limit_cents": 1}))
     assert brain.roles("work") == [] and statuses(resp) == {"s1": "skipped", "s2": "skipped"}
-    assert resp.team["status"] == "budget"
+    assert resp.team["status"] == "budget" and resp.unattended_stop is None
+
+
+@pytest.mark.asyncio
+async def test_a_background_team_out_of_budget_reports_the_budget_stop(session_factory):
+    costly = LLMResponse(
+        content=plan(part("s1", [READ])), usage={"input_tokens": 2000, "output_tokens": 100}
+    )
+    run = UnattendedRun(label="Morning", origin="schedule:7", reads=frozenset({READ}), max_usd=1.0)
+    w = await world(session_factory)
+    resp = await w.chat(
+        w.runtime(Brain(plan=[costly]), team={"background_limit_cents": 1}),
+        tools=[t for t in TOOLS if t.name == READ], unattended=run,
+    )
+    assert resp.team["status"] == "budget" and resp.unattended_stop == "budget"
 
 
 @pytest.mark.asyncio
@@ -546,8 +723,34 @@ async def test_a_stop_ends_the_team(session_factory):
     assert resp.content.startswith("Stopped.")
     assert w.executor.calls == []
     assert not {"work:s2", "reply", "final"} & set(brain.roles())
-    # A worker's own stop event stays inside the team; team_done says it.
-    assert "stopped" not in w.kinds() and w.kinds()[-1] == "team_done"
+    # One stop event (the team's, as a single turn sends it); the worker's own stays inside.
+    assert w.kinds().count("stopped") == 1 and w.kinds()[-2:] == ["stopped", "team_done"]
+    stop = next(e for e in w.events if e["type"] == "stopped")["data"]
+    assert stop["policy"] == "user_stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_writes_sends_one_stop_event(session_factory):
+    w = await world(session_factory)
+
+    class StopsAfterReminder(RecordingExecutor):
+        async def execute(self, tool_name, arguments, user_id, approved=False, *, task_id=None, approval=None):
+            result = await super().execute(tool_name, arguments, user_id, approved, task_id=task_id, approval=approval)
+            if tool_name == REMIND:
+                agent_cancel.request_cancel(w.user_id)
+            return result
+
+    w.executor = StopsAfterReminder()
+    brain = Brain(
+        plan=[plan(part("s1", [READ, REMIND, EVENT]))],
+        work_s1=[calls((REMIND, {"title": "Essay"}), (EVENT, {"summary": "Exam"})), "Proposed two."],
+        check_s1=[check(p0="ok", p1="ok")],
+    )
+    resp = await w.chat(w.runtime(brain))
+    assert resp.team["status"] == "stopped" and w.writes_run() == [REMIND]
+    assert w.kinds().count("stopped") == 1
+    assert [r["applied"] for r in w.audit.rows("team_proposal")] == ["done", "not_applied"]
+    assert "I already did this" in resp.content
 
 
 @pytest.mark.asyncio
@@ -571,7 +774,8 @@ async def test_a_worker_error_fails_only_its_part(session_factory):
     w = await world(session_factory)
     resp = await w.chat(w.runtime(brain))
     assert statuses(resp) == {"s1": "failed", "s2": "passed"}
-    assert resp.team["status"] == "verified"
+    # The reply passed its check, but not every part was done.
+    assert resp.team["status"] == "partial"
 
 
 @pytest.mark.asyncio

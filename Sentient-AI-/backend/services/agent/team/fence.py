@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from services.agent.team.prompts import PROPOSED_NOTE, WORKER_BLOCK
+from services.agent.team.prompts import CHECKER_BLOCK, PROPOSED_NOTE, WORKER_BLOCK
 from services.agent.unattended import UnattendedRun
 
 
@@ -24,9 +24,11 @@ class WorkerFence(UnattendedRun):
     as proposals (never cards), anything else is refused. attended=True in a
     live chat: the web-read taint rule of unattended runs is skipped (the
     turn-wide taint gate still applies), as in an ordinary chat turn.
-    ``origin`` is "team:<task id>"."""
+    ``origin`` is "team:<task id>". ``checker`` gives the read-only
+    checker's system block instead of the worker's."""
 
     attended: bool = False
+    checker: bool = False
     proposals: list[dict[str, Any]] = field(default_factory=list, compare=False, repr=False)
 
     @property
@@ -35,7 +37,7 @@ class WorkerFence(UnattendedRun):
         return False
 
     def system_block(self) -> str:
-        return WORKER_BLOCK
+        return CHECKER_BLOCK if self.checker else WORKER_BLOCK
 
     def propose(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """Record a write call as a proposal; returns what the model reads

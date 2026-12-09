@@ -12,6 +12,7 @@ import type { TeamSummary } from "@/types";
 const TITLES: Record<TeamSummary["status"], string> = {
   running: "Team working",
   verified: "Checked by the team",
+  partial: "Partly done",
   unverified: "Not fully verified",
   budget: "Not fully verified",
   stopped: "Stopped",

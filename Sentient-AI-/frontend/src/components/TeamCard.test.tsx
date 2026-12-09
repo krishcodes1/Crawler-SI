@@ -57,8 +57,10 @@ describe("TeamCard", () => {
     expect(screen.getByText("waiting")).toBeInTheDocument();
   });
 
-  it("titles unverified, stopped and budget runs", () => {
-    const { rerender } = render(<TeamCard team={{ ...DONE, status: "unverified" }} />);
+  it("titles partial, unverified, stopped and budget runs", () => {
+    const { rerender } = render(<TeamCard team={{ ...DONE, status: "partial" }} />);
+    expect(screen.getByRole("button")).toHaveTextContent("Partly done");
+    rerender(<TeamCard team={{ ...DONE, status: "unverified" }} />);
     expect(screen.getByRole("button")).toHaveTextContent("Not fully verified");
     rerender(<TeamCard team={{ ...DONE, status: "stopped" }} />);
     expect(screen.getByRole("button")).toHaveTextContent("Stopped");

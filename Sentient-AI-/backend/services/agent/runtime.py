@@ -3708,6 +3708,7 @@ class AgentRuntime:
         team_member: bool = False,
         scripted: Optional[LLMProvider] = None,
         taint_seed: Sequence[Any] = (),
+        consent: Optional[StandingConsent] = None,
     ) -> AgentResponse:
         """Process a conversation turn.
 
@@ -3782,6 +3783,10 @@ class AgentRuntime:
         provider lease only; neither turn reads or fills the replay cache.
         ``taint_seed`` is what the team's workers read: it joins the taint
         corpus and the standing-consent tripwire before the first call.
+        ``consent`` is the team's one StandingConsent, shared by all its
+        apply turns (honoured only with ``scripted``): the per-turn low-risk
+        cap and the tripwire then hold across them, and the caller renders
+        the note on changes made without asking (``consent.finish``) once.
         Any other turn may be answered by the team instead of the loop below
         while the capability is on (``use_team_settings``,
         ``_team_settings_for``); the response then carries ``team`` and
@@ -3789,6 +3794,10 @@ class AgentRuntime:
         """
         if stop_mark is None:
             stop_mark = agent_cancel.mark(user_id)
+        # Always a sink: a team that falls back to this loop has already put
+        # its triage (and plan) tokens in it, and the loop sums onto them.
+        if usage_sink is None:
+            usage_sink = TurnUsage()
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
         with agent_cancel.watching(user_id, stop_mark):
@@ -3888,6 +3897,7 @@ class AgentRuntime:
                     approved_step=approved_step,
                     taint_seed=taint_seed,
                     no_replay=team_member or scripted is not None,
+                    shared_consent=consent if scripted is not None else None,
                 )
         response.provider, response.model = turn_provider, turn_model
         return response
@@ -4033,6 +4043,13 @@ class AgentRuntime:
                 "audit_write_failed_call_check_escalated", error_type=type(exc).__name__
             )
 
+    def standing_consent(self, user_id: str) -> StandingConsent:
+        """A fresh standing-consent state for one turn (or, for the agent
+        team, for all its apply turns together)."""
+        return StandingConsent(
+            user_id=user_id, grants=self._permission_grants, switch=self._low_risk_switch()
+        )
+
     def _low_risk_switch(self) -> Optional[Callable[[], Awaitable[bool]]]:
         """How a turn reads the owner's low_risk_actions switch: the
         permission adapter's (the capability report); None (on, the
@@ -4139,6 +4156,7 @@ class AgentRuntime:
         approved_step: Optional[ApprovedStep] = None,
         taint_seed: Sequence[Any] = (),
         no_replay: bool = False,
+        shared_consent: Optional[StandingConsent] = None,
     ) -> AgentResponse:
         """The body of :meth:`chat`: scanning, context management and the
         bounded tool loop, on a provider the caller holds a lease on."""
@@ -4322,9 +4340,7 @@ class AgentRuntime:
         # top10:turn_start:permission_tiers
         # Standing consent this turn (auto tier, low-risk tier, grants): the
         # low-risk count, the tripwire, each call's decision.
-        consent = StandingConsent(
-            user_id=user_id, grants=self._permission_grants, switch=self._low_risk_switch()
-        )
+        consent = shared_consent if shared_consent is not None else self.standing_consent(user_id)
         if approved_step is not None:
             # A flagged approved result trips the wire like a flagged result
             # of this turn: no standing consent for the rest of it.
@@ -5665,7 +5681,9 @@ class AgentRuntime:
 
         # top10:turn_end:permission_tiers
         # "Done without asking (low-risk changes you allowed): ..." from facts.
-        final_content = await consent.finish(final_content)
+        # A shared consent's owner (the team) writes that note once.
+        if shared_consent is None:
+            final_content = await consent.finish(final_content)
 
         return AgentResponse(
             content=final_content,

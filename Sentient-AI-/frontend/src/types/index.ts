@@ -193,10 +193,11 @@ export interface TeamSubtask {
 }
 
 /** The agent team's run, as sent in `team_done`, `done.team` and saved on a message. "running"
- *  is client-only: the live card while the turn streams. */
+ *  is client-only: the live card while the turn streams; "partial": the reply passed its check
+ *  but a part failed or was skipped. */
 export interface TeamSummary {
   task_id: string;
-  status: "running" | "verified" | "unverified" | "stopped" | "budget";
+  status: "running" | "verified" | "partial" | "unverified" | "stopped" | "budget";
   cost_usd?: number;
   subtasks: TeamSubtask[];
 }

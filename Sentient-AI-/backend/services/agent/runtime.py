@@ -24,7 +24,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Protocol, Sequence, TypeVar
@@ -3697,6 +3697,9 @@ class AgentRuntime:
         tutor: Optional[TutorTurn] = None,
 
         approved_step: Optional[ApprovedStep] = None,
+        team_member: bool = False,
+        scripted: Optional[LLMProvider] = None,
+        taint_seed: Sequence[Any] = (),
     ) -> AgentResponse:
         """Process a conversation turn.
 
@@ -3764,6 +3767,13 @@ class AgentRuntime:
         ``approved_step`` is the call an approval just ran, when this turn
         resumes its task: the history then ends on its result, as tool output
         (``_run_turn``). None for every other turn.
+
+        The agent team (services/agent/team): ``team_member`` marks a
+        worker's, checker's or apply turn, and ``scripted`` is the apply
+        turn's stand-in model (team/scripted.py), used in place of the
+        provider lease only; neither turn reads or fills the replay cache.
+        ``taint_seed`` is what the team's workers read: it joins the taint
+        corpus and the standing-consent tripwire before the first call.
         """
         if stop_mark is None:
             stop_mark = agent_cancel.mark(user_id)
@@ -3801,7 +3811,12 @@ class AgentRuntime:
             if usage_sink is not None:
                 usage_sink.provider, usage_sink.model = turn_provider, turn_model
             async with (
-                self._lease(turn_provider, turn_model) as provider,
+                # The apply turn's scripted model replaces only the lease:
+                # its egress, system prompt and turn context are a turn's.
+                (
+                    nullcontext(scripted) if scripted is not None
+                    else self._lease(turn_provider, turn_model)
+                ) as provider,
                 bind_egress(ModelEgress(privacy)),
                 # top10:video_transcripts. _run_turn binds the turn's model
                 # (services/agent/turn_context.py); undone here however the
@@ -3824,6 +3839,8 @@ class AgentRuntime:
                     **_unattended_kwargs(unattended),
                     tutor=tutor,
                     approved_step=approved_step,
+                    taint_seed=taint_seed,
+                    no_replay=team_member or scripted is not None,
                 )
         response.provider, response.model = turn_provider, turn_model
         return response
@@ -4036,6 +4053,8 @@ class AgentRuntime:
         tutor: Optional[TutorTurn] = None,
 
         approved_step: Optional[ApprovedStep] = None,
+        taint_seed: Sequence[Any] = (),
+        no_replay: bool = False,
     ) -> AgentResponse:
         """The body of :meth:`chat`: scanning, context management and the
         bounded tool loop, on a provider the caller holds a lease on."""
@@ -4149,8 +4168,10 @@ class AgentRuntime:
         # conversation's cost.
         cache_scope = f"{user_id}:{conversation_id or ''}"
         # An unattended run never replays: its prompt is the same every run.
+        # Nor does a team turn: a worker's or the apply turn's messages can
+        # match an earlier plain turn's, which would skip its calls.
         cached = (
-            None if unattended is not None
+            None if unattended is not None or no_replay
             else self._context_manager.check_cache(messages, scope=cache_scope)
         )
         if cached is not None:
@@ -4192,6 +4213,10 @@ class AgentRuntime:
             # A write this turn makes with a value copied from the approved
             # call's result is tainted like one copied from any tool result.
             taint.add_result(approved_step.result, source=connection_of(approved_step.tool_name))
+        # A team's apply turn starts from what its workers read: a value
+        # copied from there is tainted here like one from this turn's results.
+        for item in taint_seed:
+            taint.add_result(item)
         # top10:turn_start:secret_pii_redaction
         # The turn's ModelEgress, bound by chat() around this turn (None when
         # _run_turn is driven directly: every model call then gets the floor).
@@ -4220,6 +4245,9 @@ class AgentRuntime:
             # A flagged approved result trips the wire like a flagged result
             # of this turn: no standing consent for the rest of it.
             consent.saw(approved_step.result)
+        for item in taint_seed:
+            # A flagged worker result trips the wire as this turn's would.
+            consent.saw(item)
         if input_flagged:
             consent.suspended = True
             logger.info("standing_consent_suspended", user_id=user_id, cause="input")
@@ -4980,6 +5008,21 @@ class AgentRuntime:
                         tool_results.append(record)
                         continue
 
+                    # A team worker's write is only proposed (team/fence.py):
+                    # recorded for its checker and the apply turn, never a
+                    # card, never run. The model reads the fixed note.
+                    from services.agent.team.fence import WorkerFence
+
+                    if isinstance(unattended, WorkerFence):
+                        record = {
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "result": unattended.propose(tc.name, tc.arguments),
+                        }
+                        round_results.append(record)
+                        tool_results.append(record)
+                        continue
+
                     # top10:card_create:scheduler_briefing
                     # An errand run's one card is its payment: a website
                     # step its errand rule did not run is refused here, in
@@ -5511,7 +5554,9 @@ class AgentRuntime:
         # Cache only plain completions (no tool activity of any kind). A
         # stopped turn is never one: replaying "Stopped." for an identical
         # retry would answer it without ever asking the model.
-        if unattended is None and not (tool_results or pending_approvals or blocked_actions or stopped):
+        if unattended is None and not no_replay and not (
+            tool_results or pending_approvals or blocked_actions or stopped
+        ):
             try:
                 self._context_manager.cache_response(
                     replay_messages, final_content, dict(total_usage), scope=cache_scope
@@ -6613,7 +6658,9 @@ class AgentRuntime:
         )
 
         canonical = canonical_tool_name(tc.name)
-        if unattended is not None:
+        # An attended team worker (the owner is in the chat) reads the web as
+        # a chat turn does; the turn-wide taint gate still applies.
+        if unattended is not None and not getattr(unattended, "attended", False):
             reason = taint_refusal(unattended, canonical, tc.arguments, taint)
             return None if reason is None else _refused(reason, UNATTENDED_TAINT_POLICY)
         if prompt_is_tainted(canonical, tc.arguments, taint):

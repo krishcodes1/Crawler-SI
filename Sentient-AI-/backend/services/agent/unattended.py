@@ -55,6 +55,8 @@ from urllib.parse import unquote_plus, urlsplit
 
 UNATTENDED_TASK_PREFIX = "unattended:"
 ERRAND_ORIGIN_PREFIX = "errand:"
+# A team worker's or checker's fence (services/agent/team/fence.py).
+TEAM_ORIGIN_PREFIX = "team:"
 
 UNATTENDED_FENCE_POLICY = "unattended_fence"
 UNATTENDED_TAINT_POLICY = "unattended_taint"
@@ -172,8 +174,8 @@ class UnattendedRun:
     """What one unattended turn may do. ``reads`` and ``writes`` are
     canonical tool names (``canvas.get_upcoming``); ``trusted_text`` is the
     owner's own approved prompt; ``origin`` ("schedule:<id>",
-    "trigger:<id>" or "errand:<id>") is stamped on every card the turn
-    parks. An errand run lists its browser steps (browser.act) among its
+    "trigger:<id>", "errand:<id>" or "team:<id>") is stamped on every card
+    the turn parks. An errand run lists its browser steps (browser.act) among its
     reads. ``searched`` is filled as the turn runs (``note_result``): the
     links and sites the run's web searches returned."""
 
@@ -252,10 +254,12 @@ def fence_refusal(
     if tool_name not in offered or run.verdict(canonical) == "refuse":
         from services.agent.risk import plain_action
 
-        return (
-            f"This {_kind(run)} can't {plain_action(canonical)}. It can only do what "
-            "you picked when you set it up."
+        given = (
+            "use the tools the team lead gave it"
+            if run.origin.startswith(TEAM_ORIGIN_PREFIX)
+            else "do what you picked when you set it up"
         )
+        return f"This {_kind(run)} can't {plain_action(canonical)}. It can only {given}."
     if run.errand and canonical == _ERRAND_READ:
         if _action(arguments) == "click":
             return ERRAND_READ_CLICK_REFUSAL
@@ -441,4 +445,6 @@ def card_fields(
 def _kind(run: UnattendedRun) -> str:
     if run.errand:
         return "errand"
+    if run.origin.startswith(TEAM_ORIGIN_PREFIX):
+        return "part of this task"
     return "trigger" if run.origin.startswith("trigger:") else "scheduled task"

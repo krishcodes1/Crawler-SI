@@ -93,6 +93,39 @@ the chat gets what ran and why it stopped, in plain words
 - `context_manager.py` — token estimation, per-model context windows, message summarization/compression, offered-tool-set selection, turn-replay cache. The offered array holds up to `MAX_OFFERED_TOOLS` = 64 tools (24 for a model whose window is under 64k tokens, `offered_tool_cap`); a tool is chosen together with its `UNDO_COMPANIONS` (create with list and delete) and its `LADDER_COMPANIONS` (`browser.read` with `browser.act` and `browser.checkout`, the tools its own refusals name), or not at all.
 - `audit_facts.py` — `keep_facts`/`FactRules`: what a `tool_executed` audit row keeps of a result by allowlist (numbers, flags, named ids and Crawler's own words; any other list counted). `runtime.result_for_audit` uses it with each skill's rules for `schedule.*`, `study.*` and `triggers.*` results.
 
+## Agent team (`backend/services/agent/team/`)
+
+Spec: `docs/superpowers/specs/2026-12-08-agent-team-design.md`. Entered from `AgentRuntime.chat()`
+(`_team_settings_for`) when the `agent_team` capability is on, except for a team member's or apply
+turn, a resumed approval, an errand or a tutor-mode turn.
+
+- `orchestrator.py` — `run_team` / `TeamCall`: triage on the cheap tier ("direct" falls back to
+  the single agent), a plan on the strong tier, workers in dependency waves (at most three at once)
+  as `chat(team_member=True)` turns under a `WorkerFence`, a read-only checker per part with up to
+  two reworks one tier up, one scripted apply turn per distinct checked proposal (shared
+  `StandingConsent`, taint seeded from everything the task read, `_Task.read`), then the reply and
+  its final check. Events `team_plan` / `team_subtask` / `team_done`; audit rows
+  `team_task_started`, `team_task_finished`, `team_proposal`, `team_proposal_refused`. Statuses
+  verified, unverified, partial, stopped, budget.
+- `plan.py` — `parse_triage`, `parse_plan` (1–5 parts, only the turn's own tools, writes classified
+  by `fence.classify_tool`), `order` (waves), `first_object`, `PlanError`.
+- `tiers.py` — `Tiers`: cheap / standard / strong model on the chat's own provider (`CHEAP_DEFAULTS`,
+  owner overrides), `mark_failed` falls back to the chat model, `bump` for reworks.
+- `budget.py` — `TeamBudget`: the task's USD pool (live 25¢, background min(15¢, the run's
+  limit)), a quarter held back for checking and the reply, even shares for workers.
+- `fence.py` — `WorkerFence` (extends `UnattendedRun`): reads run, writes become proposals
+  (`PROPOSED_RESULT`), anything else is refused; the checker's variant allows reads only.
+- `scripted.py` — `ScriptedProvider`: the apply turn's stand-in model, asking for exactly one
+  checked call, so every gate of a normal turn decides it.
+- `prompts.py` — every fixed team prompt (triage, plan, worker and checker blocks, final check,
+  reply instruction).
+- Capability `agent_team` (`services/capabilities/agent_team.py`): limits and tier overrides,
+  string settings checked against `installation._MODEL_RE`. Persistence: `messages.team`
+  (migration `0038_message_team`). Frontend: `components/TeamCard.tsx`, live state in
+  `pages/Chat.tsx`, the `agent_team` group in `CapabilitySettings.tsx`; Telegram/Slack progress
+  lines in `services/notifications/progress.phrase_for`.
+- Tests: `tests/test_team_*.py`, `TeamCard.test.tsx`.
+
 ## Built-in tools (`backend/services/tools/`)
 
 - `desktop.py` — `desktop.screenshot` (mss capture, downscale, capability-gated).

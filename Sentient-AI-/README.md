@@ -408,6 +408,30 @@ them read-only.
 | **Ask before calls that break a tool rule** | Checks every action against a few built-in safety rules and the rules you add on the Security page; a call that breaks one waits for your approval, and the card names the rule. | On |
 | **Check files with VirusTotal** | Looks up the fingerprint (SHA-256) of files people send Crawler and of email attachments, with your own key; a file is uploaded only after you approve a card for it (`security.check_file`, `security.upload_to_virustotal`). | On |
 
+### Checked team
+
+For a request with several parts, Crawler can work as a small team instead of
+one agent (the **Agent team** switch, on by default). A planner splits the
+request into up to five parts, cheaper models do the parts, a checker reads
+each result back with read-only tools and sends weak work back (twice at
+most, on a stronger model), and the answer is checked once more before it is
+sent. Workers never change anything themselves: every change they propose is
+checked, then goes through the same approval cards, permission switches and
+injection checks as a normal turn. If something couldn't be verified, the
+reply says so. Simple requests skip the team.
+
+A team makes more model calls than one agent; it saves money only because
+most of them run on a cheap model. Each request has a limit (25¢ in chat,
+15¢ for scheduled and trigger runs), set with the cheap, standard and strong
+model for each tier under the switch in **Settings → Permissions**.
+
+Related safeguards in the same place: **Daily spend cap** (per person per
+day, $5 by default; at 80% the reply says so, at 100% Crawler stops for the
+day; `/budget` shows where you are) and **Model failover** (a backup provider
+and model used only when your main provider is down or rate-limited; a local
+Ollama model never fails over to the cloud). Scheduled and trigger runs use
+a cheaper model unless you name one.
+
 See `backend/services/capabilities/README.md` if you're adding a new one —
 declaring a capability there is what drives the switch, the gating, and the
 prompt text; nothing else needs to change.

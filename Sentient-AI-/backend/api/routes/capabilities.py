@@ -69,9 +69,9 @@ class CapabilitiesPatch(BaseModel):
 
 
 class CapabilitySettingsPatch(BaseModel):
-    # Strict: a spending cap is a number, never "25", true or null (a model
-    # name is the one text setting). The
-    # service checks the names and the range.
+    # Strict: a spending cap is a number, never "25", true or null; a model
+    # name (agent_team) is the one text setting. The service checks the
+    # names, the range and the model-name characters.
     settings: dict[str, StrictInt | StrictFloat | StrictStr]
 
 

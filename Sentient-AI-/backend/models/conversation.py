@@ -143,6 +143,8 @@ class Message(Base):
         JSON,
         nullable=True,
     )
+    # The agent team's summary for this reply (plan, per-part status, cost); null when no team ran.
+    team: Mapped[Optional[Dict]] = mapped_column(JSON, nullable=True)
     # Image attachments sent with a user message, as METADATA only:
     # [{"media_type": "image/jpeg", "size_bytes": 812345, "sha256": "..."}].
     #

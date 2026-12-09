@@ -270,6 +270,27 @@ def _capped(text: str) -> str:
     return text if len(text) <= MAX_PHRASE_CHARS else text[: MAX_PHRASE_CHARS - 1] + "…"
 
 
+_PART_ID_RE = re.compile(r"s([1-5])")
+
+
+def _team_phrase(kind: str, data: Any) -> Optional[str]:
+    """Team lines use only a count and a part number, never a goal or model text."""
+    if not isinstance(data, Mapping):
+        return None
+    if kind == "team_plan":
+        parts = data.get("subtasks")
+        if isinstance(parts, list) and 2 <= len(parts) <= 5:
+            return f"Splitting this into {len(parts)} parts…"
+        return None
+    sid, status = data.get("id"), data.get("status")
+    match = _PART_ID_RE.fullmatch(sid) if isinstance(sid, str) else None
+    if match and status == "running":
+        return f"Working on part {match.group(1)}…"
+    if match and status == "checking":
+        return f"Checking part {match.group(1)}…"
+    return None
+
+
 def phrase_for(event: Mapping[str, Any]) -> Optional[str]:
     """The progress line for one runtime event, or None for no line.
 
@@ -277,6 +298,8 @@ def phrase_for(event: Mapping[str, Any]) -> Optional[str]:
     approvals show up in the final reply (and the approval card) instead.
     """
     kind = event.get("type")
+    if kind in ("team_plan", "team_subtask"):
+        return _team_phrase(kind, event.get("data"))
     if kind != "tool_call":
         return None
     data = event.get("data")

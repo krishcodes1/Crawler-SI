@@ -396,6 +396,7 @@ class MessageResponse(BaseModel):
     role: MessageRole
     content: str
     tool_calls: Optional[Union[Dict, List]] = None
+    team: Optional[Dict] = None
     attachments: Optional[List] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
@@ -1443,6 +1444,7 @@ async def send_message(
         content=agent_response.content,
         # Image data is delivered, never stored (spec §9): the row keeps the placeholder the model saw.
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+        team=agent_response.team,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -1758,6 +1760,7 @@ async def stream_message(
                     if etype == "done":
                         final_content = data.get("content", "")
                         tool_calls_payload = data.get("tool_calls", []) or []
+                        team_payload = data.get("team") or None
                         usage_payload = data.get("usage", {}) or {}
                         turn_provider = data.get("provider") or None
                         turn_model = data.get("model") or None
@@ -1797,6 +1800,7 @@ async def stream_message(
                     role=MessageRole.assistant,
                     content=final_content,
                     tool_calls=_stored_tool_calls(tool_calls_payload) or None,
+                    team=team_payload,
                     **_usage_columns(usage_payload, turn_provider, turn_model),
                 )
                 db.add(assistant)
@@ -2287,6 +2291,7 @@ async def _resume_after_approval(
         role=MessageRole.assistant,
         content=agent_response.content,
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+        team=agent_response.team,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -3376,6 +3381,7 @@ def build_chat_applier(
                     role=MessageRole.assistant,
                     content=agent_response.content,
                     tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+                    team=agent_response.team,
                     **_usage_columns(
                         # top10:voice_notes: a replay-cache hit answers no
                         # usage, but a seeded turn still spent its seed.

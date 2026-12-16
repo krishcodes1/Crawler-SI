@@ -507,6 +507,8 @@ async def wire_services(
         # An install that predates the setup wizard must not be pushed
         # through it after an upgrade.
         await installation.stamp_setup_if_legacy()
+        # The Google sign-in client the owner saved on the Apps page.
+        await installation.load_google_oauth_client()
     except Exception as exc:
         # Only reachable in development without a database (production
         # already failed fast above); every request would fail anyway.

@@ -61,6 +61,9 @@ class Installation(Base):
     # HIBP, VirusTotal): one AES-256-GCM blob of {name: key}, like
     # llm_api_keys, but never listed as an AI provider. Migration 0025.
     security_service_keys: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    # The Google sign-in client the owner pasted on the Apps page: one
+    # AES-256-GCM blob of {"client_id", "client_secret"}. Migration 0042.
+    google_oauth_client: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
     allow_registration: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )

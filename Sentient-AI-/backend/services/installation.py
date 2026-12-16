@@ -1,6 +1,6 @@
 """Reads and updates the single installation row: capability switches, default LLM
-provider and keys, Telegram token, the owner's security service keys,
-registration and setup state.
+provider and keys, Telegram token, the owner's security service keys, the
+Google sign-in client, registration and setup state.
 
 Why it exists: Routes, the runtime and main.py need one cached, locked and
 audited view of owner configuration with env-over-database precedence; its
@@ -711,6 +711,60 @@ class InstallationService:
             endpoint=f"/api/security/keys/{name}",
         )
         await self._changed("capabilities")
+
+    # ── Google sign-in client ──────────────────────────────────────────
+    #
+    # The Google OAuth client pair the owner pasted on the Apps page, in the
+    # encrypted installation.google_oauth_client blob. The broker resolves
+    # clients synchronously, so the pair is handed to oauth_config at startup
+    # (load_google_oauth_client) and on every change; GOOGLE_OAUTH_CLIENT_ID
+    # in the environment still wins there. A blob that no longer decrypts
+    # reads as not set up; saving a new pair replaces it (it holds nothing
+    # else).
+
+    def _google_client(self, blob: Optional[bytes]) -> Optional[tuple[str, str]]:
+        pair, _unreadable = self._decrypt_keys(blob, event="installation_google_client_undecryptable")
+        client_id = pair.get("client_id", "").strip()
+        secret = pair.get("client_secret", "").strip()
+        return (client_id, secret) if client_id and secret else None
+
+    @staticmethod
+    def _publish_google_client(pair: Optional[tuple[str, str]]) -> None:
+        # Imported here: the connectors package pulls in the agent modules.
+        from services.connectors.oauth_config import OAuthClient, set_app_client
+
+        set_app_client("google", OAuthClient(*pair) if pair else None)
+
+    async def load_google_oauth_client(self) -> None:
+        """Hand the stored pair (if any) to the sign-in resolver."""
+        async with self._session_factory() as session:
+            row = await self._get_or_create(session)
+            pair = self._google_client(row.google_oauth_client)
+            await session.commit()
+        self._publish_google_client(pair)
+
+    async def set_google_oauth_client(
+        self, pair: Optional[tuple[str, str]], *, actor_id: uuid.UUID
+    ) -> None:
+        """Store (client_id, client_secret) or clear it (None), audited as
+        google_sign_in_updated {"configured"}: never the id or the secret.
+        The caller validates the pair."""
+
+        def mutate(row: Installation) -> Mapping[str, Any]:
+            row.google_oauth_client = (
+                encrypt_credentials(json.dumps({"client_id": pair[0], "client_secret": pair[1]}))
+                if pair
+                else None
+            )
+            return {"configured": pair is not None}
+
+        await self._write(
+            mutate,
+            actor_id=actor_id,
+            action="google_sign_in_updated",
+            endpoint="/api/oauth/google/client",
+        )
+        self._publish_google_client(pair)
 
     # ── secrets ────────────────────────────────────────────────────────
 

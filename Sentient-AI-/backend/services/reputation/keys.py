@@ -23,7 +23,7 @@ from __future__ import annotations
 import importlib
 import re
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from core.config import SERVICE_KEY_FIELDS
 
@@ -173,6 +173,32 @@ if tuple(spec.name for spec in _SPECS) != tuple(SERVICE_KEY_FIELDS):
     raise RuntimeError("services/reputation/keys.py rows are out of step with SERVICE_KEY_FIELDS")
 
 _BY_NAME: dict[str, ServiceKeySpec] = {spec.name: spec for spec in _SPECS}
+
+
+# Any text shaped like one of the keys above (their patterns, unanchored, not
+# inside a longer run of key characters). Crawler's view of the screen and of
+# its browser's pages hides it (hide_service_keys), so a key a provider's page
+# shows on the way to the clipboard never reaches the model, the chat or the
+# audit log. It also hides an MD5 or SHA-256 shown on those pages: a known cost.
+KEY_HIDDEN = "[API key hidden]"
+_ANY_KEY = re.compile(
+    r"(?<![0-9A-Za-z_-])(?:"
+    + "|".join(dict.fromkeys(spec.key_pattern.pattern.strip("^$") for spec in _SPECS))
+    + r")(?![0-9A-Za-z_-])"
+)
+
+
+def hide_service_keys(value: Any) -> Any:
+    """A copy of *value* (a tool result: dicts, lists and strings) with every
+    key-shaped string replaced by ``KEY_HIDDEN``. Data URLs (screenshots) are
+    left as they are: base64 can spell a key shape by chance."""
+    if isinstance(value, str):
+        return value if value.startswith("data:") else _ANY_KEY.sub(KEY_HIDDEN, value)
+    if isinstance(value, dict):
+        return {k: hide_service_keys(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(hide_service_keys(v) for v in value)
+    return value
 
 
 def service_key_specs() -> tuple[ServiceKeySpec, ...]:

@@ -6,7 +6,7 @@
  * failed turns all touch the same message state, so the page owns it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   Plus,
   Bot,
@@ -52,6 +52,7 @@ import {
   updateCapabilities,
   updateConversation,
 } from "@/services/api";
+import { forgetChatAsk, pendingChatAsk } from "@/services/chatAsk";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import MarkdownMessage from "@/components/MarkdownMessage";
 import ProviderErrorText from "@/components/ProviderErrorText";
@@ -587,6 +588,9 @@ export default function Chat() {
   // also renders on its own.
   const compact = new URLSearchParams(window.location.search).get("compact") === "1";
   const startedFresh = useRef(false);
+  // A task another page handed over (services/chatAsk.ts), sent once on a new thread.
+  const [ask] = useState(pendingChatAsk);
+  const askSent = useRef(false);
   const [me, setMe] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   // The owner's switched-off capabilities, so a reply that says one is off can offer to turn it on.
@@ -731,7 +735,7 @@ export default function Chat() {
               setCreateError(err.message);
               setActiveConv((current) => current ?? convs[0]?.id ?? null);
             });
-        } else if (!searchTerm && convs.length > 0) {
+        } else if (!searchTerm && convs.length > 0 && !ask) {
           // Only auto-select while browsing: during a search, jumping into
           // the first hit would yank the reader out of the thread they are
           // already reading.
@@ -748,7 +752,7 @@ export default function Chat() {
     };
     // convQuery already encodes convRetryKey; it is the Retry button's
     // only way of re-running this effect.
-  }, [me, convQuery, searchTerm, compact]);
+  }, [me, convQuery, searchTerm, compact, ask]);
 
   // Switching threads (or retrying a failed load) starts the thread UI from a
   // clean slate. This is adjusted during render — React's "reset state when
@@ -1283,6 +1287,16 @@ export default function Chat() {
       setStreamStatus(null);
     }
   };
+
+  // The handed-over task goes out once the user and the thread list are known; with no thread
+  // picked, sendContent opens a new one for it.
+  const sendAsk = useEffectEvent((text: string) => void sendContent(text, []));
+  useEffect(() => {
+    if (!ask || !me || !listLoaded || askSent.current) return;
+    askSent.current = true;
+    forgetChatAsk();
+    sendAsk(ask);
+  }, [ask, me, listLoaded]);
 
   const handleApprovalDecision = async (actionId: string, ...decision: ApprovalDecision) => {
     const decided = await decideApproval(actionId, ...decision);

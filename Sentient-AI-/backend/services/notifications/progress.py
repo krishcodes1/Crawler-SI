@@ -154,6 +154,7 @@ _TOOL_PHRASES: dict[str, Optional[str]] = {
     "system.install_capability": "Installing software…",
     "shortcuts.list": "Checking your shortcuts…",
     "shortcuts.run": "Running your shortcut…",
+    "service_keys.save_from_clipboard": "Saving the key you copied…",
     # top10:secret_pii_redaction
 
     # top10:file_extraction

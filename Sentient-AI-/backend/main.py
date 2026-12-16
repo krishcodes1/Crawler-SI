@@ -79,6 +79,7 @@ from services.notifications.slack_manager import SlackManager
 from services.notifications.telegram import NotifyingApprovalStore, TelegramService
 from services.notifications.telegram_manager import TelegramManager
 from services.notifications.voice import voice_notes_for  # top10:voice_notes
+from services.tools.service_keys import ServiceKeysToolkit
 from services.tools.system import SystemToolkit
 from services.platform import current as current_platform
 from services.tools.browser import guard as browser_guard
@@ -684,6 +685,8 @@ async def wire_services(
         web_toolkit=WebToolkit(resolver=site_rules.wrap_resolver(validated_addresses)),
         watch_toolkit=WatchToolkit(session_factory, resolver=site_resolver),
         knowledge_toolkit=KnowledgeToolkit(session_factory, url_resolver=site_resolver),
+        # "Have Crawler get it": the key the owner copied, saved like Settings' Save.
+        service_keys_toolkit=ServiceKeysToolkit(installation, session_factory),
     )
     # Security wave (S5): the dispatcher and the catalog read the MCP pins.
     tool_executor.use_mcp_pins(mcp_pins)

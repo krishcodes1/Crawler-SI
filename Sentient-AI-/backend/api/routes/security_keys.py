@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from collections import deque
 from typing import Any, Optional
 
@@ -181,6 +182,40 @@ async def _state(installation: InstallationService, name: str) -> dict[str, bool
     return (await installation.service_key_status()).get(name, {})
 
 
+async def store_tested_key(
+    installation: InstallationService, spec: ServiceKeySpec, key: str, *, actor_id: uuid.UUID
+) -> KeyTestResult:
+    """Save's path for a key already in *spec*'s format, shared with the
+    agent's service_keys.save_from_clipboard: refused while the environment
+    provides the key or the stored keys do not decrypt, rate-limited, proved
+    by the service's own test, then stored encrypted (audited as
+    service_key_updated by the installation service). Every refusal is an
+    HTTPException with a fixed sentence or the tester's scrubbed one."""
+    _refuse_env_managed(spec, (await _state(installation, spec.name)).get("key_from_env", False))
+    if await installation.service_keys_unreadable():
+        # Saving would replace every stored service key with this one.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_SERVICE_KEYS_MESSAGE
+        )
+    _check_rate_limit(spec.name, actor_id)
+    result = await _run_test(spec, key)
+    if not result.ok:
+        logger.info("security_key_saved", service=spec.name, ok=False)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.detail)
+    try:
+        await installation.set_service_key(spec.name, key, actor_id=actor_id)
+    except RuntimeError as exc:
+        # The blob stopped decrypting between the check above and the write;
+        # any other RuntimeError is a bug.
+        if str(exc) != UNREADABLE_SERVICE_KEYS_MESSAGE:
+            raise
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_SERVICE_KEYS_MESSAGE
+        )
+    logger.info("security_key_saved", service=spec.name, ok=True)
+    return result
+
+
 # ── routes ────────────────────────────────────────────────────────────────
 
 
@@ -238,28 +273,7 @@ async def save_service_key(
     key = await _typed_key(request, spec)
     if key is None:
         raise HTTPException(status_code=_UNPROCESSABLE, detail=_ENTER_A_KEY)
-    _refuse_env_managed(spec, (await _state(installation, spec.name)).get("key_from_env", False))
-    if await installation.service_keys_unreadable():
-        # Saving would replace every stored service key with this one.
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_SERVICE_KEYS_MESSAGE
-        )
-    _check_rate_limit(spec.name, admin.id)
-    result = await _run_test(spec, key)
-    if not result.ok:
-        logger.info("security_key_saved", service=spec.name, ok=False)
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.detail)
-    try:
-        await installation.set_service_key(spec.name, key, actor_id=admin.id)
-    except RuntimeError as exc:
-        # The blob stopped decrypting between the check above and the write;
-        # any other RuntimeError is a bug.
-        if str(exc) != UNREADABLE_SERVICE_KEYS_MESSAGE:
-            raise
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_SERVICE_KEYS_MESSAGE
-        )
-    logger.info("security_key_saved", service=spec.name, ok=True)
+    result = await store_tested_key(installation, spec, key, actor_id=admin.id)
     # The tester's own sentence ("Google answered: the key works."): testers
     # never quote the key (keys.py), so it is safe to hand back.
     return {

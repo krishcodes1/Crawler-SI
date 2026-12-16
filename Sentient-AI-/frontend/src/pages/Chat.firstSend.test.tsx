@@ -25,6 +25,7 @@ vi.mock("@/services/api", async (importOriginal) => ({
 }));
 
 import Chat from "@/pages/Chat";
+import { askInChat, pendingChatAsk } from "@/services/chatAsk";
 import {
   createConversation,
   getConversation,
@@ -47,6 +48,7 @@ const FRESH: Conversation = {
 
 describe("Chat with no conversation open", () => {
   beforeEach(() => {
+    sessionStorage.clear();
     Element.prototype.scrollIntoView = vi.fn();
     vi.mocked(getMe).mockResolvedValue(ME);
     vi.mocked(getConversations).mockResolvedValue([]);
@@ -98,5 +100,21 @@ describe("Chat with no conversation open", () => {
       "What's due this week in my classes?",
     ]);
     expect(screen.queryByRole("button", { name: "What's due this week in my classes?" })).toBeNull();
+  });
+
+  it("sends a task another page handed over once, on a new thread", async () => {
+    const ask = "Get my VirusTotal API key from virustotal.com in Chrome and save it.";
+    askInChat(ask);
+    vi.mocked(getConversations).mockResolvedValue([{ ...FRESH, id: "older", title: "Older chat" }]);
+    render(<Chat />);
+
+    await waitFor(() => expect(streamMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(streamMessage).mock.calls[0].slice(0, 2)).toEqual(["fresh", ask]);
+    expect(createConversation).toHaveBeenCalledTimes(1);
+    // The older thread is never opened under it, and the task is not sent again.
+    expect(getConversation).not.toHaveBeenCalled();
+    expect(pendingChatAsk()).toBeNull();
+    await act(async () => finishTurn());
+    expect(streamMessage).toHaveBeenCalledTimes(1);
   });
 });

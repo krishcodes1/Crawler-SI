@@ -15,6 +15,7 @@
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type {
   LinkReputationStatus,
@@ -43,6 +44,7 @@ vi.mock("@/services/api", () => {
 });
 
 import ServiceKeysTab from "@/pages/security/ServiceKeysTab";
+import { forgetChatAsk, pendingChatAsk } from "@/services/chatAsk";
 import {
   ApiError,
   getLinkReputationStatus,
@@ -140,6 +142,18 @@ function shortTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
+/** The tab on Security, with a stand-in Chat page that "Have Crawler get it" opens. */
+function renderTab() {
+  return render(
+    <MemoryRouter initialEntries={["/security"]}>
+      <Routes>
+        <Route path="/security" element={<ServiceKeysTab />} />
+        <Route path="/chat" element={<p>Chat page</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
 /** Render the tab with the given key list and status answers; resolves once the rows show. */
 async function mount({
   keys = keyList(),
@@ -148,7 +162,7 @@ async function mount({
   vi.mocked(getSecurityKeys).mockResolvedValue(keys);
   if (status instanceof Error) vi.mocked(getLinkReputationStatus).mockRejectedValue(status);
   else vi.mocked(getLinkReputationStatus).mockResolvedValue(status);
-  render(<ServiceKeysTab />);
+  renderTab();
   await screen.findByRole("region", { name: "Google Safe Browsing" });
 }
 
@@ -174,7 +188,7 @@ describe("ServiceKeysTab", () => {
       keyList({ safe_browsing: { key_stored: true }, hibp: { key_from_env: true } }),
     );
     vi.mocked(getLinkReputationStatus).mockResolvedValue(linkStatus());
-    render(<ServiceKeysTab />);
+    renderTab();
 
     expect(screen.getByRole("heading", { name: "Service keys" })).toBeInTheDocument();
     expect(screen.getByText("Loading service keys…")).toBeInTheDocument();
@@ -581,12 +595,46 @@ describe("ServiceKeysTab", () => {
     expect(line).not.toHaveTextContent("Link checks: on");
   });
 
-  it("shows the blocked reason when no Google key is saved", async () => {
+  it("leaves out the blocked hint while no Google key is saved: the Google rows already say so", async () => {
     await mount({ status: linkStatus() });
 
-    const line = await screen.findByRole("region", { name: "Link checks with Google" });
-    expect(line).toHaveTextContent(BLOCKED_REASON);
-    expect(line).not.toHaveTextContent("Link checks: on");
+    await waitFor(() => expect(getLinkReputationStatus).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("region", { name: "Link checks with Google" })).not.toBeInTheDocument();
+    expect(screen.queryByText(BLOCKED_REASON)).not.toBeInTheDocument();
+  });
+
+  it("offers Have Crawler get it on each row without a key, and it opens Chat with the request", async () => {
+    forgetChatAsk();
+    await mount({ keys: keyList({ safe_browsing: { key_stored: true }, hibp: { key_from_env: true } }) });
+    const get = (label: string) =>
+      within(row(label)).queryByRole("button", { name: `Have Crawler get the ${label} key` });
+
+    expect(get("Google Safe Browsing")).toBeNull();
+    expect(get("Have I Been Pwned")).toBeNull();
+    expect(get("Google Web Risk")).toBeEnabled();
+    // The services a key costs money for say so: Crawler never pays or subscribes.
+    expect(row("Google Web Risk")).toHaveTextContent(
+      "Needs billing on your Google Cloud project that you turn on first.",
+    );
+    expect(row("Have I Been Pwned")).not.toHaveTextContent("Needs a paid");
+    expect(row("VirusTotal")).not.toHaveTextContent("Needs");
+
+    fireEvent.click(get("VirusTotal") as HTMLElement);
+
+    expect(await screen.findByText("Chat page")).toBeInTheDocument();
+    expect(pendingChatAsk()).toBe("Get my VirusTotal API key from virustotal.com in Chrome and save it.");
+    expect(saveSecurityKey).not.toHaveBeenCalled();
+    forgetChatAsk();
+  });
+
+  it("says a Have I Been Pwned key needs a paid subscription first", async () => {
+    await mount();
+    expect(
+      within(row("Have I Been Pwned")).getByRole("button", { name: "Have Crawler get the Have I Been Pwned key" }),
+    ).toBeEnabled();
+    expect(row("Have I Been Pwned")).toHaveTextContent(
+      "Needs a paid Have I Been Pwned subscription that you set up first.",
+    );
   });
 
   it("hides the link-check line when its status cannot be loaded and keeps the keys usable", async () => {
@@ -625,7 +673,7 @@ describe("ServiceKeysTab", () => {
       .mockRejectedValueOnce(new ApiError("Request failed: Internal Server Error", 500))
       .mockResolvedValueOnce(keyList());
     vi.mocked(getLinkReputationStatus).mockResolvedValue(linkStatus());
-    render(<ServiceKeysTab />);
+    renderTab();
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Request failed: Internal Server Error");
@@ -645,12 +693,13 @@ describe("ServiceKeysTab", () => {
     vi.mocked(getLinkReputationStatus).mockRejectedValue(
       new ApiError("Only the owner of this install can change this.", 403),
     );
-    render(<ServiceKeysTab />);
+    renderTab();
 
     expect(
       await screen.findByText("Only the owner of this install can manage service keys."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // No "Have Crawler get it" either: only the owner manages keys.
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(document.querySelectorAll("input")).toHaveLength(0);
   });

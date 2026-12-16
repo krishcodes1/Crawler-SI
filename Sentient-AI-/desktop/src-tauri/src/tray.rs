@@ -1,13 +1,14 @@
 //! The tray / menu-bar icon and its menu:
-//! Open Crawler AI · Quick Ask · Start · Stop · Show logs · Check for updates · Quit.
+//! Open Crawler AI · Quick Ask · Show Crawler buddy · Start · Stop · Show logs · Check for updates
+//! · Quit.
 //!
 //! Why it exists: closing a window only hides it, so the tray is how people get back to the
 //! app, control the stack without opening a terminal, and quit. With the Docker stack Quit exits
 //! the app only — the stack keeps running, so scheduled work and Telegram replies carry on. The
 //! native (Mac) stack is the app's own processes and stops with it (main.rs, RunEvent::Exit).
 
-use crawler_ai_desktop::{commands, updates, windows};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use crawler_ai_desktop::{buddy, commands, updates, windows};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Runtime};
 
@@ -18,6 +19,7 @@ pub const SHOW_LOGS_EVENT: &str = "tray://show-logs";
 pub enum TrayAction {
     Open,
     QuickAsk,
+    Buddy,
     Start,
     Stop,
     ShowLogs,
@@ -26,9 +28,10 @@ pub enum TrayAction {
 }
 
 impl TrayAction {
-    pub const ALL: [TrayAction; 7] = [
+    pub const ALL: [TrayAction; 8] = [
         TrayAction::Open,
         TrayAction::QuickAsk,
+        TrayAction::Buddy,
         TrayAction::Start,
         TrayAction::Stop,
         TrayAction::ShowLogs,
@@ -41,6 +44,7 @@ impl TrayAction {
         match self {
             TrayAction::Open => "open",
             TrayAction::QuickAsk => "quick-ask",
+            TrayAction::Buddy => "buddy",
             TrayAction::Start => "start",
             TrayAction::Stop => "stop",
             TrayAction::ShowLogs => "show-logs",
@@ -54,6 +58,7 @@ impl TrayAction {
         match self {
             TrayAction::Open => "Open Crawler AI",
             TrayAction::QuickAsk => "Quick Ask",
+            TrayAction::Buddy => "Show Crawler buddy",
             TrayAction::Start => "Start",
             TrayAction::Stop => "Stop",
             TrayAction::ShowLogs => "Show logs",
@@ -83,11 +88,21 @@ pub fn create<R: Runtime>(
         true,
         quick_ask_hotkey.as_deref(),
     )?;
+    // A check mark: the menu flips it on click, buddy::toggle flips the setting it mirrors.
+    let show_buddy = CheckMenuItem::with_id(
+        app,
+        TrayAction::Buddy.id(),
+        TrayAction::Buddy.label(),
+        true,
+        buddy::enabled(),
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(
         app,
         &[
             &item(TrayAction::Open)?,
             &quick_ask,
+            &show_buddy,
             &PredefinedMenuItem::separator(app)?,
             &item(TrayAction::Start)?,
             &item(TrayAction::Stop)?,
@@ -150,6 +165,7 @@ fn handle<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
     match action {
         TrayAction::Open => windows::show_main_window(app),
         TrayAction::QuickAsk => windows::toggle_quick_ask(app),
+        TrayAction::Buddy => buddy::toggle(app),
         // Start/Stop run in the background and report on the status window's live log.
         TrayAction::Start => {
             commands::start_stack_in_background(app);
@@ -180,13 +196,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_has_the_seven_actions_in_order() {
+    fn menu_has_the_eight_actions_in_order() {
         let labels: Vec<_> = TrayAction::ALL.iter().map(|a| a.label()).collect();
         assert_eq!(
             labels,
             [
                 "Open Crawler AI",
                 "Quick Ask",
+                "Show Crawler buddy",
                 "Start",
                 "Stop",
                 "Show logs",

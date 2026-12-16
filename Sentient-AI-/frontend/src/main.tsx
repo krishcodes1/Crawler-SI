@@ -28,6 +28,12 @@ import "@fontsource/jetbrains-mono/500.css";
 import "@fontsource/jetbrains-mono/600.css";
 import "./styles/globals.css";
 
+// The desktop app's buddy windows are transparent around the pill: so is the
+// page, from before the first paint the app waits for (pages/Buddy.tsx).
+if (window.location.pathname === "/buddy") {
+  document.documentElement.classList.add("buddy-window");
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary>

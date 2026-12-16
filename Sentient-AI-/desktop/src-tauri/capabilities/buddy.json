@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "buddy",
+  "description": "The Crawler buddy pill (label \"buddy\", http://localhost:3000/buddy): it may be dragged by its worm (data-tauri-drag-region) and nothing else. No core APIs, no events, no app commands; its card (\"buddy-peek\") is in no capability.",
+  "windows": ["buddy"],
+  "local": false,
+  "remote": {
+    "urls": ["http://localhost:3000/*", "http://127.0.0.1:3000/*"]
+  },
+  "permissions": ["core:window:allow-start-dragging"]
+}

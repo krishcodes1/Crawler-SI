@@ -12,7 +12,6 @@
  * the app for). Outside the app it is an ordinary page.
  */
 
-import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ActivityDetails, Worm } from "@/components/CrawlerStatus";
 import { statusOf, useActivity } from "@/hooks/useActivity";
@@ -21,12 +20,6 @@ export default function Buddy() {
   const peek = useSearchParams()[0].get("peek") === "1";
   const view = useActivity(2000);
   const status = statusOf(view);
-
-  // The window is transparent: so is the page, around the pill.
-  useEffect(() => {
-    document.documentElement.classList.add("buddy-window");
-    return () => document.documentElement.classList.remove("buddy-window");
-  }, []);
 
   if (peek) {
     return (

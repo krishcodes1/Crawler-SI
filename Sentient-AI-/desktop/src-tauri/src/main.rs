@@ -5,7 +5,8 @@
 //! it (the tray icon stays); Quit exits the app and leaves the Docker stack running, or stops
 //! the native one (a Mac release build, where Crawler AI runs as the app's own processes). A second launch
 //! focuses the running app instead of starting another one. Option+Space (Cmd+Shift+Space when
-//! another app holds it) toggles Quick Ask, a floating chat panel, from any app.
+//! another app holds it) toggles Quick Ask, a floating chat panel, from any app. The Crawler
+//! buddy (buddy.rs) floats at the screen's edge showing what Crawler is doing.
 //!
 //! Why it exists: the library holds everything testable; this binary adds the parts that only
 //! make sense in a running app — plugins, the tray, the update check and the event loop.
@@ -17,7 +18,7 @@
 mod acl_tests;
 mod tray;
 
-use crawler_ai_desktop::{commands, windows};
+use crawler_ai_desktop::{buddy, commands, windows};
 use tauri::{AppHandle, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -47,6 +48,7 @@ fn main() {
             let hotkey = register_quick_ask_hotkey(handle);
             tray::create(handle, hotkey.map(|h| h.to_string()))?;
             commands::supervise_backend(handle);
+            buddy::watch_hover(handle);
             if commands::is_native(handle)
                 && commands::is_installed(handle)
                 && !windows::crawler_is_up()
@@ -71,17 +73,21 @@ fn main() {
             WindowEvent::Focused(false) if window.label() == windows::QUICK_ASK_WINDOW => {
                 let _ = window.hide();
             }
+            // The buddy was dragged: it comes back there next time.
+            WindowEvent::Moved(position) if window.label() == buddy::BUDDY_WINDOW => {
+                buddy::moved(*position);
+            }
             _ => {}
         })
         .build(tauri::generate_context!())
         .expect("Crawler AI failed to start")
         .run(|app, event| match event {
-            // Clicking the Dock icon while every window is hidden brings the app back.
+            // Clicking the Dock icon while every window is hidden brings the app back (the
+            // buddy and Quick Ask float over other apps and do not count).
             #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } => windows::show_main_window(app),
+            tauri::RunEvent::Reopen { .. } if !windows::main_window_showing(app) => {
+                windows::show_main_window(app)
+            }
             // The native (Mac) stack is the app's own processes: Quit stops it.
             tauri::RunEvent::Exit => commands::stop_native_on_exit(app),
             _ => {}

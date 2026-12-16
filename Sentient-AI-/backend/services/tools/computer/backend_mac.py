@@ -116,6 +116,7 @@ CG_MOUSE_BUTTON_LEFT = 0  # kCGMouseButtonLeft
 CG_MOUSE_CLICK_STATE = 1  # kCGMouseEventClickState
 CG_SCROLL_UNIT_LINE = 1  # kCGScrollEventUnitLine
 CG_WINDOW_LIST_ALL = 0  # kCGWindowListOptionAll
+CG_WINDOW_LIST_ON_SCREEN_ONLY = 1  # kCGWindowListOptionOnScreenOnly
 CG_WINDOW_LIST_EXCLUDE_DESKTOP = 16  # kCGWindowListExcludeDesktopElements
 CG_NULL_WINDOW_ID = 0  # kCGNullWindowID
 CG_WINDOW_OWNER_PID = "kCGWindowOwnerPID"
@@ -785,6 +786,26 @@ class MacBackend:
             pass  # the app name still helps; the title needs Accessibility
         return self._app_name(pid, app_element), title
 
+    def front_app_except(self, skip: Callable[[str], bool]) -> Optional[str]:
+        """The regular app owning the frontmost on-screen normal (layer 0)
+        window, passing over every app *skip* is true for under its name,
+        localized name or bundle id. Only the on-screen list is in z-order
+        (front to back); the full list is not (checked on macOS 27)."""
+        lookup = self.api.appkit.NSRunningApplication
+        passed: set[int] = set()
+        for info in self._window_list(on_screen_only=True):
+            pid = _int(info.get(CG_WINDOW_OWNER_PID))
+            if pid <= 0 or pid in passed or _int(info.get(CG_WINDOW_LAYER)) != 0:
+                continue
+            passed.add(pid)
+            running = lookup.runningApplicationWithProcessIdentifier_(pid)
+            app = self._app_record(running) if running is not None else None
+            if app is not None and not any(
+                skip(name) for name in (app.name, app.localized, app.bundle_id) if name
+            ):
+                return app.name
+        return None
+
     # -- outline --------------------------------------------------------------
 
     def outline(self, app: Optional[str], max_nodes: int) -> list[Node]:
@@ -1260,10 +1281,11 @@ class MacBackend:
             return None
         return _App(name=name, pid=pid, bundle_id=bundle_id, running=running, localized=localized)
 
-    def _window_list(self) -> list[Any]:
+    def _window_list(self, *, on_screen_only: bool = False) -> list[Any]:
+        which = CG_WINDOW_LIST_ON_SCREEN_ONLY if on_screen_only else CG_WINDOW_LIST_ALL
         try:
             infos = self.api.quartz.CGWindowListCopyWindowInfo(
-                CG_WINDOW_LIST_ALL | CG_WINDOW_LIST_EXCLUDE_DESKTOP, CG_NULL_WINDOW_ID
+                which | CG_WINDOW_LIST_EXCLUDE_DESKTOP, CG_NULL_WINDOW_ID
             )
         except Exception as exc:
             _log_failure("computer.mac.window_list_failed", exc)

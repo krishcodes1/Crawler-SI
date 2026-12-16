@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass, field
-from typing import Any, Literal, Optional, Protocol, Union, runtime_checkable
+from typing import Any, Callable, Literal, Optional, Protocol, Union, runtime_checkable
 
 import structlog
 
@@ -186,6 +186,12 @@ class ComputerBackend(Protocol):
         """(app name, front window title); ("", "") when nothing is in front."""
         ...
 
+    def front_app_except(self, skip: Callable[[str], bool]) -> Optional[str]:
+        """The app owning the frontmost visible window once every app *skip*
+        is true for (under any of its names) is passed over, e.g. the app
+        behind Crawler's own Quick Ask panel; None when there is none."""
+        ...
+
     def focused(self) -> Optional[Node]:
         """The element with keyboard focus in the frontmost app, or None
         when it cannot be told. The toolkit refuses to type blind."""
@@ -232,6 +238,7 @@ class UnavailableBackend:
     list_windows = _refuse
     menu_bar = _refuse
     frontmost = _refuse
+    front_app_except = _refuse
     focused = _refuse
     outline = _refuse
     click = _refuse

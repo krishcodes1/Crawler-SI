@@ -177,6 +177,12 @@ class FakeBackend:
         windows = self.apps[self.front].windows
         return self.front, windows[0].title if windows else ""
 
+    def front_app_except(self, skip: Callable[[str], bool]) -> Optional[str]:
+        self._read("front_app_except")
+        # The front app first, then the rest in the order they were given.
+        names = sorted(self.apps, key=lambda name: name != self.front)
+        return next((n for n in names if self.apps[n].windows and not skip(n)), None)
+
     def focused(self) -> Optional[Node]:
         self._read("focused")
         if self.focused_handle is None:

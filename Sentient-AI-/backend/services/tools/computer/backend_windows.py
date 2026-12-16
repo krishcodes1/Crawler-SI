@@ -1334,6 +1334,16 @@ class WindowsBackend:
                 return self._process_identity(self._w32.window_pid(foreground)).name, ""
             return self._identity(ctl).name, _clean(ctl.Name)
 
+    def front_app_except(self, skip: Callable[[str], bool]) -> str | None:
+        """The app of the frontmost top-level window that is not minimised,
+        passing over every app *skip* is true for (``_app_windows`` lists
+        them front to back)."""
+        with self._session() as uia:
+            for ctl, ident in self._app_windows(uia):
+                if not self._w32.is_iconic(_hwnd(ctl)) and not skip(ident.name):
+                    return ident.name
+        return None
+
     def outline(self, app: str | None, max_nodes: int) -> list[Node]:
         """The window as a tree: a one-element list holding the window node,
         whose ``children`` are the elements inside it (see ``_walk``)."""

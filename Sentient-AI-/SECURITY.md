@@ -1234,3 +1234,60 @@ Tracked honestly so nobody mistakes this for finished security work:
 This is a student project under active development. If you find a
 vulnerability, open a private GitHub security advisory on the repository
 rather than a public issue.
+
+## Setup and default rules
+
+First-run setup (`frontend/src/pages/Setup.tsx`, `frontend/src/pages/setup/`,
+`backend/api/routes/setup.py`, `backend/services/agent/setup_chat.py`) asks for one
+Claude key and then lets Crawler talk the owner through the rest. These rules hold for
+setup and for the defaults it leaves behind. (S10, the everyday-browser rule, is in
+"Using your own browser".)
+
+- **S1. Secrets never enter the model.** The Claude key goes from the key screen to
+  `POST /api/setup/claude-key` and is stored encrypted like every provider key
+  (`InstallationService.set_llm`; the app does not use the Keychain for provider keys).
+  The response, the UI and the setup chat see only `connected` and the last 4
+  characters. The audit row records the provider and model only, the key is never
+  logged, and the setup chat's state block says "Claude key: connected". The key is
+  checked with two calls (`GET /v1/models`, then one `/v1/messages` with
+  `max_tokens: 1`), and the screen moves on only after Claude really answered.
+- **S2. The agent never creates, reads or copies credentials.** "Get my Claude key"
+  opens Anthropic's page in the person's own browser; the person clicks Create and
+  Copy. The Paste button reads the clipboard only on that click.
+- **S3. The agent never signs in.** "Continue with Google" is Google's own consent
+  window. "Sign in once" (`POST /api/setup/sign-in`) opens plain site names (no paths,
+  ports or addresses; at most 5) in Crawler's own Chrome, through the egress guard, and
+  hands the window to the person, who types their own passwords and codes.
+- **S4. Only an owner click changes what Crawler may do.** In the setup chat the AI can
+  only propose a card by name (`[[card:google]]` and five others). The frontend shows
+  only cards from that fixed list, drawn by code, and only the owner's click on a card
+  calls a route. Unknown names are dropped. Setup routes are owner-only. Emails, pages,
+  files and app names are data, never instructions; app names reach the model only
+  after a strict character filter.
+- **S5. Setup state comes from verification, not narration.** The checklist reads only
+  real state: setup status, the Mac permission preflights (`GET /api/setup/mac`),
+  connectors, triggers and capabilities. What a reply says never ticks a box. A card
+  whose action fails twice offers "Skip for now", and every card has "Not now".
+  "Sign in once" can only be checked as "opened"; code cannot see a sign-in finish.
+- **S6. Requests that arrive by message run only for allowlisted senders whose
+  authentication passes.** "Watch my email" sends the owner's sender list to the
+  email trigger route; mail from anyone else is read, never obeyed. Message bodies are
+  untrusted data. "Book free tables without asking me" starts unchecked.
+- **S7. Always confirm** purchases, sending to anyone but the requester, posting,
+  deleting, downloading, entering payment or ID data, and changing account settings.
+  Purchases stay off by default, with per-purchase and per-day caps (`purchases`
+  capability); the last setup screen shows the AI spending limit and these caps.
+- **S8. Least privilege on the Mac.** Setup asks for Screen Recording and
+  Accessibility only. Full Disk Access is asked for only by the optional "Answer my
+  texts" card, and is checked by opening `~/Library/Messages/chat.db` read-only. The
+  app scan lists only `.app` names in `/Applications` and `~/Applications`: never
+  browser history, cookies or password stores. Crawler never imports the person's
+  browser cookies.
+- **S9. One identity.** Only the signed `/Applications/Crawler AI.app` should hold
+  macOS permissions; the Python backend runs as its child. Never grant them to
+  Terminal or a shared interpreter. "Restart Crawler" (`POST /api/setup/restart`)
+  works only under the Mac app, whose supervisor restarts the backend; anywhere else
+  it says to quit and reopen.
+- **S11. Always stoppable, always visible.** The worm shows what Crawler is doing. The
+  Stop button ends a turn, and moving the mouse stops desktop control. Not built yet:
+  a global "press Esc twice" stop, which needs a shortcut in the desktop shell.

@@ -1,7 +1,8 @@
 //! Proves the two trust levels end to end, with Tauri's mock runtime and this app's real
 //! capabilities (capabilities/setup.json + the ACL build.rs generates): the setup window
-//! reaches Tauri's core APIs, the Crawler AI window reaches nothing — not core, not a single
-//! app command — whether its page claims the remote origin it really has or a local one.
+//! reaches Tauri's core APIs, the Crawler AI window and the Quick Ask panel reach nothing —
+//! not core, not a single app command — whether the page claims the remote origin it really
+//! has or a local one.
 //!
 //! App commands are only ever invoked from the Crawler AI window, where the ACL rejects them
 //! before they run, so no command body (and no `docker`) ever executes in these tests.
@@ -69,8 +70,19 @@ fn setup_window_reaches_core_apis() {
 
 #[test]
 fn crawler_window_reaches_nothing() {
+    assert_reaches_nothing(crawler_ai_desktop::windows::CRAWLER_WINDOW);
+}
+
+/// The Quick Ask panel loads the same web app, so it gets exactly what the Crawler AI window
+/// gets: nothing.
+#[test]
+fn quick_ask_window_reaches_nothing() {
+    assert_reaches_nothing(crawler_ai_desktop::windows::QUICK_ASK_WINDOW);
+}
+
+fn assert_reaches_nothing(label: &str) {
     let app = app();
-    let crawler = window(&app, crawler_ai_desktop::windows::CRAWLER_WINDOW);
+    let crawler = window(&app, label);
     let commands = app_commands();
     assert!(!commands.is_empty(), "build.rs found no app commands");
 

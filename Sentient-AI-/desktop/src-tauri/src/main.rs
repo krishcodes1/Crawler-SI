@@ -33,6 +33,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle();
             tray::create(handle)?;
+            commands::supervise_backend(handle);
             if commands::is_native(handle)
                 && commands::is_installed(handle)
                 && !windows::crawler_is_up()

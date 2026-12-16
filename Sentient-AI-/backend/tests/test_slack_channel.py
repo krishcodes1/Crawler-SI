@@ -104,6 +104,7 @@ class SlackAPI:
         self.requests: list[tuple[str, Optional[str], dict[str, Any]]] = []
         self.socket_url = SOCKET_URL
         self.post_ok = True
+        self.delete_ok = True
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
@@ -122,6 +123,8 @@ class SlackAPI:
                 200, json={"ok": True, "channel": body.get("channel"), "ts": "1.000100"}
             )
         if method == "chat.update":
+            return httpx.Response(200, json={"ok": True})
+        if method == "chat.delete" and self.delete_ok:
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(200, json={"ok": False, "error": "unknown_method"})
 
@@ -1676,3 +1679,45 @@ async def test_grants_and_revoke_grants_keywords(linked):
         )
     [revoked] = [r.reasoning_chain for r in rows if (r.reasoning_chain or {}).get("event") == "permission_grant_revoked"]
     assert revoked["revoked_from"] == "slack" and revoked["count"] == 1
+
+
+# ── a turn's progress ────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deletable", [True, False])
+async def test_a_turn_s_progress_is_one_dm_message_edited_then_removed(
+    harness, monkeypatch, deletable
+):
+    """Posted once, edited in place with chat.update, deleted with
+    chat.delete once the reply may go (or edited to "Done." when Slack
+    will not delete it)."""
+    from services.notifications import progress
+    from tests.test_telegram_progress import FakeClock, close, settle, tool_call
+
+    clock = FakeClock()
+    monkeypatch.setattr(progress, "_now", clock.now)
+    monkeypatch.setattr(progress, "_sleep", clock.sleep)
+    harness.api.delete_ok = deletable
+    turn = harness.channel._progress(DM)
+    await clock.advance(2)
+    await turn.on_event(tool_call("web.search"))
+    await settle()
+    await turn.on_event(tool_call("desktop.screenshot"))
+    await clock.advance(1.5)
+    await close(turn, clock)
+    assert turn.cleanup is not None
+    await asyncio.wait_for(turn.cleanup, timeout=5)
+
+    assert [post["text"] for post in harness.api.posts()] == ["Searching the web…"]
+    updates = harness.api.calls("chat.update")
+    assert updates[0] == {
+        "channel": DM,
+        "ts": "1.000100",
+        "text": "Searching the web…\nTaking a screenshot…",
+    }
+    assert harness.api.calls("chat.delete") == [{"channel": DM, "ts": "1.000100"}]
+    if deletable:
+        assert len(updates) == 1
+    else:
+        assert updates[1] == {"channel": DM, "ts": "1.000100", "text": "Done."}

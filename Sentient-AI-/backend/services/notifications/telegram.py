@@ -1,7 +1,7 @@
 """Runs the Telegram bot: long-polls updates, serves only the linked
 Telegram account, turns its messages into agent turns (short progress
-lines while one runs, each reply ending with that turn's token and cost
-line), handles /stop, links accounts by one-time code, pushes approval
+message while one runs, edited in place and deleted when the reply goes,
+each reply ending with that turn's token and cost line), handles /stop, links accounts by one-time code, pushes approval
 cards, and applies Approve/Deny presses through the shared decision
 pipeline.
 
@@ -31,6 +31,14 @@ Design notes:
 - Long polling (``getUpdates``), not webhooks: a self-hosted install has no
   public URL, and polling works from behind any NAT. One background task,
   started from the app lifespan.
+- The poll offset survives a restart: once a batch of updates is handled,
+  the next offset is written to ``offset_file`` (main.py puts it in the
+  app's data folder) for this bot, and a new poller starts from it, so
+  Telegram does not deliver that batch again (an Approve tap or a message
+  acted on twice). It is written after the batch, never before: a crash
+  mid-batch gets the batch again rather than losing it. A missing or
+  unreadable file, or one written for another bot, starts from Telegram's
+  default, as before.
 - Linking is one-time-code based: the Settings page mints a short-lived
   code and shows ``https://t.me/<bot>?start=<code>``; the /start message
   the bot receives proves control of both the Crawler AI session (which
@@ -66,12 +74,14 @@ import asyncio
 import base64
 import html
 import json
+import os
 import re
 import secrets
 import time
 import uuid as uuid_module
 import weakref
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Coroutine, Mapping, Optional
 
 import httpx
@@ -910,6 +920,10 @@ class TelegramService:
         # Set by stop(): no chat work starts from then on.
         self._closing = False
         self._offset: Optional[int] = None
+        # Where the next getUpdates offset is kept across restarts, for this
+        # bot (its id, the token's public part). None keeps it in memory.
+        self.offset_file: Optional[Path] = None
+        self._bot_id = token.partition(":")[0]
         self._bot_username: Optional[str] = None
         # The poll loop's waits go through here so tests can drive its
         # backoff without real sleeps.
@@ -1537,8 +1551,42 @@ class TelegramService:
 
     # ── inbound: poll loop ───────────────────────────────────────────────
 
+    def _load_offset(self) -> Optional[int]:
+        """The offset saved for this bot, or None (Telegram's default: every
+        update it still holds) when there is none it can use."""
+        if self.offset_file is None:
+            return None
+        try:
+            saved = json.loads(self.offset_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(saved, dict) or saved.get("bot") != self._bot_id:
+            return None
+        offset = saved.get("offset")
+        if type(offset) is not int or offset <= 0:
+            return None
+        return offset
+
+    def _save_offset(self) -> None:
+        """Write the next offset for this bot, whole or not at all (a
+        temporary file moved into place). A failure is logged: polling goes
+        on, with the offset in memory."""
+        if self.offset_file is None or self._offset is None:
+            return
+        temporary = self.offset_file.with_name(self.offset_file.name + ".tmp")
+        try:
+            self.offset_file.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(
+                json.dumps({"bot": self._bot_id, "offset": self._offset}), encoding="utf-8"
+            )
+            os.replace(temporary, self.offset_file)
+        except OSError as exc:
+            logger.warning("telegram_offset_save_failed", error_type=type(exc).__name__)
+
     async def _poll_loop(self) -> None:
         conflict_delay: Optional[float] = None
+        if self._offset is None:
+            self._offset = self._load_offset()
         while True:
             try:
                 try:
@@ -1570,6 +1618,10 @@ class TelegramService:
                         logger.warning(
                             "telegram_update_failed", error=str(exc)
                         )
+                # Only now, with the whole batch handled: a crash before this
+                # line gets the batch again on the next start.
+                if updates:
+                    self._save_offset()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -2174,13 +2226,29 @@ class TelegramService:
         await self._send_reply(chat_id, reply, outcome, notes)
 
     def _turn_progress(self, chat_id: int) -> TurnProgress:
-        """Progress lines (services/notifications/progress.py) for one turn,
-        sent to *chat_id* silently, so they never buzz the phone."""
-        return TurnProgress(
-            lambda line: self._api(
-                "sendMessage", chat_id=chat_id, text=line, disable_notification=True
+        """One turn's progress (services/notifications/progress.py) as one
+        message in *chat_id*: sent silently, so it never buzzes the phone,
+        edited in place as the turn goes on and deleted once the reply goes.
+        ``_api`` answers None on any failure, which progress.py logs."""
+
+        async def send(text: str) -> Optional[int]:
+            sent = await self._api(
+                "sendMessage", chat_id=chat_id, text=text, disable_notification=True
             )
-        )
+            message_id = sent.get("message_id") if isinstance(sent, dict) else None
+            return message_id if isinstance(message_id, int) else None
+
+        async def edit(message_id: int, text: str) -> bool:
+            edited = await self._api(
+                "editMessageText", chat_id=chat_id, message_id=message_id, text=text
+            )
+            return edited is not None
+
+        async def delete(message_id: int) -> bool:
+            deleted = await self._api("deleteMessage", chat_id=chat_id, message_id=message_id)
+            return deleted is not None
+
+        return TurnProgress(send, edit=edit, delete=delete)
 
     async def _send_reply(
         self, chat_id: int, text: str, outcome: dict[str, Any], notes: str = ""

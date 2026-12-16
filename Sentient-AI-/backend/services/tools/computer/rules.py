@@ -1,7 +1,7 @@
 """The fixed safety rules of computer control that depend on what is on screen:
-the apps Crawler never acts in, the apps whose windows it never reads, how a
-secure (password) field is recognised, and how payment fields are spotted in an
-outline.
+the apps Crawler never acts in, the apps whose windows it never reads, the chat
+apps it sends no input to while an approval waits, how a secure (password)
+field is recognised, and how payment fields are spotted in an outline.
 
 Why it exists: These rules are the hard floor under every approval card. Keeping
 them pure (names, nodes and outline lines in, a verdict out) means the toolkit
@@ -175,6 +175,32 @@ _CRAWLER_WINDOW = re.compile(r"^\s*Crawler AI\b", re.IGNORECASE)
 def crawler_window(title: str) -> bool:
     """True when a window title says it is Crawler's own UI (in a browser)."""
     return bool(_CRAWLER_WINDOW.match(str(title or "")))
+
+
+# ── Chat apps the owner approves cards in ──────────────────────────────────
+
+# An Approve tap there comes from the owner's own account, so while a card
+# waits Crawler sends no input to these (services.agent.approval_chats).
+# Spellings as in _BLOCKED_APPS: the bundle ids ru.keepcoder.Telegram,
+# org.telegram.desktop and com.tinyspeck.slackmacgap are caught by a part.
+_CHAT_APPS: dict[str, tuple[str, ...]] = {
+    "Telegram": ("telegram*", "unigram*", "nicegram*"),
+    "Slack": ("slack*",),
+}
+# Telegram Web or Slack in a browser window, by the words its title shows.
+_CHAT_WINDOW = re.compile(r"\b(telegram|slack)\b", re.IGNORECASE)
+
+
+def chat_app(name: str) -> Optional[str]:
+    """"Telegram" or "Slack" when *name* is one of their apps, else None."""
+    return _match(name, _CHAT_APPS)
+
+
+def chat_window(title: str) -> Optional[str]:
+    """"Telegram" or "Slack" when a window title names one (their web app
+    in a browser), else None."""
+    found = _CHAT_WINDOW.search(str(title or ""))
+    return found.group(1).capitalize() if found else None
 
 
 # ── Apps the owner may allow for a week ────────────────────────────────────

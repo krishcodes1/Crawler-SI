@@ -90,6 +90,7 @@ the chat gets what ran and why it stopped, in plain words
 - `permissions.py` — `PermissionEngine`: tiers, `ActionCategory`, hard-blocked actions, per-connector policy rows. `("browser", FINANCIAL)` is `USER_CONFIRM` (`FINANCIAL_CONFIRM_KEYS`); every connector's FINANCIAL row stays hard-blocked.
 - `tool_registry.py` — connector/tool catalog, capability gating (`_capabilities_of`: the claiming capability plus `_REQUIRED_CAPABILITIES`, so `browser.checkout` needs `purchases` and `browser_control`), `ConnectorToolExecutor` (dispatch to built-in toolkits, connectors, MCP; `FINANCIAL_BUILTINS` names the one financial action ever dispatched, `browser.checkout`; the approval hooks `describe_approval` / `precheck_approval` / `approval_arguments` / `approval_arguments_async` / `approval_image` route `desktop.act`, `browser.act` and `browser.checkout` to their toolkits).
 - `approvals.py` — `ApprovalStore` implementations (in-memory + DB-backed `PendingAction` rows), single-use/expiry semantics.
+- `approval_chats.py` — no input into Telegram or Slack while any card waits (an Approve tap there is the owner's): the rule `approval_waiting` and its fixed sentence, `chat_site` (telegram.org / slack.com and their subdomains) and the fail-closed `waiting` lookup over the store's `list_pending`; used by the computer toolkit (`rules.chat_app` / `rules.chat_window`), `browser.act` and the `browser.read` click (`test_approval_chats.py`).
 - `context_manager.py` — token estimation, per-model context windows, message summarization/compression, offered-tool-set selection, turn-replay cache. The offered array holds up to `MAX_OFFERED_TOOLS` = 64 tools (24 for a model whose window is under 64k tokens, `offered_tool_cap`); a tool is chosen together with its `UNDO_COMPANIONS` (create with list and delete) and its `LADDER_COMPANIONS` (`browser.read` with `browser.act` and `browser.checkout`, the tools its own refusals name), or not at all.
 - `audit_facts.py` — `keep_facts`/`FactRules`: what a `tool_executed` audit row keeps of a result by allowlist (numbers, flags, named ids and Crawler's own words; any other list counted). `runtime.result_for_audit` uses it with each skill's rules for `schedule.*`, `study.*` and `triggers.*` results.
 
@@ -119,7 +120,7 @@ the chat gets what ran and why it stopped, in plain words
 - `_template.py` — copy-and-fill starting point for a new capability.
 - `env.py` — one-shot environment facts (container/platform/executable path) fed into `ReportContext`.
 - `installs.py` — the `installs` capability (gates `system.install_capability`).
-- `macos.py` — ctypes shims over CoreGraphics for macOS Screen Recording permission preflight/request.
+- `macos.py` — ctypes shims over CoreGraphics for the macOS Screen Recording and Event Posting permissions' preflight/request (Event Posting is computer control's second bucket, beside Accessibility; `test_computer_rules.py`).
 - `screen.py` — the `desktop.screenshot` capability (high-risk, off by default, blocked in containers).
 - `site_screenshots.py` — the `web.screenshot` capability.
 - `telegram.py` — the Telegram capability (a channel, claims no tools).
@@ -161,9 +162,9 @@ the chat gets what ran and why it stopped, in plain words
 
 ## Notifications (`backend/services/notifications/`)
 
-- `telegram.py` — long-polling `TelegramService`: link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
+- `telegram.py` — long-polling `TelegramService` (the getUpdates offset written to `telegram_offset.json` in the app's data folder once each batch is handled, so a restart does not replay it; `test_telegram_offset.py`): link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
 - `telegram_manager.py` — starts/restarts/stops the poller at runtime as settings change; serializes concurrent apply calls.
-- `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them (2 s grace, one per 4 s, no repeats, 6 per turn, the reply at least 1 s after the last line).
+- `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them. On Telegram and Slack (given `edit` and `delete`): one message per turn after a 2 s grace, edited in place at most every 1.5 s (newest 8 lines of at most 120 characters, a repeat shown as "×2"), deleted once the reply may go, or edited to "Done." when it cannot be (`test_progress_edits.py`). Elsewhere separate lines (2 s grace, one per 4 s, no repeats, 6 per turn). Either way the reply comes at least 1 s after the last send or edit.
 - `reminders.py` — `ReminderService`: delivers due reminders (Telegram when linked).
 - `page_watch.py` — `PageWatchService`: the page-watch sweeper (leased claims, guarded fetch, change alerts on Telegram, error backoff).
 

@@ -30,7 +30,9 @@ navigation was stopped (by this rule or by the network policy), or
 failed (nothing answers there), leaves the tab on Chrome's error page:
 the click answers with what happened, the tab is taken back to the page
 the click was made on, and the answer carries that page's fresh outline
-in place of the ref, which the reload made stale (``_put_back``).
+in place of the ref, which the reload made stale (``_put_back``). While the
+owner has any approval card waiting, no click is made on a Telegram or
+Slack web page (rule ``approval_waiting``, services.agent.approval_chats).
 
 Every navigating or observing action returns the fresh page outline
 inline (spec §5): the runtime keeps only the newest one in context and
@@ -86,6 +88,7 @@ from urllib.parse import urlsplit
 
 import structlog
 
+from services.agent import approval_chats
 from services.tools.browser import _shared
 from services.tools.browser import snapshot as snap
 from services.tools.browser._shared import BROWSER_MAX_ACTIONS as BROWSER_MAX_ACTIONS
@@ -333,8 +336,12 @@ class BrowserReadToolkit:
         clock: Callable[[], float] = time.monotonic,
         page_memory: Optional[PageMemory] = None,
         egress_hooks: Optional[EgressHooks] = None,
+        pending_approvals: Optional[approval_chats.PendingLookup] = None,
     ) -> None:
         self._sessions = sessions
+        # The approval store's list_pending, asked before a click on a chat
+        # page; without one such a click counts as having a card waiting.
+        self._pending_approvals = pending_approvals
         self._guard = guard
         self._handoff = handoff
         self._clock = clock
@@ -839,6 +846,15 @@ class BrowserReadToolkit:
         page, refusal = await self._page_or_challenge(session)
         if refusal is not None:
             return refusal
+        chat = approval_chats.chat_site(page.url)
+        if chat is not None and await approval_chats.waiting(
+            self._pending_approvals, session.user_id
+        ):
+            logger.info("browser_read_click_refused", rule=approval_chats.RULE)
+            self._record(session, f"click {ref} refused: {approval_chats.RULE}")
+            return _error(
+                approval_chats.message(chat), refused=True, rule=approval_chats.RULE
+            )
         try:
             reason = await self._guard.consequential(page, ref)
             if reason is not None:

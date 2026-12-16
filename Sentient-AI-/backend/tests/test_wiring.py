@@ -83,8 +83,12 @@ async def test_telegram_status_follows_the_saved_token_without_restart(
     assert resp.json()["bot_username"] == "crawler_bot"
     service = FakeService.instances[-1]
     assert service.started and service.token == BOT_TOKEN
-    # The manager's on_start hook wired the agent pipelines into the poller.
+    # The manager's on_start hook wired the agent pipelines into the poller,
+    # and the file its getUpdates offset survives a restart in.
     assert callable(service.decide) and callable(service.chat)
+    from services.platform import current as current_platform
+
+    assert service.offset_file == current_platform().data_dir() / "telegram_offset.json"
 
     # Switching the capability off stops the poller, again with no restart.
     await installation.set_capabilities({"telegram": False}, actor_id=user.id)
@@ -810,3 +814,16 @@ async def test_the_owner_sender_reports_not_delivered_while_no_channel_runs(wire
     something (scaffold A34): it never raises, and with no Telegram poller
     or Slack channel running it reports that nothing was delivered."""
     assert await wired_app.state.owner_send("u1", "hello") is False
+
+
+@pytest.mark.asyncio
+async def test_the_toolkits_ask_the_runtime_s_approval_store_what_waits(wired_app):
+    """desktop.act, browser.act and a browser.read click refuse input into
+    Telegram and Slack while a card waits (services.agent.approval_chats);
+    they must ask the store the runtime parks cards in."""
+    state = wired_app.state
+    executor = state.tool_executor
+    lookup = state.approval_store.list_pending
+    assert executor._computer._pending_approvals == lookup
+    assert executor._act._pending_approvals == lookup
+    assert executor._browser._pending_approvals == lookup

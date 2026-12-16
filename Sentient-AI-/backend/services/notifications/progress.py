@@ -1,6 +1,8 @@
 """Turns a running agent turn's events into short progress lines for a chat
 channel ("Searching the web…", "Opening canvas.nyit.edu…", "Taking a
-screenshot…") and paces them.
+screenshot…") and paces them: on a channel that can edit a message (Telegram,
+Slack) as one progress message per turn, edited in place and deleted when the
+reply goes; elsewhere as separate lines.
 
 Why it exists: A Telegram turn with several tool calls can run for a minute,
 and a chat that shows only "typing…" for that long looks stuck. The runtime
@@ -16,16 +18,34 @@ from the call's URL, ``runtime.tool_call_facts``, so a browser.act click,
 which takes no URL, reads "Clicking on the page…" until its event names the
 page). Never model text, a URL's path or query, search terms or typed text.
 
-Pacing, per turn:
+Pacing, per turn, on a channel that can edit (``TurnProgress`` given ``edit``
+and ``delete``):
 
 - nothing in the first ``GRACE_S`` seconds, so a quick answer arrives alone;
+  then one message with the first line;
+- each later step is a line added to that message by an edit, at most one
+  edit every ``EDIT_INTERVAL_S`` seconds; while waiting, only the newest
+  state is kept, and one edit brings the message up to date;
+- the message shows the newest ``MAX_LINES`` lines, each at most
+  ``MAX_LINE_CHARS`` characters; a phrase repeated back-to-back is one line
+  with a count ("Searching the web… ×2");
+- once the reply may go, the message is deleted, or edited to "Done." when
+  it cannot be; that runs alongside the reply and never holds it up.
+
+On a channel that cannot edit (a plain send function), separate lines:
+
+- nothing in the first ``GRACE_S`` seconds;
 - at most one line every ``MIN_INTERVAL_S`` seconds; while waiting, only the
   newest phrase is kept, since an older one is already out of date;
-- never the same phrase twice in a row, and at most ``MAX_PER_TURN`` lines;
-- the final reply comes at least ``REPLY_GAP_S`` after the last line that
-  went out, since Telegram asks for about one message per second per chat;
-- a line that fails to send is logged and dropped: the turn never waits on
-  a progress line nor fails because of one.
+- never the same phrase twice in a row, and at most ``MAX_PER_TURN`` lines.
+
+Either way:
+
+- the final reply comes at least ``REPLY_GAP_S`` after the last send or edit
+  that went out, since Telegram asks for about one message per second per
+  chat, and waits at most ``SEND_WAIT_S`` for one still on its way;
+- a send, edit or delete that fails is logged and dropped: the turn never
+  waits on progress nor fails because of it.
 
 A parked approval gets no line: its card and the reply already say so.
 """
@@ -45,6 +65,11 @@ logger = structlog.get_logger(__name__)
 GRACE_S = 2.0
 MIN_INTERVAL_S = 4.0
 MAX_PER_TURN = 6
+# The edited progress message (a channel that can edit).
+EDIT_INTERVAL_S = 1.5
+MAX_LINES = 8
+MAX_LINE_CHARS = 120
+DONE_TEXT = "Done."
 MAX_PHRASE_CHARS = 80
 # A host longer than this reads as noise in a one-line status; the phrase
 # falls back to its host-free wording instead.
@@ -328,16 +353,48 @@ def takes_keyword(callback: Callable[..., Any], name: str) -> bool:
     )
 
 
+# Clean-ups (the progress message deleted) still running after their turn
+# ended: held here so they are not garbage-collected mid-call.
+_CLEANUPS: set[asyncio.Task[None]] = set()
+
+
+def _line(phrase: str, count: int) -> str:
+    text = f"{phrase} ×{count}" if count > 1 else phrase
+    return text if len(text) <= MAX_LINE_CHARS else text[: MAX_LINE_CHARS - 1] + "…"
+
+
 class TurnProgress:
-    """Paces one turn's progress lines onto a channel.
+    """Paces one turn's progress onto a channel.
 
     ``on_event`` is the runtime's event sink: it only records the newest
     phrase and wakes the sender, so the turn never waits on the network.
     ``aclose`` ends the turn's progress before the final reply goes out.
+
+    With ``edit`` and ``delete`` the turn has one progress message:
+    ``send(text)`` returns its handle (Telegram's message id, Slack's ts;
+    nothing when it was not sent), ``edit(handle, text)`` and
+    ``delete(handle)`` return something true when they worked. Without
+    them every line is its own ``send``. ``cleanup`` is the deletion
+    ``aclose`` left running, if any (tests wait on it).
     """
 
-    def __init__(self, send: Callable[[str], Awaitable[Any]]) -> None:
+    def __init__(
+        self,
+        send: Callable[[str], Awaitable[Any]],
+        *,
+        edit: Optional[Callable[[Any, str], Awaitable[Any]]] = None,
+        delete: Optional[Callable[[Any], Awaitable[Any]]] = None,
+    ) -> None:
         self._send = send
+        self._edit = edit
+        self._delete = delete
+        self._editing = edit is not None and delete is not None
+        # The message's lines as [phrase, times in a row], oldest first; its
+        # handle once sent; the text it was last sent or edited to.
+        self._lines: list[list[Any]] = []
+        self._handle: Any = None
+        self._shown: Optional[str] = None
+        self.cleanup: Optional[asyncio.Task[None]] = None
         self._started = _now()
         self._pending: Optional[str] = None
         self._last: Optional[str] = None
@@ -350,20 +407,76 @@ class TurnProgress:
         self._task: Optional[asyncio.Task[None]] = None
 
     async def on_event(self, event: dict[str, Any]) -> None:
-        if self._closed or self._sent >= MAX_PER_TURN:
+        if self._closed or (not self._editing and self._sent >= MAX_PER_TURN):
             return
         phrase = phrase_for(event)
         if phrase is None:
             return
-        self._pending = phrase
+        if self._editing:
+            if self._lines and self._lines[-1][0] == phrase:
+                self._lines[-1][1] += 1
+            else:
+                self._lines.append([phrase, 1])
+                del self._lines[:-MAX_LINES]
+            deliver = self._deliver_edits
+        else:
+            self._pending = phrase
+            deliver = self._deliver
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._deliver(), name="chat-progress")
+            self._task = asyncio.create_task(deliver(), name="chat-progress")
 
     def _next_at(self) -> float:
         earliest = self._started + GRACE_S
         if self._last_at is None:
             return earliest
-        return max(earliest, self._last_at + MIN_INTERVAL_S)
+        interval = EDIT_INTERVAL_S if self._editing else MIN_INTERVAL_S
+        return max(earliest, self._last_at + interval)
+
+    def _text(self) -> str:
+        return "\n".join(_line(phrase, count) for phrase, count in self._lines)
+
+    async def _deliver_edits(self) -> None:
+        """Bring the progress message up to the newest state: sent once,
+        then edited, at the pace ``_next_at`` sets. A failed send leaves no
+        message, so the next step sends again."""
+        assert self._edit is not None
+        while not self._closed:
+            text = self._text()
+            if text == self._shown:
+                return
+            wait = self._next_at() - _now()
+            if wait > 0:
+                await _sleep(wait)
+                continue
+            self._shown, self._last_at = text, _now()
+            self._sending = True
+            try:
+                if self._handle is None:
+                    self._handle = await self._send(text) or None
+                    ok = self._handle is not None
+                else:
+                    ok = bool(await self._edit(self._handle, text))
+                # As with a plain line: an answer, even a refusal, may have
+                # reached the chat, so the reply keeps its gap after it.
+                self._landed_at = _now()
+                if not ok:
+                    logger.warning("chat_progress_send_failed", error="not_sent")
+            except Exception as exc:
+                logger.warning("chat_progress_send_failed", error=type(exc).__name__)
+            finally:
+                self._sending = False
+
+    async def _remove(self, handle: Any) -> None:
+        """Delete the progress message; edit it to "Done." when that fails.
+        Never raises: the turn is over."""
+        assert self._delete is not None and self._edit is not None
+        for attempt in (lambda: self._delete(handle), lambda: self._edit(handle, DONE_TEXT)):
+            try:
+                if await attempt():
+                    return
+            except Exception as exc:
+                logger.warning("chat_progress_cleanup_failed", error=type(exc).__name__)
+        logger.warning("chat_progress_left_behind")
 
     async def _deliver(self) -> None:
         while self._pending is not None and not self._closed and self._sent < MAX_PER_TURN:
@@ -388,7 +501,9 @@ class TurnProgress:
     async def aclose(self) -> None:
         """Drop whatever is still waiting; let a line already on its way
         land first (up to ``SEND_WAIT_S``) so it cannot follow the reply,
-        then wait until ``REPLY_GAP_S`` has passed since the last line."""
+        then wait until ``REPLY_GAP_S`` has passed since the last line. An
+        edited progress message is then deleted in the background
+        (``cleanup``), alongside the reply."""
         self._closed, self._pending = True, None
         task, self._task = self._task, None
         if task is not None and not task.done():
@@ -404,3 +519,9 @@ class TurnProgress:
             gap = self._landed_at + REPLY_GAP_S - _now()
             if gap > 0:
                 await _sleep(gap)
+        if self._editing and self._handle is not None:
+            self.cleanup = asyncio.create_task(
+                self._remove(self._handle), name="chat-progress-cleanup"
+            )
+            _CLEANUPS.add(self.cleanup)
+            self.cleanup.add_done_callback(_CLEANUPS.discard)

@@ -240,6 +240,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await engine.dispose()
 
 
+TELEGRAM_OFFSET_FILE = "telegram_offset.json"
+
+
 def _wire_telegram(
     app: FastAPI,
     service: TelegramService,
@@ -253,6 +256,11 @@ def _wire_telegram(
     in memory), so the photo card works only in the process that made it."""
     service.decide = agent.build_decision_applier(app, session_factory)
     service.chat = agent.build_chat_applier(app, session_factory)
+    # The getUpdates offset survives a restart in the app's data folder, so
+    # Telegram does not deliver the last batch again (telegram.py); with no
+    # data folder it stays in memory.
+    data_dir = current_platform().data_dir()
+    service.offset_file = data_dir / TELEGRAM_OFFSET_FILE if data_dir else None
     # /tutor on|off|status (services/tutor): no model call, outside the turn lock.
     service.tutor = agent.build_tutor_applier(app, session_factory, channel="telegram")
     # top10:voice_notes: voice notes go through the process's one
@@ -293,6 +301,7 @@ def build_browser_toolkits(
     settings_source: Any,
     cancel_flag: Callable[[str], bool],
     egress_hooks: Optional[EgressHooks] = None,
+    pending_approvals: Optional[Callable[[str], Any]] = None,
 ) -> BrowserToolkits:
     """Build the browser toolkits for this process. One PageMemory is shared
     by all three (the read toolkit's _observe remembers every page), so an
@@ -301,7 +310,10 @@ def build_browser_toolkits(
     answers (purchases spec §6); in a container the vault is disabled and
     the toolkit refuses before any card. *egress_hooks* (security wave: the
     owner's site rules and the link lookup) are attached to every context
-    each toolkit guards; without them the guard behaves exactly as before."""
+    each toolkit guards; without them the guard behaves exactly as before.
+    *pending_approvals* (the approval store's list_pending) lets read and
+    act refuse clicks on Telegram's and Slack's web pages while a card
+    waits (services.agent.approval_chats)."""
     memory = PageMemory()
     read = BrowserReadToolkit(
         sessions,
@@ -309,6 +321,7 @@ def build_browser_toolkits(
         handoff=browser_handoff,
         page_memory=memory,
         egress_hooks=egress_hooks,
+        pending_approvals=pending_approvals,
     )
     act = BrowserActToolkit(
         sessions,
@@ -317,6 +330,7 @@ def build_browser_toolkits(
         memory=memory,
         cancel_flag=cancel_flag,
         egress_hooks=egress_hooks,
+        pending_approvals=pending_approvals,
     )
     checkout = BrowserCheckoutToolkit(
         sessions,
@@ -616,10 +630,13 @@ async def wire_services(
     # included). Nothing is loaded or touched until the first call, and the
     # computer_control switch (off by default) gates every one. The stop
     # check is the per-user one the runtime answers for the turn or
-    # approved action in progress (services.agent.cancel).
+    # approved action in progress (services.agent.cancel). While any card
+    # waits, no input goes into Telegram or Slack, where an Approve tap is
+    # the owner's (services.agent.approval_chats).
     computer_toolkit = ComputerToolkit(
         computer_backend.select_backend(platform.name),
         cancel_flag=agent_cancel.is_cancelled,
+        pending_approvals=approval_store.list_pending,
     )
     # browser.read, browser.act and browser.checkout share the one browser
     # and one page memory. checkout pays with the card in the vault
@@ -633,6 +650,7 @@ async def wire_services(
         settings_source=installation,
         cancel_flag=agent_cancel.is_cancelled,
         egress_hooks=egress_hooks,
+        pending_approvals=approval_store.list_pending,
     )
     # Security wave (S7): the owner's Blocked sites hold for every fetch
     # that opens a web page for the owner, not only the browser and web.*:

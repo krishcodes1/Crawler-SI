@@ -776,7 +776,8 @@ export default function Settings() {
 
             {/* Telegram approvals */}
             <section className="rounded-[14px] p-6" style={panelStyle}>
-              <div className="eyebrow mb-1">Approvals</div>
+              {/* Not part of first-run setup any more: Crawler works without it. */}
+              <div className="eyebrow mb-1">Add later · optional</div>
               <h2 className="mb-4">Telegram approvals</h2>
               <p className="text-sm mb-4" style={{ color: "var(--text-secondary)" }}>
                 Get approval requests on your phone with Approve / Deny buttons —

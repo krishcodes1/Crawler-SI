@@ -448,8 +448,8 @@ export default function AuditLogs() {
           <div className="eyebrow mb-2">Audit trail</div>
           <h1 style={{ color: "var(--text-primary)" }}>Audit logs</h1>
           <p className="text-sm mt-1.5 max-w-2xl" style={{ color: "var(--text-secondary)" }}>
-            Immutable, tamper-evident record of every agent action. Expand any row
-            to verify its SHA-256 hash against the chain.
+            A record of everything Crawler did, which can't be quietly changed
+            afterwards. Open a row to check it.
           </p>
         </div>
         <button

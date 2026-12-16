@@ -264,9 +264,8 @@ export default function MemoryPage() {
           Memory
         </h1>
         <p className="text-sm mt-1.5" style={{ color: "var(--text-secondary)" }}>
-          Durable facts Crawler AI remembers across every conversation. Saved
-          memories are injected into the assistant's context — and screened for
-          injection content before they are ever stored.
+          Things Crawler remembers about you, in every conversation. You can
+          edit or delete any of them.
         </p>
       </div>
 

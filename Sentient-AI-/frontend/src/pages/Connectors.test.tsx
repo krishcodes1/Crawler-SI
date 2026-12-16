@@ -1619,7 +1619,7 @@ describe("Allow low-risk changes (permission tiers)", () => {
     const dialog = await openConnect(user, "GitHub");
     await openMoreSettings(user, dialog);
     const policy = within(dialog).getByLabelText("Approval policy");
-    expect(within(policy).getByRole("option", { name: "Allow low-risk changes" })).toBeInTheDocument();
+    expect(within(policy).getByRole("option", { name: "Small changes OK" })).toHaveValue("low_risk");
 
     await user.selectOptions(policy, "low_risk");
 
@@ -1640,7 +1640,7 @@ describe("Allow low-risk changes (permission tiers)", () => {
     await user.selectOptions(within(dialog).getByLabelText("Approval policy"), "low_risk");
 
     expect(
-      await within(dialog).findByText("Capped by your account setting (User Confirm) in Settings."),
+      await within(dialog).findByText("Capped by your account setting (Ask me first) in Settings."),
     ).toBeInTheDocument();
   });
 
@@ -1661,7 +1661,7 @@ describe("Allow low-risk changes (permission tiers)", () => {
     setup([LOW_GITHUB], [row({ id: "g1", connector_type: "github", display_name: "Work GitHub", permission_tier: "low_risk" })]);
 
     const card = await screen.findByRole("article", { name: "Work GitHub" });
-    expect(within(card).getByText("Allow low-risk changes")).toBeInTheDocument();
+    expect(within(card).getByText("Small changes OK")).toBeInTheDocument();
   });
 });
 

@@ -720,7 +720,10 @@ describe("Settings permission tiers", () => {
     fireEvent.change(select, { target: { value: "low_risk" } });
     expect(screen.getByText(/^Only low-risk changes run without asking\./)).toBeInTheDocument();
     // An account tier alone does not loosen a connection that is stricter.
-    expect(screen.getByText(/the stricter one wins, so a connection left on User Confirm keeps asking\./)).toBeInTheDocument();
+    expect(screen.getByText(/the stricter one wins, so an app left on Ask me first keeps asking\./)).toBeInTheDocument();
+    // Plain labels on screen; the values sent to the server are unchanged.
+    expect(within(select).getByRole("option", { name: "Small changes OK" })).toHaveValue("low_risk");
+    expect(within(select).getByRole("option", { name: "Ask me first" })).toHaveValue("user_confirm");
     fireEvent.change(select, { target: { value: "user_confirm" } });
     expect(screen.getByText(/^Every change needs your approval; reads run without asking\./)).toBeInTheDocument();
   });

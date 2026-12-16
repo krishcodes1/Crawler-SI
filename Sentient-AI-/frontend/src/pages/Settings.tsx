@@ -63,29 +63,29 @@ import {
 const PERMISSION_TIERS = [
   {
     value: "auto_approve",
-    label: "Auto Approve",
+    label: "Just do it",
     help:
       "Changes run without asking, except sends, deletes, sharing and other high-risk actions. " +
-      "Each connection's own tier (Connectors page) also applies; the stricter one wins.",
+      "Each app's own setting (Apps page) also applies; the stricter one wins.",
   },
   {
     value: "low_risk",
-    label: "Allow low-risk changes",
+    label: "Small changes OK",
     help:
-      "Only low-risk changes run without asking. Each connection's own tier (Connectors page) " +
-      "also applies; the stricter one wins, so a connection left on User Confirm keeps asking.",
+      "Only low-risk changes run without asking. Each app's own setting (Apps page) " +
+      "also applies; the stricter one wins, so an app left on Ask me first keeps asking.",
   },
   {
     value: "user_confirm",
-    label: "User Confirm",
+    label: "Ask me first",
     help: "Every change needs your approval; reads run without asking.",
   },
   {
     value: "admin_only",
-    label: "Admin Only",
-    help: "Usable only by this deployment's admin (the first account registered).",
+    label: "Only me",
+    help: "Only the owner (the first account made) can use it.",
   },
-  { value: "hard_blocked", label: "Hard Blocked", help: "Cannot be enabled by anyone." },
+  { value: "hard_blocked", label: "Never", help: "Cannot be turned on by anyone." },
 ];
 
 // Current model ids per provider, checked 2026-09-23. Offering a retired id

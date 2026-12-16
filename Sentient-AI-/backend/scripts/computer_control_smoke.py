@@ -106,6 +106,9 @@ class GuardedBackend:
     def outline(self, app: Optional[str], max_nodes: int) -> list[Any]:
         return self._inner.outline(app, max_nodes)
 
+    def pointer(self) -> Any:
+        return self._inner.pointer()
+
     # Input.
     def request_permission(self) -> None:
         self._input("request_permission")

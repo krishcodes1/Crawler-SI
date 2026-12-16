@@ -1,10 +1,12 @@
-//! The app's two windows and where each may navigate.
+//! The app's windows and where each may navigate.
 //!
-//! Two windows with two trust levels:
+//! Two trust levels:
 //! - "setup" loads the bundled setup/status UI (ui/dist) and is the only window with IPC
 //!   (capabilities/setup.json). It runs the first-run wizard and, later, the status screen.
 //! - "crawler" loads Crawler AI itself from http://localhost:3000 and is in no capability, so
-//!   the web app can never start/stop the stack or read files.
+//!   the web app can never start/stop the stack or read files. "quick-ask", the small floating
+//!   panel the global hotkey toggles, loads the same web app's chat (compact) with the same
+//!   rules and is in no capability either.
 //!
 //! Why it lives in the library: the setup UI's "Open" command (commands.rs) and the app shell
 //! (main.rs, tray.rs) must open the same windows the same way. Links that leave a window's own
@@ -14,13 +16,20 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_opener::OpenerExt;
 
 /// Label of the bundled setup/status window — the only one granted IPC.
 pub const SETUP_WINDOW: &str = "setup";
 /// Label of the Crawler AI window — deliberately in no capability.
 pub const CRAWLER_WINDOW: &str = "crawler";
+/// Label of the Quick Ask panel — Crawler AI's chat, compact; in no capability either.
+pub const QUICK_ASK_WINDOW: &str = "quick-ask";
+/// The page Quick Ask loads: the Chat page without the app's sidebar (frontend Layout.tsx).
+const QUICK_ASK_PATH: &str = "chat?compact=1";
 /// Where the stack's frontend answers (docker/docker-compose.yml publishes 3000).
 pub const CRAWLER_URL: &str = "http://localhost:3000/";
 const CRAWLER_PORT: u16 = 3000;
@@ -89,6 +98,100 @@ pub fn open_crawler_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
         setup.hide()?;
     }
     Ok(())
+}
+
+/// The global hotkey and the tray's "Quick Ask": hides the panel when it is showing; otherwise
+/// shows it (creating it on first use) over whatever app is in front, on the screen with the
+/// pointer. Needs Crawler AI answering, like the Crawler AI window; when it is not, this opens
+/// what `show_main_window` opens instead. Losing focus hides it too (main.rs).
+pub fn toggle_quick_ask<R: Runtime>(app: &AppHandle<R>) {
+    let existing = app.get_webview_window(QUICK_ASK_WINDOW);
+    if let Some(panel) = &existing {
+        if panel.is_visible().unwrap_or(false) {
+            let _ = panel.hide();
+            // Hand the keyboard back to the app that was in front, as Spotlight does, unless
+            // another Crawler AI window is showing.
+            #[cfg(target_os = "macos")]
+            if !app
+                .webview_windows()
+                .values()
+                .any(|w| w.label() != QUICK_ASK_WINDOW && w.is_visible().unwrap_or(false))
+            {
+                let _ = app.hide();
+            }
+            return;
+        }
+    }
+    if !(crate::commands::is_installed(app) && crawler_is_up()) {
+        show_main_window(app);
+        return;
+    }
+    let result = match existing {
+        Some(panel) => Ok(panel),
+        None => build_quick_ask(app),
+    }
+    .and_then(|panel| {
+        place_quick_ask(&panel)?;
+        reveal(&panel)
+    });
+    if let Err(err) = result {
+        eprintln!("crawler-ai: could not open Quick Ask: {err}");
+    }
+}
+
+fn build_quick_ask<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    let url = Url::parse(CRAWLER_URL)
+        .and_then(|base| base.join(QUICK_ASK_PATH))
+        .expect("the Quick Ask URL is valid");
+    let nav_app = app.clone();
+    let popup_app = app.clone();
+    // Titled "Crawler AI …" so the backend's own-window check (computer/rules.py) also matches
+    // it by title, not only by app name.
+    WebviewWindowBuilder::new(app, QUICK_ASK_WINDOW, WebviewUrl::External(url))
+        .title("Crawler AI Quick Ask")
+        .inner_size(560.0, 560.0)
+        .min_inner_size(400.0, 360.0)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        // No taskbar entry on Windows; macOS has no per-window Dock entry to drop.
+        .skip_taskbar(true)
+        // Placed before it is first shown, so it never flashes at the default spot.
+        .visible(false)
+        .on_navigation(move |url| follow(&nav_app, url, crawler_nav(url)))
+        .on_new_window(move |url, _| open_popup_in_browser(&popup_app, &url))
+        .build()
+}
+
+/// Centres the panel across the work area of the screen the pointer is on (else the primary
+/// screen), a third of the way down.
+fn place_quick_ask<R: Runtime>(panel: &WebviewWindow<R>) -> tauri::Result<()> {
+    let cursor = panel.cursor_position()?;
+    let monitor = match panel.monitor_from_point(cursor.x, cursor.y)? {
+        Some(monitor) => monitor,
+        None => match panel.primary_monitor()? {
+            Some(monitor) => monitor,
+            None => return Ok(()),
+        },
+    };
+    let area = monitor.work_area();
+    let size = panel.outer_size()?;
+    let (x, y) = quick_ask_origin(
+        (area.position.x, area.position.y),
+        (area.size.width, area.size.height),
+        (size.width, size.height),
+    );
+    panel.set_position(PhysicalPosition::new(x, y))
+}
+
+/// Top-left corner for a `window`-sized panel in a work area: centred across, with a third of
+/// the spare height above it and two thirds below (never above the area's top).
+fn quick_ask_origin(area_pos: (i32, i32), area_size: (u32, u32), window: (u32, u32)) -> (i32, i32) {
+    let spare_w = i64::from(area_size.0) - i64::from(window.0);
+    let spare_h = (i64::from(area_size.1) - i64::from(window.1)).max(0);
+    (
+        area_pos.0 + (spare_w / 2) as i32,
+        area_pos.1 + (spare_h / 3) as i32,
+    )
 }
 
 fn reveal<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
@@ -192,6 +295,24 @@ mod tests {
         let u = url(CRAWLER_URL);
         assert_eq!(u.port_or_known_default(), Some(CRAWLER_PORT));
         assert_eq!(crawler_nav(&u), Nav::Stay);
+    }
+
+    #[test]
+    fn quick_ask_loads_the_compact_chat_of_the_stack_frontend() {
+        let u = url(CRAWLER_URL).join(QUICK_ASK_PATH).unwrap();
+        assert_eq!(u.as_str(), "http://localhost:3000/chat?compact=1");
+        assert_eq!(crawler_nav(&u), Nav::Stay);
+    }
+
+    #[test]
+    fn quick_ask_sits_centred_in_the_top_third_of_the_screen_it_opens_on() {
+        // A 1440x875 work area below a 25px menu bar, on a second screen at x=1440.
+        assert_eq!(
+            quick_ask_origin((1440, 25), (1440, 875), (560, 560)),
+            (1440 + 440, 25 + 105)
+        );
+        // Taller than the area: pinned to its top, still centred across.
+        assert_eq!(quick_ask_origin((0, 0), (800, 400), (560, 560)), (120, 0));
     }
 
     #[test]

@@ -374,6 +374,14 @@ code,
   }
 }
 
+/* Quick Ask (?compact=1): no sidebar or header, so no room is kept for them.
+   After the breakpoint rules so it wins at every width. */
+.app-main.app-main--compact {
+  margin-left: 0;
+  padding: var(--space-2);
+  --app-chrome: calc(2 * var(--space-2));
+}
+
 /* One screenful of chat, minus whatever chrome this breakpoint carries.
    dvh so an iOS URL bar collapsing does not leave the composer off-screen. */
 .chat-shell {

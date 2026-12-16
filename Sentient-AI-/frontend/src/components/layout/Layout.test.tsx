@@ -178,3 +178,26 @@ describe("Layout on a desktop", () => {
     }
   });
 });
+
+describe("Layout in the Quick Ask panel (?compact=1)", () => {
+  beforeEach(() => setViewport(false));
+
+  it("shows only the page: no sidebar, no header, no navigation", () => {
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={["/chat?compact=1"]}>
+          <Routes>
+            <Route element={<Layout />}>
+              <Route path="/chat" element={<h1>Chat page</h1>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByRole("main")).toContainElement(screen.getByText("Chat page"));
+    expect(screen.queryByLabelText("Sidebar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Settings" })).not.toBeInTheDocument();
+  });
+});

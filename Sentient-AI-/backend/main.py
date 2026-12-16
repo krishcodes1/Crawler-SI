@@ -643,6 +643,8 @@ async def wire_services(
         cancel_flag=agent_cancel.is_cancelled,
         pending_approvals=approval_store.list_pending,
     )
+    # POST /api/agent/suggest reads the app behind Quick Ask through it.
+    app.state.computer_toolkit = computer_toolkit
     # browser.read, browser.act and browser.checkout share the one browser
     # and one page memory. checkout pays with the card in the vault
     # (app.state.vault), under the caps the owner set (installation

@@ -4,10 +4,13 @@
  *
  * Why it exists: Drawer state is derived from the viewport and closed on every navigation here, so
  * no page has to know whether the sidebar is an overlay or a static column.
+ *
+ * `?compact=1` (the desktop app's Quick Ask panel loads /chat?compact=1) drops the sidebar and
+ * header, so the page alone fills a small floating window.
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useSearchParams } from "react-router-dom";
 import { Menu } from "lucide-react";
 import Sidebar from "./Sidebar";
 import Brand, { Wordmark } from "@/components/Brand";
@@ -17,6 +20,7 @@ export default function Layout() {
   const [drawerRequested, setDrawerRequested] = useState(false);
   const isDesktop = useMediaQuery(DESKTOP_QUERY, true);
   const location = useLocation();
+  const compact = useSearchParams()[0].get("compact") === "1";
 
   // Derived rather than stored: a window that grows past the breakpoint
   // turns the drawer back into a static column, and a stored "open" would
@@ -46,6 +50,14 @@ export default function Layout() {
       document.body.style.overflow = previous;
     };
   }, [navOpen]);
+
+  if (compact) {
+    return (
+      <main id="main-content" className="app-main app-main--compact overflow-x-hidden">
+        <Outlet />
+      </main>
+    );
+  }
 
   return (
     <>

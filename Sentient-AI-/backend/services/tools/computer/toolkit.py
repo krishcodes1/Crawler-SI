@@ -669,6 +669,35 @@ class ComputerToolkit:
             }
         return None
 
+    def peek_front_app(self, skip: Callable[[str], bool], max_chars: int) -> dict[str, Any]:
+        """The outline of the app in front once every app *skip* names is
+        passed over (``front_app_except``: the app behind Crawler's own
+        Quick Ask panel), for a one-off look that is not desktop.observe: no
+        refs are kept, so no user's current ones change. Blocking; never
+        raises. ``{ok, app, outline: [lines]}``, or a failure shaped like
+        observe's (``needs_permission``; rule ``secret_app``)."""
+        try:
+            with self._op_lock:
+                self._preflight()
+                app = self._backend.front_app_except(skip)
+                if not app:
+                    raise _Failed("No other app is in front.")
+                secret = rules.secret_app(app)
+                if secret:
+                    raise _Refused(
+                        "secret_app", f"{secret} holds passwords, so Crawler does not read it."
+                    )
+                nodes = self._read_tree(app)
+        except _Refused as refusal:
+            return {"ok": False, "refused": True, "rule": refusal.rule, "error": refusal.message}
+        except _Failed as failure:
+            return _error(failure.message, **failure.extra)
+        except Exception as exc:
+            _log_failure("computer_peek_failed", exc)
+            return _error("Could not read the app in front.")
+        out = build_outline(nodes, max_chars=max_chars)
+        return {"ok": True, "app": _label(app), "outline": list(out.lines)}
+
     # ── dispatch ────────────────────────────────────────────────────────
 
     def _execute(

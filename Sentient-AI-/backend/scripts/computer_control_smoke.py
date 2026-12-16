@@ -100,6 +100,9 @@ class GuardedBackend:
     def frontmost(self) -> tuple[str, str]:
         return self._inner.frontmost()
 
+    def front_app_except(self, skip: Callable[[str], bool]) -> Optional[str]:
+        return self._inner.front_app_except(skip)
+
     def focused(self) -> Any:
         return self._inner.focused()
 

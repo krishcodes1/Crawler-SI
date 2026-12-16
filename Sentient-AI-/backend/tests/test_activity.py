@@ -96,8 +96,8 @@ async def test_runs_are_worded_by_origin_and_outcome():
         activity.run_done(work, "ok")
     lines = [r["text"] for r in activity.summary("u", pending=[], watching=[])["recent"]]
     assert lines == [
-        'Answered a text for "Friends"',
-        'Answering a text for "Friends"',
+        'Answered a message for "Friends"',
+        'Answering a message for "Friends"',
         'Didn\'t finish: running "Daily briefing"',
         'Running "Daily briefing"',
         'Trigger "Dinner" is waiting for your OK',
@@ -187,7 +187,7 @@ async def test_the_endpoint_answers_for_the_caller_only(client, session_factory,
     owner, token = await make_user(session_factory, "activity-owner@example.com")
     other, other_token = await make_user(session_factory, "activity-other@example.com")
     row = await connector(session_factory, owner)
-    await add_trigger(session_factory, owner, row, label="Dinner", interval_minutes=5)
+    trigger_id = await add_trigger(session_factory, owner, row, label="Dinner", interval_minutes=5)
     app_state.installation = _Installation({"event_triggers"})
     app_state.agent_runtime = _Runtime({str(owner.id): [_Card()]})
     activity.note(owner.id, "Checked your email for \"Dinner\": nothing new")
@@ -196,14 +196,29 @@ async def test_the_endpoint_answers_for_the_caller_only(client, session_factory,
     assert body["state"] == "waiting_for_you"
     assert body["headline"] == "Waiting for your OK to send an email"
     assert body["watching"] == [
-        {"text": 'Gmail "Dinner"', "every": "every 5 min", "next_at": body["watching"][0]["next_at"]}
+        {
+            "text": 'Gmail "Dinner"',
+            "every": "every 5 min",
+            "next_at": body["watching"][0]["next_at"],
+            "trigger_id": str(trigger_id),
+            "checked": "not checked yet",
+            "last_fired": None,
+        }
     ]
+    assert body["action"] is None
     assert body["watching"][0]["next_at"].startswith(T0.date().isoformat())
     assert body["recent"][0]["text"] == 'Checked your email for "Dinner": nothing new'
     assert "SECRET" not in str(body) and "alex@" not in str(body)
 
     theirs = (await client.get("/api/activity/now", headers=auth_headers(other_token))).json()
-    assert theirs == {"state": "idle", "headline": activity.IDLE_HEADLINE, "pending_approvals": 0, "watching": [], "recent": []}
+    assert theirs == {
+        "state": "idle",
+        "headline": "Not watching anything",
+        "pending_approvals": 0,
+        "watching": [],
+        "recent": [],
+        "action": {"label": "Watch my email", "href": "/connectors?watch=email"},
+    }
 
     # The switch off: the trigger is not watched, and the buddy says why.
     app_state.installation = _Installation(set())
@@ -222,4 +237,38 @@ def test_intervals_read_as_words():
         "every 2 hours",
         "every day",
         "every 2 days",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_each_watch_says_when_it_was_checked_and_last_fired(client, session_factory, app_state, monkeypatch):
+    monkeypatch.setattr(activity, "_now", lambda: T0)
+    owner, token = await make_user(session_factory, "activity-heartbeat@example.com")
+    row = await connector(session_factory, owner)
+    await add_trigger(
+        session_factory,
+        owner,
+        row,
+        label="Do what my emails ask",
+        interval_minutes=1,
+        last_checked_at=T0 - timedelta(seconds=40),
+        last_fired_at=T0 - timedelta(minutes=3),
+    )
+    app_state.installation = _Installation({"event_triggers"})
+    app_state.agent_runtime = _Runtime({})
+    body = (await client.get("/api/activity/now", headers=auth_headers(token))).json()
+    [watch] = body["watching"]
+    assert (watch["checked"], watch["last_fired"]) == ("checked 40 s ago", "last fired 3 min ago")
+    assert body["state"] == "watching"
+    assert body["headline"] == 'Watching: Gmail "Do what my emails ask" · checked 40 s ago'
+
+
+def test_ago_reads_short():
+    assert activity.ago(None) == ""
+    now = activity._now()
+    assert [activity.ago(now - timedelta(seconds=s)) for s in (5, 125, 7300, 200000)] == [
+        "5 s ago",
+        "2 min ago",
+        "2 h ago",
+        "2 d ago",
     ]

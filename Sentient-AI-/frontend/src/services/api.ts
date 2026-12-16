@@ -428,12 +428,14 @@ export async function deleteConversation(conversationId: string): Promise<void> 
  * that has not shipped image support yet sees exactly the request it saw
  * before — only a turn that actually carries an image can be rejected by it.
  */
-function turnBody(content: string, images?: string[], fileIds?: string[]): string {
+function turnBody(content: string, images?: string[], fileIds?: string[], setup?: boolean): string {
   return JSON.stringify({
     content,
     ...(images && images.length > 0 ? { images } : {}),
     // Uploaded documents ride along by id (top10:file_extraction).
     ...(fileIds && fileIds.length > 0 ? { file_ids: fileIds } : {}),
+    // The first-run setup chat (backend services/agent/setup_chat.py).
+    ...(setup ? { setup: true } : {}),
   });
 }
 
@@ -495,6 +497,7 @@ export async function streamMessage(
   signal?: AbortSignal,
   images?: string[],
   fileIds?: string[],
+  setup?: boolean,
 ): Promise<void> {
   // An agent turn can run for minutes; renewing first means a long one
   // cannot start on a token that lapses halfway through.
@@ -510,7 +513,7 @@ export async function streamMessage(
         ...timezoneHeader(),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: turnBody(content, images, fileIds),
+      body: turnBody(content, images, fileIds, setup),
       signal,
     },
   );
@@ -1197,6 +1200,60 @@ export async function updateRegistration(allow: boolean): Promise<void> {
     method: "PUT",
     body: JSON.stringify({ allow_registration: allow }),
   });
+}
+
+// The one-key first run (backend api/routes/setup.py).
+
+export type ClaudeKeyResult =
+  | { ok: true; last4: string }
+  | { ok: false; code: string; error: string };
+
+/** Check a pasted Claude key (the key itself, then one 1-token answer) and
+ *  store it only when Claude really answered. Never echoes the key. */
+export async function saveClaudeKey(apiKey: string): Promise<ClaudeKeyResult> {
+  return request<ClaudeKeyResult>("/setup/claude-key", {
+    method: "POST",
+    body: JSON.stringify({ api_key: apiKey }),
+  });
+}
+
+export type MacPermission = "screen_recording" | "accessibility" | "full_disk_access";
+export type MacPermissionState = "granted" | "denied" | "unknown";
+export interface MacPermissions {
+  /** False off a Mac (a container, Windows): there is nothing to grant. */
+  mac: boolean;
+  permissions: Record<MacPermission, MacPermissionState>;
+  /** Whether Restart Crawler can restart it (the Mac app); otherwise quit and reopen. */
+  can_restart: boolean;
+}
+
+export async function getMacPermissions(): Promise<MacPermissions> {
+  return request<MacPermissions>("/setup/mac");
+}
+
+/** "request": macOS's own prompt (shown once per app). "show": open System Settings on the pane. */
+export async function macPermissionAction(
+  name: MacPermission,
+  action: "request" | "show",
+): Promise<{ ok: boolean; state: MacPermissionState }> {
+  return request(`/setup/mac/${name}`, { method: "POST", body: JSON.stringify({ action }) });
+}
+
+export async function restartCrawler(): Promise<{ restarting: boolean }> {
+  return request<{ restarting: boolean }>("/setup/restart", { method: "POST" });
+}
+
+/** "Sign in once": open these sites in Crawler's own browser for the owner to sign in by hand. */
+export async function openSignInSites(
+  sites: string[],
+): Promise<{ ok: boolean; opened?: string[]; error?: string }> {
+  return request("/setup/sign-in", { method: "POST", body: JSON.stringify({ sites }) });
+}
+
+/** "Watch my email": turns on the two trigger switches and creates the "Do what my emails ask"
+ *  trigger for the connected Gmail plus `senders` (owner only; POST /triggers/email). */
+export async function watchMyEmail(body: { senders: string[]; book_without_asking: boolean }): Promise<void> {
+  await request("/triggers/email", { method: "POST", body: JSON.stringify(body) });
 }
 
 export async function completeSetup(body: { allow_registration: boolean }): Promise<void> {

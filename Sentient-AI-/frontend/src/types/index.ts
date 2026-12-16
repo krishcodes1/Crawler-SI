@@ -556,6 +556,8 @@ export interface TouchIdStatus {
 export interface SetupStatus {
   needs_setup: boolean;
   has_owner: boolean;
+  /** Before an owner exists only: the Mac account's full name, to pre-fill the owner step. */
+  suggested_name?: string;
   provider_configured: boolean;
   setup_completed: boolean;
   /** Stored secrets exist that the current ENCRYPTION_KEY cannot open;

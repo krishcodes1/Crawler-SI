@@ -713,9 +713,12 @@ function summaryRow(c: CapabilityStatus): { status: SummaryStatus; detail: strin
   return { status: "Off", detail: c.when_denied };
 }
 
+// "Buy things for me" is a switch on this same screen, so the promise is about how it pays,
+// not that it never does.
 const NEVER = [
-  "buy anything or enter payment details",
-  "move money or trade",
+  "pay without showing you the checkout and getting your OK",
+  "go over your spending limit",
+  "trade or move money",
   "run as an administrator",
   "install skills from a marketplace",
 ];

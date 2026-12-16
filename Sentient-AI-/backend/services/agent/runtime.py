@@ -285,6 +285,10 @@ Calendar, read-only crypto data, user-registered MCP servers).
 - YouTube, lecture videos and podcasts (only when video.transcript is
   offered): video.transcript; cite times as M:SS; never read YouTube pages
   or their transcript panel with web.fetch_page or the browser.
+- Mac apps through the user's Apple Shortcuts (only when shortcuts.run is
+  offered): for Mail, Calendar, Notes, Messages, Reminders, Music or Files
+  when no other tool does it, call shortcuts.list and run the shortcut whose
+  name fits with shortcuts.run; never guess a name.
 </capabilities>
 
 <chain_of_command>
@@ -838,6 +842,9 @@ RESULT_CHAR_BUDGETS: dict[str, int] = {
     "microsoft.get_file_text": 27000,
     "web.fetch_page": 16000,
     "watch.list": 16000,
+    # shortcuts.list caps its names at 8000 chars as shown and shortcuts.run its
+    # output at 8000 (LIST_CHARS, MAX_OUTPUT_CHARS in services/tools/shortcuts.py).
+    "shortcuts.": 10000,
     # top10:secret_pii_redaction
 
     # top10:file_extraction
@@ -5315,7 +5322,12 @@ class AgentRuntime:
                     # tool call is evaluated, so a write in a later round that
                     # reuses data from this read is caught. Its connection is
                     # kept, for the ids a LOW call may name (ref_args).
-                    taint.add_result(result, source=connection_of(tc.name))
+                    # shortcuts.list is the one exception: it holds only the
+                    # names of the owner's own shortcuts, which shortcuts.run
+                    # must quote exactly, so folding it in would put a false
+                    # "copied from something I read" on every long name's card.
+                    if canonical_tool_name(tc.name) != "shortcuts.list":
+                        taint.add_result(result, source=connection_of(tc.name))
                     if unattended is not None:
                         # The links an errand's searches found, which its
                         # page reads may open (unattended.taint_refusal).

@@ -1829,6 +1829,12 @@ def _s_notion_delete_block(a: _Args) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _s_shortcuts_run(a: _Args) -> str:
+    name, text = a.text("name"), a.text("input")
+    shortcut = f"your shortcut {_quote_whole(name)}" if name else "one of your shortcuts"
+    return f"Run {shortcut} with {_quote(text)}" if text else f"Run {shortcut}"
+
+
 @dataclass(frozen=True)
 class _Entry:
     """One tool's words. ``sentence`` builds the card sentence from the
@@ -1845,6 +1851,7 @@ class _Entry:
 _FAMILY_APPS: dict[str, str] = {
     "system": "your computer",
     "desktop": "your computer",
+    "shortcuts": "Shortcuts",
     "browser": "the web browser",
     "web": "the web",
     "memory": "your saved memories",
@@ -1939,6 +1946,12 @@ _TOOLS: dict[str, _Entry] = {
     ),
     "desktop.observe": _Entry("look at the apps on your screen"),
     "desktop.screenshot": _Entry("take a picture of your screen"),
+    "shortcuts.run": _Entry(
+        "run one of your shortcuts",
+        _s_shortcuts_run,
+        labels={"name": "Shortcut", "input": "Input"},
+    ),
+    "shortcuts.list": _Entry("check your shortcuts"),
     "browser.act": _Entry(
         "fill in or click on a web page",
         _s_browser_act,

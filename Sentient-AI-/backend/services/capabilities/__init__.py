@@ -84,6 +84,9 @@ from services.capabilities import calendar_errands
 # User skills: playbooks from the Skills page.
 from services.capabilities import skills
 
+# Apple Shortcuts: the owner's own Shortcuts, macOS only.
+from services.capabilities import shortcuts
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -154,6 +157,8 @@ REGISTRY: tuple[Capability, ...] = (
     calendar_errands.CAPABILITY,
     # User skills (on; skills.read and the prompt's list of skills).
     skills.CAPABILITY,
+    # Apple Shortcuts (off by default, high risk; macOS only).
+    shortcuts.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults

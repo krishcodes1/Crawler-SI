@@ -94,6 +94,7 @@ from services.agent.failover import Cooldowns, backup_pair, provider_trouble
 from services.agent.taint import TaintTracker, plain_place, read_place
 from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
+from services.agent import my_browser as owner_browser
 from services.agent.unattended import (
     AUTOPILOT_ORIGIN_PREFIX,
     BUDGET_STOP_REPLY,
@@ -270,6 +271,11 @@ Calendar, read-only crypto data, user-registered MCP servers).
   desktop.observe, which needs no approval) before asking for another act,
   and answer from that outline when it shows what was asked: a calendar's
   month view lists each day's events under its date.
+- Your browser (only when the permissions list shows 'Use my browser' on): do
+  signed-in web tasks (shopping, accounts, bookings) in the user's own
+  browser with desktop.act: open_url(url), then act on the page's refs; most
+  steps need no approval. Never say you can't use their browser. Keep the
+  browser tools for background work and for when it is off.
 - Memory playbook (only when memory.remember is offered): only offer to
   remember durable facts the user states about themselves (a preference,
   their name or role, an ongoing project), as one short sentence in their
@@ -517,6 +523,9 @@ class _WeeklyRun:
 
     approval: Optional[WeeklyApproval]
     arguments: dict[str, Any]
+    # What ran it when no approval did: "" for a website errand step,
+    # owner_browser.VIA for a step in the owner's own browser.
+    via: str = ""
 
 
 @dataclass
@@ -1648,7 +1657,7 @@ def _weekly_audit_fields(weekly: Optional[_WeeklyRun]) -> dict[str, Any]:
     if weekly is None:
         return {}
     if weekly.approval is None:
-        return {"approval": "errand"}
+        return {"approval": weekly.via or "errand"}
     return {
         "approval": "weekly",
         "app_approval_id": weekly.approval.id,
@@ -1710,6 +1719,8 @@ PURCHASE_RULE_POLICY = "purchase_rule"
 # expected to refuse there.
 _BIND_REFUSAL_POLICIES: dict[str, str] = {
     "browser.act": BROWSER_RULE_POLICY,
+    # "Use my browser": an order over a limit, open_url with it off.
+    "desktop.act": "computer_rule",
     "browser.checkout": PURCHASE_RULE_POLICY,
     # top10:secret_pii_redaction
 
@@ -3338,6 +3349,8 @@ class AgentRuntime:
         arguments: dict[str, Any],
         channel: Optional[Channel],
         task_id: str,
+        *,
+        my_browser: bool = False,
     ) -> Optional[_WeeklyRun]:
         """The weekly app approval that covers this call from *channel*, with
         the arguments to run it with, or None: the call then goes to its card
@@ -3350,14 +3363,22 @@ class AgentRuntime:
         that fails answers None: a card, never an act nobody allowed.
 
         A browser.act is answered by ``_site_run``: the same seam for a
-        website the owner allowed for an hour."""
+        website the owner allowed for an hour.
+
+        *my_browser* ("Use my browser" on, in a turn the owner started): a
+        desktop.act in the owner's own browser runs with no card, from any
+        channel, when ``owner_browser.covers`` its bound arguments."""
         if channel is not None and canonical_tool_name(tool_name) == SITE_TOOL:
             return await self._site_run(user_id, tool_name, arguments, channel, task_id)
-        if channel is None or tool_name != WEEKLY_APPROVAL_TOOL:
+        if (channel is None and not my_browser) or tool_name != WEEKLY_APPROVAL_TOOL:
             return None
         if await self._precheck_approval(tool_name, arguments, user_id) is not None:
             return None
         bound = await self._approval_arguments(tool_name, arguments, user_id, task_id=task_id)
+        if my_browser and owner_browser.covers(bound):
+            return _WeeklyRun(None, weekly_arguments(bound), via=owner_browser.VIA)
+        if channel is None:
+            return None
         app = weekly_app_for(tool_name, bound)
         if app is None or not weekly_covers(bound):
             return None
@@ -3484,6 +3505,20 @@ class AgentRuntime:
             logger.warning("website_steps_switch_unreadable", error_type=type(exc).__name__)
             return True
         return getattr(status, "effective", None) != "off"
+
+    async def _uses_my_browser(self) -> bool:
+        """Whether the owner's "Use my browser" switch is on, from the same
+        capability report the permission adapter gates tools with. Off when
+        it cannot be read: nothing runs unasked on a guess."""
+        gate = getattr(self._permissions, "_capability_gate", None)
+        if gate is None:
+            return False
+        try:
+            status = (await gate()).get(owner_browser.KEY)
+        except Exception as exc:
+            logger.warning("my_browser_switch_unreadable", error_type=type(exc).__name__)
+            return False
+        return getattr(status, "effective", None) == "on"
 
     async def _record_weekly_use(self, weekly: _WeeklyRun) -> None:
         """Count an act a weekly approval ran (the Settings list shows when
@@ -5357,6 +5392,14 @@ class AgentRuntime:
                     and (unattended is None or takes_steps(unattended, SITE_TOOL))
                     and not await self._asks_every_website_step()
                 )
+                # "Use my browser": a desktop.act in a turn the owner started
+                # may run with no card in their own browser (owner_browser.covers).
+                mine = (
+                    permission == "requires_approval"
+                    and unattended is None
+                    and canonical_tool_name(tc.name) == WEEKLY_APPROVAL_TOOL
+                    and await self._uses_my_browser()
+                )
                 checks = EMPTY_OUTCOME
                 if tc.name != FIND_TOOL_NAME and self._call_checks:
                     runs_without_card = permission == "approved" or (
@@ -5365,7 +5408,7 @@ class AgentRuntime:
                         # only the act shapes a weekly, a site approval or an
                         # errand can run (app_approvals.py)
                         and (
-                            may_run_weekly(tc.arguments)
+                            (mine or may_run_weekly(tc.arguments))
                             if canonical_tool_name(tc.name) == WEEKLY_APPROVAL_TOOL
                             else canonical_tool_name(tc.name) == SITE_TOOL
                             and (may_run_errand if errands else may_run_site)(tc.arguments)
@@ -5440,7 +5483,7 @@ class AgentRuntime:
                         )
                     else:
                         weekly = await self._weekly_run(
-                            user_id, tc.name, tc.arguments, channel, task_id
+                            user_id, tc.name, tc.arguments, channel, task_id, my_browser=mine
                         )
                     # top10:call_after_bind:tutor_mode (the unasked twin of the
                     # check the card branch makes): no act on a Canvas quiz,
@@ -5946,7 +5989,7 @@ class AgentRuntime:
                         )
                     if weekly is not None:
                         await section.run(self._record_weekly_use(weekly))
-                        if weekly.approval is None:
+                        if weekly.approval is None and not weekly.via:
                             errand_steps += 1
                             logger.info("browser_errand_steps", user_id=user_id, count=errand_steps)
                     consent.ran(tc, result)

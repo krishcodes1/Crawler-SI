@@ -150,6 +150,8 @@ def test_settings_defaults_are_the_purchase_caps_and_nothing_else():
         "agent_team",
         # The model failover's backup provider and model.
         "model_failover",
+        # "Use my browser": which browser.
+        "my_browser",
         # The daily spend cap's limit per person.
         "daily_spend_cap",
         # The text autopilot's own run and day budgets.

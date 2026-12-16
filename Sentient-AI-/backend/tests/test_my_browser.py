@@ -145,9 +145,9 @@ def test_the_capability_is_a_mac_only_switch_off_by_default():
 @pytest.mark.asyncio
 async def test_the_picker_lists_installed_browsers_for_the_owner_only(
     client,
-    owner,
-    guest,
-    monkeypatch,  # noqa: F811
+    owner,  # noqa: F811
+    guest,  # noqa: F811
+    monkeypatch,
 ):
     headers, _ = owner
     monkeypatch.setattr(my_browser, "installed", lambda: [my_browser.by_key("arc")])

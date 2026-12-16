@@ -127,6 +127,7 @@ _TOOL_PHRASES: dict[str, Optional[str]] = {
     "desktop.act/scroll": "Scrolling in an app…",
     "desktop.act/open_app": "Opening an app…",
     "desktop.act/focus_window": "Switching windows…",
+    "desktop.act/open_url": "Opening a page in your browser…",
     "canvas.get_courses": "Checking your Canvas courses…",
     "canvas.get_assignments": "Checking your Canvas assignments…",
     "canvas.get_upcoming": "Checking what's due on Canvas…",

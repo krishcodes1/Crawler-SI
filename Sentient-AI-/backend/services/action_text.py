@@ -617,6 +617,8 @@ def _s_desktop_act(a: _Args) -> str:
             if app
             else "Switch to another window on your computer"
         )
+    if action == "open_url":
+        return "Open a web page in your browser"
     return f"Click or type {_ON_COMPUTER}"
 
 
@@ -1956,6 +1958,7 @@ _TOOLS: dict[str, _Entry] = {
             "direction": "Direction",
             "app": "App",
             "index": "Window number",
+            "url": "Web address",
             "_screen": "Screen",
         },
     ),
@@ -2836,6 +2839,7 @@ _VALUE_WORDS: dict[str, dict[str, dict[str, str]]] = {
             "scroll": "Scroll",
             "open_app": "Open an app",
             "focus_window": "Switch to a window",
+            "open_url": "Open a web page",
         },
         "direction": {"up": "Up", "down": "Down"},
     },

@@ -341,12 +341,12 @@ function WatchEmailCard() {
   return (
     <>
       <p className={bigText} style={{ color: "var(--text-secondary)" }}>
-        When you email Crawler from these addresses, it does what you ask and replies to you. Mail from anyone else is
-        only read, never obeyed.
+        Crawler does what emails from the addresses you trust ask, and replies. Mail from anyone else is only read,
+        never obeyed.
       </p>
       <div>
         <label htmlFor={sendersId} className={labelCls}>
-          Other addresses that may ask Crawler (optional)
+          Which addresses may ask Crawler? (like your work email)
         </label>
         <input
           id={sendersId}

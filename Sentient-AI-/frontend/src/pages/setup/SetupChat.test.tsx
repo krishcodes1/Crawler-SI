@@ -164,7 +164,7 @@ describe("Setup chat", () => {
     const card = await screen.findByRole("region", { name: "Watch my email" });
     await within(card).findByRole("button", { name: "Watch my email" });
     expect(within(card).getByRole("checkbox")).not.toBeChecked();
-    await user.type(within(card).getByLabelText(/Other addresses/), "me@work.com, mom@example.com");
+    await user.type(within(card).getByLabelText(/Which addresses may ask Crawler/), "me@work.com, mom@example.com");
     vi.mocked(api.listTriggers).mockResolvedValue([emailTrigger()]);
     await user.click(within(card).getByRole("button", { name: "Watch my email" }));
 

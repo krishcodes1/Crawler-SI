@@ -217,7 +217,7 @@ export default function Setup() {
       <div className="absolute top-4 right-4">
         <ThemeToggle />
       </div>
-      <main className={`w-full ${wide ? "max-w-[1180px] pt-2" : "max-w-[640px] pt-10"} flex flex-col gap-5`}>
+      <main className={`w-full ${wide ? "max-w-[1180px] pt-12" : "max-w-[640px] pt-10"} flex flex-col gap-5`}>
         {!wide && (
           <div className="flex flex-col items-center gap-2 text-center">
             <Wordmark height={48} />

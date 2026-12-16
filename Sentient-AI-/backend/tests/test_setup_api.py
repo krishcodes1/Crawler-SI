@@ -52,6 +52,7 @@ API_KEY = "sk-very-secret-key-0123456789"
 ENV_MANAGED = "Provided by server configuration; remove it from .env to manage it here."
 
 _real_get = httpx.AsyncClient.get
+_real_post = httpx.AsyncClient.post
 _real_send = httpx.AsyncClient.send
 
 
@@ -221,12 +222,14 @@ async def _latest_audit(session_factory, action: str) -> AuditLog | None:
 
 
 @pytest.mark.asyncio
-async def test_status_before_and_after_owner(client, env):
+async def test_status_before_and_after_owner(client, env, monkeypatch):
+    monkeypatch.setattr(setup_routes, "_mac_full_name", lambda: "Ada Lovelace")
     before = await client.get("/api/setup/status")
     assert before.status_code == 200
     assert before.json() == {
         "needs_setup": True,
         "has_owner": False,
+        "suggested_name": "Ada Lovelace",
         "provider_configured": False,
         "setup_completed": False,
         "secrets_unreadable": False,
@@ -238,6 +241,8 @@ async def test_status_before_and_after_owner(client, env):
 
     after = (await client.get("/api/setup/status")).json()
     assert after["has_owner"] is True
+    # The Mac's name is offered only while nobody owns the install.
+    assert "suggested_name" not in after
     assert after["needs_setup"] is True  # the wizard is not finished yet
     assert after["setup_completed"] is False
     assert after["registration_open"] is False
@@ -1388,3 +1393,280 @@ async def test_openai_model_list_keeps_only_chat_families(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
     assert await setup_routes._live_models("openai", "k") == ["o5-mini", "gpt-6-luna", "chatgpt-5-latest"]
+
+
+# ---------------------------------------------------------------------------
+# The one-key screen: POST /setup/claude-key
+# ---------------------------------------------------------------------------
+
+CLAUDE_KEY = "sk-ant-api03-secret-0123456789abcdefWXYZ"
+CREDIT_LOW = {
+    "type": "error",
+    "error": {
+        "type": "invalid_request_error",
+        "message": "Your credit balance is too low to access the Anthropic API.",
+    },
+}
+
+
+def _patch_claude(monkeypatch, *, models: int = 200, message: int = 200, body=None) -> list:
+    """Answer api.anthropic.com's two calls; record what was asked."""
+    calls: list = []
+
+    def answer(method, url, code, payload):
+        return httpx.Response(code, json=payload, request=httpx.Request(method, url))
+
+    async def fake_get(self, url, *args, **kwargs):
+        if not str(url).startswith("https://api.anthropic.com/"):
+            return await _real_get(self, url, *args, **kwargs)
+        calls.append(("GET", str(url), kwargs.get("headers"), None))
+        return answer("GET", str(url), models, {"data": []} if models == 200 else (body or {}))
+
+    async def fake_post(self, url, *args, **kwargs):
+        if not str(url).startswith("https://api.anthropic.com/"):
+            return await _real_post(self, url, *args, **kwargs)
+        calls.append(("POST", str(url), kwargs.get("headers"), kwargs.get("json")))
+        payload = {"content": [{"type": "text", "text": "H"}]} if message == 200 else (body or {})
+        return answer("POST", str(url), message, payload)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_claude_key_good_key_is_checked_twice_then_stored(
+    client, env, monkeypatch, session_factory, captured_logs
+):
+    calls = _patch_claude(monkeypatch)
+    headers = auth_headers(await _owner_token(client))
+
+    # A sloppy paste: spaces, a newline and quotes around the key.
+    resp = await client.post(
+        "/api/setup/claude-key", json={"api_key": f'  "{CLAUDE_KEY}"\n'}, headers=headers
+    )
+    assert resp.json() == {"ok": True, "last4": "WXYZ"}
+    assert CLAUDE_KEY not in resp.text
+
+    # First the key itself, then one 1-token answer on the default model.
+    assert [c[0] for c in calls] == ["GET", "POST"]
+    assert calls[0][1] == setup_routes.CLAUDE_MODELS_URL
+    assert calls[0][2]["x-api-key"] == CLAUDE_KEY
+    assert calls[1][3]["max_tokens"] == 1
+    assert calls[1][3]["model"] == "claude-opus-5-5"
+
+    assert await env.installation.llm_defaults() == ("anthropic", "claude-opus-5-5")
+    assert await env.installation.llm_api_key("anthropic") == CLAUDE_KEY
+
+    # The key is in no audit row and no log line.
+    async with session_factory() as s:
+        rows = (await s.execute(select(AuditLog))).scalars().all()
+    assert rows and all(CLAUDE_KEY not in repr(r.request_data) for r in rows)
+    assert CLAUDE_KEY not in repr(captured_logs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("models", "message", "body", "code", "words"),
+    [
+        (401, 200, {"error": {"message": "invalid x-api-key"}}, "bad_key", "doesn't look right"),
+        (200, 400, CREDIT_LOW, "no_credit", "no credit"),
+        (200, 402, {"error": {"type": "billing_error", "message": "x"}}, "no_credit", "no credit"),
+        (200, 429, {"error": {"type": "rate_limit_error", "message": "x"}}, "limit", "limit"),
+        (429, 200, {"error": {"type": "rate_limit_error", "message": "x"}}, "limit", "limit"),
+    ],
+)
+async def test_claude_key_failures_are_plain_words_and_store_nothing(
+    client, env, monkeypatch, models, message, body, code, words
+):
+    calls = _patch_claude(monkeypatch, models=models, message=message, body=body)
+    headers = auth_headers(await _owner_token(client))
+
+    resp = await client.post("/api/setup/claude-key", json={"api_key": CLAUDE_KEY}, headers=headers)
+    out = resp.json()
+    assert resp.status_code == 200 and out["ok"] is False
+    assert out["code"] == code and words in out["error"]
+    assert CLAUDE_KEY not in resp.text
+    # Claude's own message is never passed on.
+    assert "credit balance is too low" not in out["error"]
+    if models != 200:
+        assert [c[0] for c in calls] == ["GET"]  # no message on a refused key
+    assert await env.installation.llm_api_key("anthropic") is None
+
+
+@pytest.mark.asyncio
+async def test_claude_key_that_is_not_a_key_never_leaves_the_mac(client, env, monkeypatch):
+    calls = _patch_claude(monkeypatch)
+    headers = auth_headers(await _owner_token(client))
+
+    for pasted in ("my-password-123", "sk-proj-openai-key", "sk-ant-with space"):
+        out = (
+            await client.post("/api/setup/claude-key", json={"api_key": pasted}, headers=headers)
+        ).json()
+        assert out["code"] == "bad_key" and "sk-ant-" in out["error"]
+    empty = (await client.post("/api/setup/claude-key", json={"api_key": " "}, headers=headers)).json()
+    assert empty["code"] == "empty"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_claude_key_unreachable_and_owner_only(client, env, monkeypatch, session_factory):
+    async def offline(self, url, *args, **kwargs):
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", offline)
+    token = await _owner_token(client)
+    out = (
+        await client.post(
+            "/api/setup/claude-key", json={"api_key": CLAUDE_KEY}, headers=auth_headers(token)
+        )
+    ).json()
+    assert out["code"] == "unreachable"
+
+    _user, other = await make_user(session_factory, "someone@example.com")
+    refused = await client.post(
+        "/api/setup/claude-key", json={"api_key": CLAUDE_KEY}, headers=auth_headers(other)
+    )
+    assert refused.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_claude_key_refused_while_the_environment_supplies_one(client, env, monkeypatch):
+    monkeypatch.setattr(settings, PROVIDER_KEY_FIELDS["anthropic"], "sk-ant-from-env", raising=False)
+    headers = auth_headers(await _owner_token(client))
+    resp = await client.post("/api/setup/claude-key", json={"api_key": CLAUDE_KEY}, headers=headers)
+    assert resp.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# The Mac permissions screen, Restart, Sign in once
+# ---------------------------------------------------------------------------
+
+
+def _fake_mac(monkeypatch, states: dict) -> dict:
+    """Every permission check answers from *states*; asking and opening a
+    pane are recorded instead of done."""
+    import sys
+
+    done: dict = {"asked": [], "opened": []}
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for name, (_check, ask, url) in list(setup_routes._MAC_PERMISSIONS.items()):
+        fake_ask = (lambda n=name: done["asked"].append(n)) if ask else None
+        monkeypatch.setitem(
+            setup_routes._MAC_PERMISSIONS, name, (lambda n=name: states[n], fake_ask, url)
+        )
+    monkeypatch.setattr(setup_routes.macos, "open_settings", lambda url: done["opened"].append(url))
+    return done
+
+
+@pytest.mark.asyncio
+async def test_mac_permissions_status_and_actions(client, env, monkeypatch, session_factory):
+    states = {"screen_recording": False, "accessibility": None, "full_disk_access": True}
+    done = _fake_mac(monkeypatch, states)
+    headers = auth_headers(await _owner_token(client))
+
+    status_resp = (await client.get("/api/setup/mac", headers=headers)).json()
+    assert status_resp["mac"] is True
+    assert status_resp["permissions"] == {
+        "screen_recording": "denied",
+        "accessibility": "unknown",
+        "full_disk_access": "granted",
+    }
+
+    # Turn on: macOS's own prompt, once. The owner grants; the next poll sees it.
+    asked = await client.post(
+        "/api/setup/mac/screen_recording", json={"action": "request"}, headers=headers
+    )
+    assert asked.json() == {"ok": True, "state": "denied"}
+    assert done["asked"] == ["screen_recording"]
+    states["screen_recording"] = True
+    polled = (await client.get("/api/setup/mac", headers=headers)).json()
+    assert polled["permissions"]["screen_recording"] == "granted"
+
+    # Show me where: the exact pane. Full Disk Access has no prompt, so it opens the pane.
+    await client.post("/api/setup/mac/accessibility", json={"action": "show"}, headers=headers)
+    await client.post("/api/setup/mac/full_disk_access", json={"action": "request"}, headers=headers)
+    assert done["opened"] == [
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    ]
+    row = await _latest_audit(session_factory, "mac_permission_requested")
+    assert row is not None and row.request_data["permission"] == "full_disk_access"
+
+    unknown = await client.post("/api/setup/mac/camera", json={"action": "show"}, headers=headers)
+    assert unknown.status_code == 404
+    bad = await client.post("/api/setup/mac/accessibility", json={"action": "grant"}, headers=headers)
+    assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_mac_permission_routes_are_owner_only(client, env, session_factory):
+    await _owner_token(client)
+    _user, other = await make_user(session_factory, "guest@example.com")
+    headers = auth_headers(other)
+    assert (await client.get("/api/setup/mac", headers=headers)).status_code == 403
+    for path in ("/api/setup/mac/accessibility", "/api/setup/restart", "/api/setup/sign-in"):
+        resp = await client.post(path, json={"action": "show", "sites": ["a.com"]}, headers=headers)
+        assert resp.status_code == 403, path
+
+
+@pytest.mark.asyncio
+async def test_restart_only_under_the_mac_app(client, env, monkeypatch, session_factory):
+    import asyncio
+    import signal
+    import sys
+
+    killed: list = []
+    monkeypatch.setattr(setup_routes.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    headers = auth_headers(await _owner_token(client))
+
+    monkeypatch.setattr(settings, "FRONTEND_DIST", "", raising=False)
+    assert (await client.post("/api/setup/restart", headers=headers)).json() == {"restarting": False}
+
+    monkeypatch.setattr(settings, "FRONTEND_DIST", "/Applications/Crawler AI.app/dist", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert (await client.post("/api/setup/restart", headers=headers)).json() == {"restarting": True}
+    await asyncio.sleep(0.7)
+    assert killed == [(os.getpid(), signal.SIGTERM)]
+    assert await _latest_audit(session_factory, "crawler_restart_requested") is not None
+
+
+class _FakeBrowserRead:
+    def __init__(self):
+        self.calls: list = []
+
+    async def open_for_sign_in(self, urls, *, user_id):
+        self.calls.append((urls, user_id))
+        return {"ok": True, "opened": urls}
+
+
+@pytest.mark.asyncio
+async def test_sign_in_opens_only_plain_site_names(client, env, monkeypatch):
+    fake = _FakeBrowserRead()
+    monkeypatch.setattr(env.app.state, "browser_read", fake, raising=False)
+    headers = auth_headers(await _owner_token(client))
+
+    resp = await client.post(
+        "/api/setup/sign-in",
+        json={
+            "sites": [
+                "OpenTable.com",
+                "https://www.amazon.com/",
+                "localhost",
+                "127.0.0.1",
+                "evil.com/login?next=x",
+            ]
+        },
+        headers=headers,
+    )
+    assert resp.json() == {"ok": True, "opened": ["https://opentable.com/", "https://www.amazon.com/"]}
+    assert fake.calls[0][0] == ["https://opentable.com/", "https://www.amazon.com/"]
+
+    none_valid = await client.post(
+        "/api/setup/sign-in", json={"sites": ["localhost", "javascript:alert(1)"]}, headers=headers
+    )
+    assert none_valid.status_code == 422
+    too_many = await client.post(
+        "/api/setup/sign-in", json={"sites": [f"s{i}.com" for i in range(6)]}, headers=headers
+    )
+    assert too_many.status_code == 422

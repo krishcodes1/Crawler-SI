@@ -10,11 +10,16 @@ it, and rate-limited per admin.
 
 Connects to: services/installation (encrypted settings), the provider
 classes in services/agent/providers.py (live key tests), the Telegram Bot
-API (token test) and the audit log.
+API (token test), the Claude API (the one-key screen's two-step check),
+services/capabilities/macos.py (the Mac permission checks) and the audit log.
 Used by: the web app's first-run wizard and Settings page; main.py mounts
 the router.
 
-First-run setup: the owner account, the AI provider, Telegram, finish.
+First-run setup: the owner account, the Claude key (POST /claude-key: the
+key itself, then one 1-token completion, so the wizard moves on only once
+a real answer came back), the Mac permissions screen (GET /mac, POST
+/mac/{name}, POST /restart), finish. Telegram and the any-provider form are
+Settings' now; their routes stay.
 
 A native install has no .env to edit, so the /setup wizard writes the
 same settings into the installation record instead (services.installation,
@@ -35,11 +40,14 @@ environment always wins, so a stored copy would never be used.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import signal
+import sys
 import time
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Literal, Optional
 
 import httpx
 import structlog
@@ -61,10 +69,18 @@ from core.security import create_access_token
 from core.validation import MODEL_ID_RULES, is_valid_model_id
 from models.audit import AuditStatus
 from models.user import User
+from services import capabilities
 from services.agent import providers as llm_providers
 from services.agent.providers import ProviderError
-from services.audit import append_auth_event
+from services.audit import append_audit_log, append_auth_event
 from services.auth import get_current_user
+from services.capabilities import macos
+from services.capabilities.computer_control import (
+    ACCESSIBILITY_SETTINGS_URL,
+    accessibility_prompt,
+    accessibility_trusted,
+)
+from services.capabilities.text_autopilot import FULL_DISK_ACCESS_URL
 from services.installation import UNREADABLE_KEYS_MESSAGE, RegistrationLocked
 
 logger = structlog.get_logger(__name__)
@@ -346,13 +362,31 @@ def _poller_running(request: Request) -> bool:
 # ── routes ────────────────────────────────────────────────────────────────
 
 
+def _mac_full_name() -> str:
+    """The Mac account's full name ("Ada Lovelace"), to pre-fill the owner
+    step; "" anywhere else (a container's user is no one's name)."""
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import pwd
+
+        return (pwd.getpwuid(os.getuid()).pw_gecos or "").split(",")[0].strip()[:255]
+    except (ImportError, KeyError):
+        return ""
+
+
 @router.get("/status")
-async def setup_status(request: Request) -> dict[str, bool]:
+async def setup_status(request: Request) -> dict[str, Any]:
     """Public and cheap: the app asks this before anyone has signed in."""
     installation = installation_service(request)
+    has_owner = await installation.has_users()
+    # Only while nobody owns this install: the name the owner step offers.
+    # Gone for good once the owner exists, so the status is booleans again.
+    suggested = {} if has_owner else {"suggested_name": _mac_full_name()}
     return {
+        **suggested,
         "needs_setup": await installation.needs_setup(),
-        "has_owner": await installation.has_users(),
+        "has_owner": has_owner,
         "provider_configured": await installation.provider_configured(),
         "setup_completed": await installation.setup_completed(),
         # Stored secrets exist that the current ENCRYPTION_KEY cannot open;
@@ -670,3 +704,308 @@ async def update_registration(
         "allow_registration": body.allow_registration,
         "registration_open": await installation.registration_allowed(),
     }
+
+
+# ── the one-key screen: a Claude key, proved by a real answer ─────────────
+#
+# The first run asks for one thing, an Anthropic key, and moves on only
+# once Claude actually answered with it. Two calls, so each failure gets its
+# own plain words: GET /v1/models proves the key, then one 1-token message
+# on the default model proves the account can pay for an answer. The key
+# goes from this request to the encrypted installation row and nowhere
+# else: no response, log line or audit row carries it, only its last four
+# characters come back, and the model is only ever told "connected".
+
+CLAUDE_MODELS_URL = "https://api.anthropic.com/v1/models"
+CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_KEY_PREFIX = "sk-ant-"
+# What a sloppy paste wraps a key in: quotes (straight and curly), backticks.
+_PASTE_WRAPPING = "\"'`‘’“”"
+
+_KEY_WORDS = {
+    "bad_key": "That key doesn't look right. Copy it again from the Claude page and paste it here.",
+    "no_credit": (
+        "Your Claude account has no credit yet. Add credit on the Claude page "
+        "(Billing), then try again."
+    ),
+    "limit": (
+        "Your Claude account hit a limit: too many tries, or the spending limit on the "
+        "account. Wait a minute and try again, or raise the limit on the Claude page."
+    ),
+    "not_allowed": "This key isn't allowed to use Claude. Make a new key and paste that one.",
+    "unreachable": "Crawler couldn't reach Claude. Check the internet connection and try again.",
+}
+
+
+class ClaudeKeyBody(BaseModel):
+    # Plain str on purpose: a constraint failure would echo the key in the 422.
+    api_key: str
+
+
+def _claude_model() -> str:
+    """The model a new install runs on, and the one the check asks."""
+    return SUGGESTED_MODELS["anthropic"][0]
+
+
+def _key_failure(code: str, text: Optional[str] = None) -> dict[str, Any]:
+    return {"ok": False, "code": code, "error": text or _KEY_WORDS[code]}
+
+
+def _classify_claude_failure(resp: httpx.Response, model: str) -> dict[str, Any]:
+    """Plain words for a refused check. Claude's own message is read only to
+    tell the cases apart and is never passed on."""
+    try:
+        detail = str(((resp.json() or {}).get("error") or {}).get("message") or "").lower()
+    except (ValueError, AttributeError):
+        detail = ""
+    code = resp.status_code
+    if code == 401:
+        return _key_failure("bad_key")
+    if code == 402 or "credit balance" in detail:
+        return _key_failure("no_credit")
+    if code == 429 or "spend limit" in detail or "usage limit" in detail:
+        return _key_failure("limit")
+    if code == 403:
+        return _key_failure("not_allowed")
+    if code == 404:
+        return _key_failure("not_allowed", f"This key can't use Crawler's model ({model}).")
+    return _key_failure(
+        "other", f"Claude answered with an error (HTTP {code}). Try again in a minute."
+    )
+
+
+async def _check_claude_key(key: str, model: str) -> dict[str, Any]:
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    try:
+        async with httpx.AsyncClient(timeout=_PROVIDER_TEST_TIMEOUT_S) as client:
+            resp = await client.get(CLAUDE_MODELS_URL, headers=headers)
+            if resp.status_code == 200:
+                resp = await client.post(
+                    CLAUDE_MESSAGES_URL,
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "max_tokens": 1,
+                        "messages": [{"role": "user", "content": "Hi"}],
+                    },
+                )
+    except httpx.HTTPError as exc:
+        # The request carries the key in a header: only the type is logged.
+        logger.info("claude_key_check_unreachable", error_type=type(exc).__name__)
+        return _key_failure("unreachable")
+    if resp.status_code == 200:
+        return {"ok": True}
+    logger.info("claude_key_check_refused", status=resp.status_code)
+    return _classify_claude_failure(resp, model)
+
+
+@router.post("/claude-key")
+async def save_claude_key(
+    body: ClaudeKeyBody, request: Request, admin: User = Depends(require_admin)
+) -> dict[str, Any]:
+    """Check a pasted Claude key in two steps and store it only when a real
+    answer came back. Always 200: ``{ok, last4}`` or ``{ok: false, code,
+    error}`` in plain words (codes: empty, bad_key, no_credit, limit,
+    not_allowed, unreachable, other)."""
+    installation = installation_service(request)
+    key = body.api_key.strip().strip(_PASTE_WRAPPING).strip()
+    if not key:
+        return _key_failure("empty", "Paste your Claude key first.")
+    _refuse_env_managed(_env_provider_key("anthropic"), key)
+    if (
+        not key.startswith(CLAUDE_KEY_PREFIX)
+        or len(key) > _MAX_API_KEY_LENGTH
+        or not key.isascii()
+        or not key.isprintable()
+        or " " in key
+    ):
+        # Checked before anything leaves the Mac: a password copied by
+        # mistake is never sent to Anthropic.
+        return _key_failure(
+            "bad_key", "That doesn't look like a Claude key. A Claude key starts with sk-ant-."
+        )
+    _check_rate_limit("provider", admin.id)
+    model = _claude_model()
+    result = await _check_claude_key(key, model)
+    if not result["ok"]:
+        return result
+    try:
+        await installation.set_llm("anthropic", model, key, actor_id=admin.id)
+    except RuntimeError as exc:
+        if str(exc) != UNREADABLE_KEYS_MESSAGE:
+            raise
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=UNREADABLE_KEYS_MESSAGE)
+    return {"ok": True, "last4": key[-4:]}
+
+
+# ── the Mac permissions screen ────────────────────────────────────────────
+#
+# Screen Recording and Accessibility at setup; Full Disk Access only for
+# "Answer my texts". Each check is prompt-free and cheap, so the screen
+# polls GET /mac every 1.5 s. Asking (the OS prompt, which macOS shows once
+# per app) and showing the Settings pane are the owner's clicks.
+
+
+def _accessibility() -> Optional[bool]:
+    """Accessibility and Event Posting both: macOS lists them in one pane,
+    and without Event Posting clicks silently do nothing."""
+    trusted = accessibility_trusted()
+    if trusted is None:
+        return None
+    return trusted and macos.post_event_preflight() is not False
+
+
+def _ask_accessibility() -> None:
+    accessibility_prompt()
+    macos.post_event_request()
+
+
+# name: (check, ask once, Settings pane). Full Disk Access has no prompt.
+_MAC_PERMISSIONS: dict[
+    str, tuple[Callable[[], Optional[bool]], Optional[Callable[[], Any]], str]
+] = {
+    "screen_recording": (
+        macos.screen_capture_preflight,
+        macos.screen_capture_request,
+        macos.SCREEN_SETTINGS_URL,
+    ),
+    "accessibility": (_accessibility, _ask_accessibility, ACCESSIBILITY_SETTINGS_URL),
+    "full_disk_access": (macos.full_disk_access, None, FULL_DISK_ACCESS_URL),
+}
+
+
+def _state(granted: Optional[bool]) -> str:
+    return "unknown" if granted is None else ("granted" if granted else "denied")
+
+
+def _mac_states() -> dict[str, str]:
+    return {name: _state(check()) for name, (check, _ask, _url) in _MAC_PERMISSIONS.items()}
+
+
+def _supervised() -> bool:
+    """Whether the Mac app runs this backend and starts it again when it
+    exits (desktop/src-tauri/src/supervisor.rs). Only crawler-native.sh sets
+    FRONTEND_DIST; a dev server or a container is not restarted."""
+    return sys.platform == "darwin" and bool(settings.FRONTEND_DIST)
+
+
+class MacActionBody(BaseModel):
+    action: Literal["request", "show"]
+
+
+async def _audit_setup(db: AsyncSession, admin: User, action: str, endpoint: str, data: dict) -> None:
+    await append_audit_log(
+        db,
+        user_id=admin.id,
+        connector_name="installation",
+        action=action,
+        endpoint=endpoint,
+        scope_used="admin",
+        status=AuditStatus.approved,
+        request_data=data,
+    )
+    await db.commit()
+
+
+@router.get("/mac")
+async def mac_permissions(_admin: User = Depends(require_admin)) -> dict[str, Any]:
+    """granted / denied / unknown per permission, and whether Restart works."""
+    return {
+        "mac": sys.platform == "darwin",
+        "permissions": await asyncio.to_thread(_mac_states),
+        "can_restart": _supervised(),
+    }
+
+
+@router.post("/mac/{name}")
+async def mac_permission_action(
+    name: str,
+    body: MacActionBody,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """``request``: macOS's own prompt (it shows once per app; a permission
+    without one opens its pane instead). ``show``: open System Settings on
+    the pane."""
+    entry = _MAC_PERMISSIONS.get(name)
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown permission")
+    if sys.platform != "darwin":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This is only on a Mac.")
+    check, ask, url = entry
+    if body.action == "request" and ask is not None:
+        await asyncio.to_thread(ask)
+    else:
+        await asyncio.to_thread(macos.open_settings, url)
+    # The capability report caches probes for a few seconds.
+    capabilities.clear_probe_cache()
+    installation_service(request).invalidate()
+    await _audit_setup(
+        db, admin, "mac_permission_requested", request.url.path, {"permission": name, "action": body.action}
+    )
+    return {"ok": True, "state": _state(await asyncio.to_thread(check))}
+
+
+@router.post("/restart")
+async def restart_crawler(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    """A Screen Recording grant reaches a process only once it starts again.
+    Under the Mac app this backend exits on its own, after answering, and
+    the app's supervisor starts it again in about a second. Anywhere else
+    nothing happens and ``restarting`` is false: the page then asks the
+    owner to quit and reopen Crawler."""
+    if not _supervised():
+        return {"restarting": False}
+    await _audit_setup(db, admin, "crawler_restart_requested", request.url.path, {})
+    # SIGTERM is uvicorn's graceful shutdown; the pid file stays, which is
+    # what the supervisor reads as "start it again".
+    asyncio.get_running_loop().call_later(0.5, os.kill, os.getpid(), signal.SIGTERM)
+    return {"restarting": True}
+
+
+# ── "Sign in once": Crawler's browser, opened on sites the owner named ────
+
+# A bare site name: "opentable.com", "www.amazon.com". Owner-typed (or the
+# setup chat's suggestion the owner can edit); never a path, port or address.
+_SITE_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+_MAX_SIGN_IN_SITES = 5
+
+
+class SignInBody(BaseModel):
+    sites: list[str] = Field(max_length=_MAX_SIGN_IN_SITES)
+
+
+def _site_url(raw: str) -> Optional[str]:
+    host = raw.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
+    return f"https://{host}/" if _SITE_RE.fullmatch(host) else None
+
+
+@router.post("/sign-in")
+async def open_sign_in(
+    body: SignInBody,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Open each site in Crawler's own browser and hand the window to the
+    owner, who signs in by hand (Crawler never types a password). The
+    egress guard checks each URL as it does for the agent."""
+    urls = [u for u in (_site_url(s) for s in body.sites) if u]
+    if not urls:
+        raise HTTPException(
+            status_code=_UNPROCESSABLE, detail="Type a site name, like opentable.com."
+        )
+    toolkit = getattr(request.app.state, "browser_read", None)
+    if toolkit is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Crawler's browser is not running."
+        )
+    result = await toolkit.open_for_sign_in(urls, user_id=str(admin.id))
+    await _audit_setup(
+        db, admin, "sign_in_sites_opened", request.url.path, {"opened": result.get("opened", [])}
+    )
+    return result

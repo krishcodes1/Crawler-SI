@@ -664,6 +664,7 @@ async def wire_services(
         egress_hooks=egress_hooks,
         pending_approvals=approval_store.list_pending,
     )
+    app.state.browser_read = browser_toolkits.read  # setup's "Sign in once" (POST /api/setup/sign-in)
     # Security wave (S7): the owner's Blocked sites hold for every fetch
     # that opens a web page for the owner, not only the browser and web.*:
     # watch.create, every background page-watch check (a watch saved before

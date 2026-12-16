@@ -777,6 +777,48 @@ class BrowserReadToolkit:
             return None
         return status if isinstance(status, int) and status > 0 else None
 
+    async def open_for_sign_in(self, urls: list[str], *, user_id: str) -> dict[str, Any]:
+        """Open *urls* in Crawler's own browser for the person to sign in by
+        hand: setup's "Sign in once" card, an owner click, never a model
+        action. Each URL is checked and loaded under the egress guard as for
+        open, one tab each; then the window is the person's (``hand_over``),
+        so their own sign-in passes the guard, until the agent's next step.
+        Nothing is read off the pages. Refused where the browser has no
+        window (a container)."""
+        if getattr(self._sessions, "_headless", False):
+            return _error("Crawler's browser can only open on your Mac or PC.")
+        current = self._sessions.sessions.get(user_id)
+        task_id = current.task.task_id if current is not None else f"sign-in:{user_id}"
+        try:
+            session = await self._sessions.get(user_id, mode=mode_for(user_id), task_id=task_id)
+        except Exception as exc:  # launch errors quote paths; keep them in the log
+            _log_failure("browser_session_failed", exc, action="sign_in")
+            return _error("Could not start the browser.")
+        opened: list[str] = []
+        async with session.lock:
+            try:
+                await self._ensure_guard(session)
+            except Exception as exc:  # fail closed: never load a page on an unguarded context
+                _log_failure("browser_guard_failed", exc, action="sign_in")
+                return _error("The browser's network guard could not be set up, so nothing was opened.")
+            page = None
+            for url in urls:
+                if await asyncio.to_thread(self._guard.check_url, url) is not None:
+                    continue
+                page = await session.context.new_page()
+                try:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
+                except Exception as exc:  # noqa: BLE001 - a slow page is still the person's to use
+                    _log_failure("browser_sign_in_load_failed", exc)
+                opened.append(url)
+            if page is not None:
+                _shared.hand_over(self._guard, session, page)
+                try:
+                    await page.bring_to_front()
+                except Exception as exc:  # noqa: BLE001 - the tabs are open either way
+                    _log_failure("browser_sign_in_front_failed", exc)
+        return {"ok": bool(opened), "opened": opened}
+
     async def read_results(
         self, url: str, *, script: str, ready: str, user_id: str, task_id: str
     ) -> dict[str, Any]:

@@ -616,22 +616,22 @@ async def _browse(pair: tuple[str, str], usage: dict[str, int]) -> tuple[CappedB
 
 @pytest.mark.asyncio
 async def test_the_spend_cap_trips_at_claude_sonnet_5s_real_spend():
-    # 25,000 in and 1,000 out on Sonnet 5 is $0.05 + $0.01 a round: four
-    # rounds are $0.24, the fifth takes the task to $0.30, and the sixth
+    # 100,000 in and 1,000 out on Sonnet 5 is $0.20 + $0.01 a round: four
+    # rounds are $0.84, the fifth takes the task to $1.05, and the sixth
     # read is refused. Priced as Gemini 2.5 Flash (the old flat rate) the
-    # same rounds were $0.01 each and the cap never tripped.
+    # same rounds were cents each and the cap never tripped.
     browser, response = await _browse(
-        ("anthropic", "claude-sonnet-5"), {"input_tokens": 25_000, "output_tokens": 1_000}
+        ("anthropic", "claude-sonnet-5"), {"input_tokens": 100_000, "output_tokens": 1_000}
     )
     assert browser.ran == 5
     # The toolkit's hint (for the model) carries the amount; the person
     # reads the fixed spend sentence.
     assert response.tool_calls[-1]["result"]["resume_hint"].startswith(
-        "This task has spent about $0.30 (the cap is $0.25)."
+        "This task has spent about $1.05 (the cap is $1.00)."
     )
     assert response.content.startswith(_CAP_REPLIES["spend"])
     # The round whose read was refused was billed too, and is recorded.
-    assert browser.task.spend_usd == pytest.approx(0.36)
+    assert browser.task.spend_usd == pytest.approx(1.26)
 
 
 @pytest.mark.asyncio
@@ -650,13 +650,13 @@ async def test_the_spend_cap_does_not_trip_early_on_gpt_6_luna():
 
 @pytest.mark.asyncio
 async def test_the_spend_cap_trips_early_on_a_model_with_no_price():
-    # Charged at the highest listed rates, one round of 25,000 in and 1,000
-    # out is already past the cap: the second read is refused.
+    # Charged at the highest listed rates, one round of 200,000 in and
+    # 10,000 out is already past the cap: the second read is refused.
     browser, response = await _browse(
-        ("anthropic", "claude-future-9"), {"input_tokens": 25_000, "output_tokens": 1_000}
+        ("anthropic", "claude-future-9"), {"input_tokens": 200_000, "output_tokens": 10_000}
     )
     assert browser.ran == 1
-    assert browser.task.spend_usd >= 0.25
+    assert browser.task.spend_usd >= 1.00
     assert response.tool_calls[-1]["result"]["resume_hint"].startswith("This task has spent about $")
     assert response.content.startswith(_CAP_REPLIES["spend"])
 

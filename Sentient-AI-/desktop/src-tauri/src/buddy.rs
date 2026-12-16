@@ -35,7 +35,7 @@ const BUDDY_PATH: &str = "buddy";
 const PEEK_PATH: &str = "buddy?peek=1";
 /// Logical sizes: a 52px pill and a card, each inside a 6px transparent margin.
 const BUDDY_SIZE: (f64, f64) = (304.0, 64.0);
-const PEEK_SIZE: (f64, f64) = (304.0, 244.0);
+const PEEK_SIZE: (f64, f64) = (304.0, 320.0);
 /// Gap between the pill and the screen's edge (and the Dock), in logical pixels.
 const MARGIN: f64 = 16.0;
 const HOVER_POLL: Duration = Duration::from_millis(150);

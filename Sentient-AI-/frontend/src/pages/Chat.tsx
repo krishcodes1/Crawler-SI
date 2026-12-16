@@ -72,7 +72,6 @@ import ChatComposer from "@/components/ChatComposer";
 import QuickAskChips from "@/components/QuickAskChips";
 import { fileChipLabel } from "@/components/fileChips";
 import TeamCard from "@/components/TeamCard";
-import { ConversationTokenTotal, MessageTokenCaption } from "@/components/TokenUsage";
 import { DESKTOP_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 
@@ -218,6 +217,45 @@ function ToolCallBadge({
         )}
       </div>
     </details>
+  );
+}
+
+/** A reply's tool steps. A run of plain steps folds into one closed "Did N steps" line, so a long
+ *  task is not a wall of identical chips; a step with a screenshot stays in view with its picture. */
+function ToolSteps({ msg }: { msg: Message }) {
+  const calls = msg.tool_calls ?? [];
+  const shotFor = (i: number) => msg.screenshots?.find((s) => s.index === i);
+  // Indexes into `calls`, in runs: each screenshot step alone, consecutive plain steps together.
+  const runs: { shot: boolean; items: number[] }[] = [];
+  calls.forEach((tc, i) => {
+    const shot = shotFor(i) !== undefined || hasDroppedScreenshot(tc.result);
+    const last = runs[runs.length - 1];
+    if (!shot && last && !last.shot) last.items.push(i);
+    else runs.push({ shot, items: [i] });
+  });
+  const badge = (i: number) => (
+    <ToolCallBadge
+      key={`${calls[i].tool_call_id ?? calls[i].name}-${i}`}
+      tc={calls[i]}
+      screenshot={shotFor(i)}
+      turnImages={msg.screenshots}
+    />
+  );
+  return (
+    <div className="mt-2 space-y-1">
+      {runs.map((run) =>
+        run.items.length > 1 ? (
+          <details key={`run-${run.items[0]}`} className="text-xs">
+            <summary className="cursor-pointer select-none w-fit py-1" style={{ color: "var(--text-muted)" }}>
+              Did {run.items.length} steps
+            </summary>
+            <div className="mt-1 space-y-1">{run.items.map(badge)}</div>
+          </details>
+        ) : (
+          badge(run.items[0])
+        ),
+      )}
+    </div>
   );
 }
 
@@ -1479,7 +1517,7 @@ export default function Chat() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* The list is off-canvas below 1024px, so the thread carries its own
             way back to it there. The header itself stays at every width: it
-            is where the thread's running token total lives. */}
+            names the open thread. Token usage lives in Settings and Activity. */}
         <div
           className="flex items-center gap-2 px-3 py-2 lg:px-4 min-h-[56px]"
           style={{ borderBottom: "1px solid var(--claw-border)" }}
@@ -1501,9 +1539,6 @@ export default function Chat() {
           >
             {activeConv ? activeTitle : "New chat"}
           </span>
-          {activeConv && !loadingMessages && !messagesError && (
-            <ConversationTokenTotal messages={messages} />
-          )}
         </div>
 
         {/* Messages */}
@@ -1675,18 +1710,7 @@ export default function Chat() {
                     </p>
                   )
                 )}
-                {msg.tool_calls && msg.tool_calls.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    {msg.tool_calls.map((tc, i) => (
-                      <ToolCallBadge
-                        key={`${tc.tool_call_id ?? tc.name}-${i}`}
-                        tc={tc}
-                        screenshot={msg.screenshots?.find((s) => s.index === i)}
-                        turnImages={msg.screenshots}
-                      />
-                    ))}
-                  </div>
-                )}
+                {msg.tool_calls && msg.tool_calls.length > 0 && <ToolSteps msg={msg} />}
                 {msg.blocked_actions && msg.blocked_actions.length > 0 && (
                   <div className="mt-2 space-y-1">
                     {msg.blocked_actions.map((ba, i) => (
@@ -1695,7 +1719,6 @@ export default function Chat() {
                   </div>
                 )}
                 <MessageTime iso={msg.created_at} onAccent={msg.role === "user"} />
-                <MessageTokenCaption message={msg} />
               </div>
               {msg.role === "user" && (
                 <div

@@ -1183,8 +1183,8 @@ Tracked honestly so nobody mistakes this for finished security work:
   `GITHUB_OAUTH_CLIENT_ID` empty so GitHub is connected with pasted tokens.
 - **Sign-in coverage.** Canvas, Notion, Slack and Robinhood still take
   pasted tokens only, and GitHub also accepts a pasted token. Client ids come
-  from the environment only; an owner setting for them in the UI is not
-  built yet.
+  from the environment; only Google's pair can also be saved by the owner
+  in the app (Apps page, stored encrypted, the environment wins).
 - **Revoke gaps.** Deleting a GitHub, Microsoft or Notion connector cannot
   revoke its grant (see "Revoke on delete"), and Slack's app-level token
   (`xapp-`) can only be deleted on the Slack app's page. The user removes

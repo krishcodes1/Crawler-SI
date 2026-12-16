@@ -46,7 +46,7 @@ APP_APPROVALS_MERGE = "0016_merge_app_approvals"
 # (0017-0024 for the top10 skills, then 0025-0032 for the security wave;
 # tests/test_integration_seams.py), the errands' 0033 to 0035, then the
 # skills table.
-HEAD = "0041_trigger_autopilot"
+HEAD = "0042_google_oauth_client"
 
 
 def _versions(db_path: Path) -> list[str]:

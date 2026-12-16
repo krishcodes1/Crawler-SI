@@ -7,14 +7,14 @@ Slack app and Notion integration users paste tokens from. Everything here
 matches the code in `backend/services/connectors/` (each connector's
 `DEFINITION`) and `backend/core/config.py`.
 
-Users then connect their own accounts on the **Connectors** page. Nothing in
+Users then connect their own accounts on the **Apps** page. Nothing in
 this guide gives the server access to anyone's data by itself.
 
 ## At a glance
 
 | Connector | Needs server setup? | Environment variables | How users connect |
 |---|---|---|---|
-| Google Workspace | Only for "Sign in with Google" | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Sign in with Google, or paste an OAuth token |
+| Google Workspace | Only for "Continue with Google" | none: the owner pastes the client ID and secret on the Apps page (or `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`) | Continue with Google, or paste an OAuth token |
 | Microsoft 365 | Yes (sign-in is the only way) | `MICROSOFT_OAUTH_CLIENT_ID` | Sign in with Microsoft, or sign in with a code |
 | GitHub | Only for "Sign in with a code" | `GITHUB_OAUTH_CLIENT_ID` | Sign in with a code (device flow), or paste a fine-grained token |
 | Slack | No | none | Paste the tokens of a Slack app created from the manifest |
@@ -22,15 +22,16 @@ this guide gives the server access to anyone's data by itself.
 | Canvas | No | none | Paste a token (see the hint on the card) |
 | Robinhood | No | none | Register a public key with Robinhood, then paste its API key and the private key |
 
-All sign-in settings live in `backend/.env` (see `backend/.env.example`) and
-default to empty. Never commit real values. After changing `backend/.env`,
+Sign-in settings live in `backend/.env` (see `backend/.env.example`) and
+default to empty; Google's can be saved in the app instead (see below). Never commit real values. After changing `backend/.env`,
 restart the backend; under Docker run `docker compose up -d backend` (a plain
 `docker compose restart` does not re-read the file).
 
-While a client id is empty, the service's card on the Connectors page says
-sign-in is not set up on this server, and the sign-in start route answers
-503 with a message naming the missing variable (never a value). Pasting a
-token still works where the service offers it.
+While a client id is empty, the service's card on the Apps page says
+sign-in is not set up on this server (Google's offers the owner its setup),
+and the sign-in start route answers 503 with a message naming the missing
+variable (never a value). Pasting a token still works where the service
+offers it.
 
 ## The redirect URI
 
@@ -79,11 +80,17 @@ browser. Device-code sign-in cannot be bound this way (see "Known gaps" in
 - Deletes, sends, posts, merges, publishes and shares always show an
   approval card, whatever approval tier the user picks.
 
-## Google (Sign in with Google)
+## Google (Continue with Google)
 
-Crawler uses a Google OAuth client of type **Desktop app**, with PKCE. Google
-does not treat a Desktop app's client secret as confidential, but it still
-belongs in `backend/.env` only.
+Crawler uses a Google OAuth client of type **Desktop app**, with PKCE. The
+owner sets it up once, in the app: on the **Apps** page, the Google card
+shows "Set up Google sign-in" with these steps, a link to Google Cloud and
+two fields. Saving stores the client ID and secret in the installation row
+(the secret encrypted like the AI provider keys, never shown again) and
+"Continue with Google" works at once, with no restart. Everyone else sees
+"Ask the owner to set up Google sign-in". The pair can still be set in
+`backend/.env` instead; when `GOOGLE_OAUTH_CLIENT_ID` is set there it wins,
+and the app refuses to save another pair.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create
    a project (or pick one) for this install.
@@ -97,9 +104,10 @@ belongs in `backend/.env` only.
      Google Workspace organization, otherwise **External**.
    - For External apps in "Testing", add every user's Google address under
      test users.
-4. Create the client (Credentials, Create credentials, OAuth client ID):
-   application type **Desktop app**. Copy the client id and secret into
-   `backend/.env`:
+4. Create the client ([Clients](https://console.cloud.google.com/auth/clients),
+   Create client): application type **Desktop app**. Paste its client ID and
+   secret into the Google card's setup on the Apps page and press Save. Or,
+   instead, put them in `backend/.env` and restart:
 
    ```
    GOOGLE_OAUTH_CLIENT_ID=<client id>.apps.googleusercontent.com
@@ -111,8 +119,18 @@ belongs in `backend/.env` only.
    it. If you set `OAUTH_REDIRECT_BASE` to an address that is not loopback,
    Google needs a client of type **Web application** instead, with
    `<OAUTH_REDIRECT_BASE>/api/oauth/callback/google` listed as an authorized
-   redirect URI. Its secret is confidential: keep it only in `backend/.env`.
-5. Restart the backend. The Google card now offers "Sign in with Google".
+   redirect URI. Its secret is confidential: keep it in `backend/.env`.
+5. The Google card now shows "Continue with Google" (after a restart, if
+   you used `backend/.env`).
+
+"Continue with Google" opens Google's page in a small window (in the
+desktop app, in the system browser: Google refuses sign-in inside an app's
+web view) and asks for everyday access: read mail, write and send it, read
+and edit calendar events, read Drive, Docs, Sheets and contacts. Sending and
+changing anything still shows an approval card. "Choose what Crawler can
+access" on the card picks the permissions one by one. When Google sends the
+browser back, the page says "Connected" and closes its window, and the card
+turns Connected by itself.
 
 Crawler asks Google for offline access with a fresh consent each time, so
 it receives a refresh token. It refreshes the access token shortly before it
@@ -285,7 +303,7 @@ turns on Socket Mode, so Slack needs no public URL for this install.
    `connections:write` scope.
 5. **User token** (`xoxp-`, only for message search and setting your
    status): OAuth and Permissions, User OAuth Token.
-6. On the Connectors page, add Slack and paste the tokens. Invite the app to
+6. On the Apps page, add Slack and paste the tokens. Invite the app to
    any channel Crawler should read (`/invite @Crawler`).
 7. For DMs: on the Slack connector's card, click **Link Slack DMs** and send
    the code it shows to the Crawler bot in a Slack DM within 10 minutes.
@@ -363,7 +381,7 @@ off by more than that fails too.
   `redirect_uri_mismatch`, Microsoft `AADSTS50011`): the registered URI must
   equal `<OAUTH_REDIRECT_BASE>/api/oauth/callback/<provider>` exactly,
   including `127.0.0.1` versus `localhost` and the port.
-- **"Sign-in did not complete"** page: start again from the Connectors page.
+- **"Sign-in did not complete"** page: start again from the Apps page.
   A sign-in expires after 10 minutes and each link works once. On a server
   whose `OAUTH_REDIRECT_BASE` is not loopback, the sign-in must also finish
   in the browser that started it, with Crawler opened at that exact origin.

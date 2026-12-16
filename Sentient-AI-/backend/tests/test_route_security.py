@@ -48,6 +48,10 @@ PROTECTED_ROUTES = [
     ("POST", "/api/oauth/google/start"),
     ("POST", "/api/oauth/google/device"),
     ("GET", f"/api/oauth/google/status?flow={SOME_ID}"),
+    # The owner's in-app Google sign-in setup (owner-only past this).
+    ("GET", "/api/oauth/google/client"),
+    ("PUT", "/api/oauth/google/client"),
+    ("DELETE", "/api/oauth/google/client"),
     ("GET", "/api/audit/"),
     ("GET", f"/api/audit/{SOME_ID}"),
     ("GET", f"/api/audit/{SOME_ID}/verify"),

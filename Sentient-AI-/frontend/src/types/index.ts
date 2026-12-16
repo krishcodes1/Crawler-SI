@@ -684,6 +684,14 @@ export interface OAuthDeviceResponse {
   interval: number;
 }
 
+/** PUT /oauth/google/client: whether Google sign-in can start and where its
+ * client comes from (backend/.env or the app). Never the secret. */
+export interface GoogleSignInStatus {
+  configured: boolean;
+  source: "env" | "app" | null;
+  client_id: string | null;
+}
+
 export type OAuthFlowState = "pending" | "complete" | "error" | "expired";
 
 export interface OAuthFlowStatus {

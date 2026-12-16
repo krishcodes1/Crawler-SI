@@ -1,16 +1,18 @@
 """Serves the /oauth API: start a connector sign-in in the browser, receive the
-provider's redirect, start a device-code sign-in, and report a flow's status
-to the Connectors page, which polls it every few seconds.
+provider's redirect, start a device-code sign-in, report a flow's status
+to the Apps page, which polls it every few seconds, and let the owner save
+the Google sign-in client pair in the app (/oauth/google/client).
 
 Why it exists: the callback is a browser redirect that cannot carry the
 user's bearer token, so it is the one connector route without
 authentication; the stored flow row (found by the HMAC of ``state``) is what
 binds it to the user, and on a server whose redirect base is not loopback a
 cookie set by the start response binds it to the starting browser too. The
-page it returns is static HTML with no script, the
-same shape for every failure, and never echoes the code or state. The other
-three routes require the signed-in user and only ever show a user their own
-flows.
+page it returns is static HTML, the same shape for every failure, and never
+echoes the code or state; its only script is the success page's
+``window.close()`` for the sign-in popup, admitted by hash in its CSP. The
+other routes require the signed-in user and only ever show a user their own
+flows; the client routes are the owner's alone and never return the secret.
 
 Connects the frontend Connectors page to ``services/connectors/oauth.py``
 (the broker, which talks to the providers) and ``oauth_config`` (client ids).
@@ -20,6 +22,8 @@ with ``Referrer-Policy: no-referrer``.
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from datetime import datetime
 from typing import Annotated, Callable, Optional
@@ -31,6 +35,9 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.middleware.security import OAUTH_CLOSE_SCRIPT
+from api.routes._deps import installation_service, require_admin
+from core.config import settings
 from core.database import async_session
 from core.validation import SafeStr
 from models.connector import PermissionTier
@@ -38,7 +45,13 @@ from models.user import User
 from services.auth import get_current_user
 from services.connectors import oauth as broker
 from services.connectors.definition import ConnectorDefinition
-from services.connectors.oauth_config import OAuthNotConfigured, redirect_uri
+from services.connectors.google_workspace import OAUTH as GOOGLE_OAUTH
+from services.connectors.oauth_config import (
+    OAuthNotConfigured,
+    client_source,
+    redirect_uri,
+    resolve_client,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -218,6 +231,74 @@ async def oauth_status(
 
 
 # ---------------------------------------------------------------------------
+# Google sign-in client (owner only)
+# ---------------------------------------------------------------------------
+
+# Read by hand, not through a pydantic model, so a refusal never echoes the
+# pasted values (a 422 from a model quotes its input).
+_MAX_CLIENT_BODY = 4096
+_GOOGLE_CLIENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,180}\.apps\.googleusercontent\.com")
+_CLIENT_SECRET = re.compile(r"[\x21-\x7e]{1,255}")
+_BAD_CLIENT_ID = "Paste the client ID Google shows. It ends with .apps.googleusercontent.com."
+_BAD_CLIENT_SECRET = "Paste the client secret Google shows."
+
+
+def _google_client_status() -> dict:
+    """Whether Google sign-in can start, where its pair comes from ("env" or
+    "app") and the public client id. Never the secret."""
+    source = client_source(GOOGLE_OAUTH)
+    client_id = resolve_client(GOOGLE_OAUTH).client_id if source else None
+    return {"configured": source is not None, "source": source, "client_id": client_id}
+
+
+async def _google_client_body(request: Request) -> tuple[str, str]:
+    raw = await request.body()
+    try:
+        body = json.loads(raw) if len(raw) <= _MAX_CLIENT_BODY else None
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="The request body must be a JSON object.")
+    client_id, secret = body.get("client_id"), body.get("client_secret")
+    client_id = client_id.strip() if isinstance(client_id, str) else ""
+    secret = secret.strip() if isinstance(secret, str) else ""
+    if not _GOOGLE_CLIENT_ID.fullmatch(client_id):
+        raise HTTPException(status_code=422, detail=_BAD_CLIENT_ID)
+    if not _CLIENT_SECRET.fullmatch(secret):
+        raise HTTPException(status_code=422, detail=_BAD_CLIENT_SECRET)
+    return client_id, secret
+
+
+@router.get("/google/client")
+async def google_client(_admin: User = Depends(require_admin)) -> dict:
+    return _google_client_status()
+
+
+@router.put("/google/client")
+async def save_google_client(request: Request, admin: User = Depends(require_admin)) -> dict:
+    """Save the Google sign-in client pair; "Continue with Google" works at
+    once, no restart. Refused while backend/.env sets the client id: the
+    environment wins, so a saved pair would never be used."""
+    if str(getattr(settings, GOOGLE_OAUTH.client_id_setting, "") or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Google sign-in is set in the server's .env file; change it there.",
+        )
+    pair = await _google_client_body(request)
+    await installation_service(request).set_google_oauth_client(pair, actor_id=admin.id)
+    logger.info("google_sign_in_saved")
+    return _google_client_status()
+
+
+@router.delete("/google/client")
+async def clear_google_client(request: Request, admin: User = Depends(require_admin)) -> dict:
+    """Forget the saved pair. A pair in backend/.env is untouched."""
+    await installation_service(request).set_google_oauth_client(None, actor_id=admin.id)
+    logger.info("google_sign_in_cleared")
+    return _google_client_status()
+
+
+# ---------------------------------------------------------------------------
 # Callback page
 # ---------------------------------------------------------------------------
 
@@ -243,20 +324,26 @@ p {{ margin: 0; line-height: 1.5; color: #b4b9c2; }}
 <h1>{title}</h1>
 <p>{message}</p>
 </main>
+{script}
 </body>
 </html>
 """
 
+# The success page closes the sign-in popup it was opened in; a tab the
+# system browser opened (desktop app) cannot be closed by script and just
+# keeps the message.
 SUCCESS_PAGE = _PAGE.format(
     title="Connected",
-    message="Crawler AI is connected. You can close this tab and go back to the app.",
+    message="Connected. You can close this window and go back to Crawler.",
+    script=f"<script>{OAUTH_CLOSE_SCRIPT}</script>",
 )
 FAILURE_PAGE = _PAGE.format(
     title="Sign-in did not complete",
     message=(
-        "Crawler AI could not finish connecting. Close this tab and start again "
-        "from Connectors in the app."
+        "Crawler AI could not finish connecting. Close this window and start again "
+        "from Apps in Crawler."
     ),
+    script="",
 )
 
 _PAGE_HEADERS = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}

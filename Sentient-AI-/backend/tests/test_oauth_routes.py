@@ -3,7 +3,8 @@ callback, status and device routes through the real app and middleware.
 
 Why it exists: the callback is the one connector route with no bearer token.
 These tests prove it renders one static page with no script for every
-failure, never echoes the code or state, carries ``Referrer-Policy:
+failure (success runs only the CSP-hashed ``window.close()`` that closes the
+sign-in popup), never echoes the code or state, carries ``Referrer-Policy:
 no-referrer`` and ``Cache-Control: no-store``, shares the login rate-limit
 bucket, that the authenticated routes answer 404 for unknown providers
 and other users' flows and 503 when a client id is not configured, and that
@@ -18,6 +19,8 @@ tests/test_oauth_broker.py. No network.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import uuid
 from urllib.parse import parse_qs, urlsplit
@@ -25,6 +28,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from sqlalchemy import select
 
+from api.middleware.security import OAUTH_CALLBACK_CSP, OAUTH_CLOSE_SCRIPT
 from api.routes import oauth as oauth_routes
 from core.config import settings
 from core.security import decrypt_credentials
@@ -168,8 +172,15 @@ def _assert_static_page(response) -> None:
     assert response.headers["content-type"].startswith("text/html")
     assert response.headers["referrer-policy"] == "no-referrer"
     assert response.headers["cache-control"] == "no-store"
-    assert "script-src 'self'" in response.headers["content-security-policy"]
+    csp = response.headers["content-security-policy"]
+    assert csp == OAUTH_CALLBACK_CSP and "default-src 'none'" in csp and "'self'" not in csp
+    # Only the popup-closing script may run, admitted by the hash of its text.
+    digest = base64.b64encode(hashlib.sha256(OAUTH_CLOSE_SCRIPT.encode()).digest()).decode()
+    script_src = next(d for d in csp.split("; ") if d.startswith("script-src "))
+    assert script_src == f"script-src 'sha256-{digest}'"
     text = response.text.lower()
+    # The success page's one script closes the popup; a failure page has none.
+    text = text.replace(f"<script>{OAUTH_CLOSE_SCRIPT}</script>".lower(), "", 1)
     assert "<script" not in text and "javascript:" not in text and " on" + "load=" not in text
     assert "<style>" in text
 
@@ -184,7 +195,8 @@ async def test_callback_success_page_and_status(wired, session_factory, configur
     response = await wired.get("/api/oauth/callback/acme", params={"code": CODE, "state": state})
     assert response.status_code == 200
     _assert_static_page(response)
-    assert "Connected" in response.text
+    assert "Connected. You can close this window and go back to Crawler." in response.text
+    assert f"<script>{OAUTH_CLOSE_SCRIPT}</script>" in response.text
     assert CODE not in response.text and state not in response.text
 
     status = await wired.get(
@@ -233,6 +245,7 @@ async def test_every_callback_failure_renders_the_same_page(wired, session_facto
     bodies.add(unknown.text)
     assert len(bodies) == 1
     assert bodies == {oauth_routes.FAILURE_PAGE}
+    assert "<script" not in oauth_routes.FAILURE_PAGE
 
 
 @pytest.mark.asyncio

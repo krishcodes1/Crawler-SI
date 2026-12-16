@@ -1,18 +1,21 @@
-//! The Crawler buddy: a small always-on-top pill at the edge of the screen with Crawler's worm
-//! and one line on what it is doing (the web app's /buddy page), and the card with what it is
-//! watching and its last steps (/buddy?peek=1) that shows while the pointer rests on the pill.
+//! The Crawler buddy: Crawler's worm, always on top in a corner of the screen and animated by
+//! what Crawler is doing (the web app's /buddy page), and the card with what it is doing, watching
+//! and did last (/buddy?peek=1) that shows while the pointer rests on the worm.
 //!
 //! Why it exists: an owner who texts or emails Crawler a task must be able to see, without
-//! opening anything, that Crawler is alive and what it is doing. The pill shows once Crawler
-//! AI opens, unless the owner turned it off in the tray ("Show Crawler buddy"); it remembers
-//! where it was dragged. Neither window takes focus, both are hidden from screen capture, and
-//! both stay on screen when Quick Ask hands the keyboard back by hiding the app. A link in
-//! either opens Crawler AI's main window (windows.rs, `Nav::OpenInApp`); the pill's only IPC
-//! is being dragged by its worm (capabilities/buddy.json).
+//! opening anything, that Crawler is alive and what it is doing, without the buddy getting in
+//! the way. It shows once Crawler AI opens, unless the owner turned it off in the tray ("Show
+//! Crawler buddy"). Dragged anywhere, it slides to the nearest corner and keeps to that corner
+//! from then on. Neither window takes focus, both are hidden from screen capture, and both stay
+//! on screen when Quick Ask hands the keyboard back by hiding the app. A link in the card opens
+//! Crawler AI's main window (windows.rs, `Nav::OpenInApp`); the worm's only IPC is being dragged
+//! (capabilities/buddy.json).
 //!
 //! The card is a window of its own because a page cannot see the pointer over a window that
 //! never takes focus (WebKit tracks hover in the key window only): a thread here watches the
-//! pointer instead.
+//! pointer instead. On a Mac the corner is worked out in AppKit's own screen coordinates: tauri's
+//! physical pixels mix up screens of different scales (a Retina screen beside a plain one, or one
+//! asleep at launch, put the buddy in the middle of the screen).
 
 use std::fs;
 use std::path::PathBuf;
@@ -33,22 +36,55 @@ pub const BUDDY_WINDOW: &str = "buddy";
 pub const BUDDY_PEEK_WINDOW: &str = "buddy-peek";
 const BUDDY_PATH: &str = "buddy";
 const PEEK_PATH: &str = "buddy?peek=1";
-/// Logical sizes: a 52px pill and a card, each inside a 6px transparent margin.
-const BUDDY_SIZE: (f64, f64) = (304.0, 64.0);
+/// Logical sizes: the worm with room to pace, in a transparent window, and the card.
+const BUDDY_SIZE: (f64, f64) = (80.0, 56.0);
 const PEEK_SIZE: (f64, f64) = (304.0, 320.0);
-/// Gap between the pill and the screen's edge (and the Dock), in logical pixels.
-const MARGIN: f64 = 16.0;
+/// Gap between the buddy's window and the screen's edges (and the Dock), in points.
+const MARGIN: f64 = 8.0;
 const HOVER_POLL: Duration = Duration::from_millis(150);
-/// Polls the pointer must rest on the pill before the card shows (so passing over it does not).
+/// Polls the pointer must rest on the worm before the card shows (so passing over it does not).
 const HOVER_POLLS_TO_SHOW: u8 = 2;
+/// Polls between checks that the buddy is still in its corner (the Dock or the screens changed).
+const POLLS_TO_KEEP: u32 = 20;
 
-/// What the owner chose: the pill on or off, and where they dragged it (physical pixels).
+/// The corner of the screen the buddy keeps to.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    fn of(top: bool, left: bool) -> Self {
+        match (top, left) {
+            (true, true) => Corner::TopLeft,
+            (true, false) => Corner::TopRight,
+            (false, true) => Corner::BottomLeft,
+            (false, false) => Corner::BottomRight,
+        }
+    }
+
+    fn is_top(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::TopRight)
+    }
+
+    fn is_left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
+}
+
+/// What the owner chose: the buddy on or off, and its corner. (Files from before corners also
+/// hold a free `position`, which is ignored: that is how the buddy ended up mid-screen.)
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Prefs {
     #[serde(default)]
     hidden: bool,
     #[serde(default)]
-    position: Option<(i32, i32)>,
+    corner: Corner,
 }
 
 /// `<data>/Crawler AI/buddy.json`, beside the stack folder.
@@ -95,7 +131,7 @@ pub fn show_unless_hidden<R: Runtime>(app: &AppHandle<R>) {
         // Shown once its page has loaded (`build`), so it never flashes an empty square; the
         // card loads now, hidden, so it is ready the first time the pointer rests on the pill.
         None => build(app, BUDDY_WINDOW, BUDDY_PATH, BUDDY_SIZE)
-            .and_then(|buddy| place(&buddy, prefs.position))
+            .map(|buddy| pin(&buddy, Pin::Start))
             .and_then(|()| match app.get_webview_window(BUDDY_PEEK_WINDOW) {
                 Some(_) => Ok(()),
                 None => build(app, BUDDY_PEEK_WINDOW, PEEK_PATH, PEEK_SIZE).map(drop),
@@ -122,13 +158,6 @@ pub fn toggle<R: Runtime>(app: &AppHandle<R>) {
             let _ = window.hide();
         }
     }
-}
-
-/// The pill was dragged: remember where (main.rs, `WindowEvent::Moved`).
-pub fn moved(position: PhysicalPosition<i32>) {
-    let mut prefs = load();
-    prefs.position = Some((position.x, position.y));
-    save(&prefs);
 }
 
 fn build<R: Runtime>(
@@ -161,11 +190,12 @@ fn build<R: Runtime>(
         .on_navigation(move |url| windows::follow(&nav_app, url, nav(url)))
         .on_new_window(move |url, _| windows::open_popup_in_browser(&popup_app, &url))
         .on_page_load(|window, payload| {
-            if window.label() == BUDDY_WINDOW
-                && payload.event() == PageLoadEvent::Finished
-                && enabled()
-            {
-                let _ = window.show();
+            if window.label() == BUDDY_WINDOW && payload.event() == PageLoadEvent::Finished {
+                let prefs = load();
+                let _ = window.eval(corner_js(prefs.corner));
+                if !prefs.hidden {
+                    let _ = window.show();
+                }
             }
         })
         .build()?;
@@ -184,25 +214,115 @@ fn nav(url: &Url) -> Nav {
     }
 }
 
-/// Where the owner left the pill, if that is still on a screen; otherwise the bottom-right
-/// corner of the main screen, above the Dock.
-fn place<R: Runtime>(buddy: &WebviewWindow<R>, saved: Option<(i32, i32)>) -> tauri::Result<()> {
-    let size = buddy.outer_size()?;
-    let size = (size.width, size.height);
-    let areas: Vec<Rect> = buddy
-        .available_monitors()?
-        .iter()
-        .map(|m| Rect::of(*m.work_area()))
-        .collect();
-    if let Some(saved) = saved.filter(|&pos| on_a_screen(pos, size, &areas)) {
-        return buddy.set_position(PhysicalPosition::new(saved.0, saved.1));
+/// Tells the page which corner the buddy is in, so the worm faces into the screen.
+fn corner_js(corner: Corner) -> String {
+    let name = serde_json::to_string(&corner).unwrap_or_default();
+    format!("document.documentElement.dataset.corner = {name};")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pin {
+    /// Into its corner of the menu bar's screen (opening).
+    Start,
+    /// Back into its corner of the screen it is on, if it drifted (the Dock or screens changed).
+    Keep,
+    /// Into the corner nearest where it was dropped, which it keeps from then on.
+    Snap,
+}
+
+/// Puts the buddy in its corner, in AppKit's points (y grows upward; an origin is a window's
+/// bottom-left corner), so it lands right whatever the screens' scales.
+#[cfg(target_os = "macos")]
+fn pin<R: Runtime>(buddy: &WebviewWindow<R>, how: Pin) {
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::NSRect;
+
+    fn frame(rect: NSRect) -> Frame {
+        [
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ]
     }
-    let Some(monitor) = buddy.primary_monitor()? else {
-        return Ok(());
+
+    let page = buddy.clone();
+    on_ns_window(buddy, move |window, mtm| {
+        let screen = match how {
+            Pin::Start => None,
+            Pin::Keep | Pin::Snap => window.screen(),
+        };
+        let Some(screen) = screen.or_else(|| NSScreen::screens(mtm).firstObject()) else {
+            return;
+        };
+        let area = frame(screen.visibleFrame());
+        let now = window.frame();
+        let corner = match how {
+            Pin::Snap => {
+                let corner = nearest(area, frame(now), true);
+                let mut prefs = load();
+                prefs.corner = corner;
+                save(&prefs);
+                let _ = page.eval(corner_js(corner));
+                corner
+            }
+            Pin::Start | Pin::Keep => load().corner,
+        };
+        let (x, y) = spot(
+            area,
+            (now.size.width, now.size.height),
+            corner,
+            MARGIN,
+            true,
+        );
+        if (now.origin.x - x).abs() >= 1.0 || (now.origin.y - y).abs() >= 1.0 {
+            let to = NSRect::new(objc2_foundation::NSPoint::new(x, y), now.size);
+            window.setFrame_display_animate(to, true, how == Pin::Snap);
+        }
+    });
+}
+
+/// Elsewhere tauri's physical pixels agree across screens: the corner of the main screen at
+/// opening, and wherever it is dragged after that.
+#[cfg(not(target_os = "macos"))]
+fn pin<R: Runtime>(buddy: &WebviewWindow<R>, how: Pin) {
+    if how != Pin::Start {
+        return;
+    }
+    let place = || -> tauri::Result<()> {
+        let Some(monitor) = buddy.primary_monitor()? else {
+            return Ok(());
+        };
+        let area = Rect::of(*monitor.work_area());
+        let size = buddy.outer_size()?;
+        let (x, y) = spot(
+            [
+                f64::from(area.x),
+                f64::from(area.y),
+                f64::from(area.width),
+                f64::from(area.height),
+            ],
+            (f64::from(size.width), f64::from(size.height)),
+            load().corner,
+            MARGIN * monitor.scale_factor(),
+            false,
+        );
+        buddy.set_position(PhysicalPosition::new(x as i32, y as i32))
     };
-    let margin = (MARGIN * monitor.scale_factor()) as i32;
-    let (x, y) = corner(Rect::of(*monitor.work_area()), size, margin);
-    buddy.set_position(PhysicalPosition::new(x, y))
+    if let Err(err) = place() {
+        eprintln!("crawler-ai: could not put the Crawler buddy in its corner: {err}");
+    }
+}
+
+/// Is the left mouse button down (the buddy may still be mid-drag)?
+#[cfg(target_os = "macos")]
+fn mouse_down() -> bool {
+    objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mouse_down() -> bool {
+    false
 }
 
 /// Watches the pointer for as long as the app runs: resting on the pill shows the card next
@@ -223,10 +343,14 @@ pub fn watch_hover<R: Runtime>(app: &AppHandle<R>) {
 
 #[derive(Default)]
 struct Hover {
-    /// Polls in a row with the pointer on a still pill.
+    /// Polls in a row with the pointer on a still buddy.
     resting: u8,
-    /// Where the pill was at the last poll: a moving pill (being dragged) shows no card.
+    /// Where the buddy was at the last poll: a moving buddy (being dragged) shows no card.
     last: Option<(i32, i32)>,
+    /// It moved and has not been put in a corner since.
+    moved: bool,
+    /// Polls since it was last checked to be in its corner.
+    polls: u32,
 }
 
 impl Hover {
@@ -250,6 +374,21 @@ impl Hover {
         let point = (cursor.x as i32, cursor.y as i32);
         let pill = Rect::of_window(&buddy)?;
         let still = self.last.replace((pill.x, pill.y)) == Some((pill.x, pill.y));
+        // Dropped (it stopped and the button is up): into the nearest corner. Otherwise, now and
+        // then, back into its corner if the Dock or the screens moved it.
+        if !still {
+            self.moved = true;
+        } else if self.moved {
+            if !mouse_down() {
+                self.moved = false;
+                pin(&buddy, Pin::Snap);
+            }
+        } else {
+            self.polls = (self.polls + 1) % POLLS_TO_KEEP;
+            if self.polls == 0 {
+                pin(&buddy, Pin::Keep);
+            }
+        }
         self.resting = if pill.contains(point) && still {
             self.resting.saturating_add(1)
         } else {
@@ -332,21 +471,31 @@ impl Rect {
     }
 }
 
-/// Is the middle of a `size` window at `pos` on one of these screens?
-fn on_a_screen(pos: (i32, i32), size: (u32, u32), areas: &[Rect]) -> bool {
-    let middle = (
-        pos.0.saturating_add((size.0 / 2) as i32),
-        pos.1.saturating_add((size.1 / 2) as i32),
-    );
-    areas.iter().any(|area| area.contains(middle))
+/// A screen's area or a window's frame: x, y, width, height.
+type Frame = [f64; 4];
+
+/// Origin of a `size` window in `corner` of `area`, `margin` in from its edges. `y_up`: AppKit's
+/// coordinates, where y grows upward (the top of a screen is its largest y).
+fn spot(area: Frame, size: (f64, f64), corner: Corner, margin: f64, y_up: bool) -> (f64, f64) {
+    let [x, y, width, height] = area;
+    let left = if corner.is_left() {
+        x + margin
+    } else {
+        x + width - size.0 - margin
+    };
+    let low = if corner.is_top() != y_up {
+        y + margin
+    } else {
+        y + height - size.1 - margin
+    };
+    (left, low)
 }
 
-/// Top-left corner for a `size` window in the bottom-right of `area`, `margin` from its edges.
-fn corner(area: Rect, size: (u32, u32), margin: i32) -> (i32, i32) {
-    (
-        (area.right() - i64::from(size.0) - i64::from(margin)) as i32,
-        (area.bottom() - i64::from(size.1) - i64::from(margin)) as i32,
-    )
+/// The corner of `area` nearest the middle of `frame`.
+fn nearest(area: Frame, frame: Frame, y_up: bool) -> Corner {
+    let left = frame[0] + frame[2] / 2.0 < area[0] + area[2] / 2.0;
+    let low = frame[1] + frame[3] / 2.0 < area[1] + area[3] / 2.0;
+    Corner::of(low != y_up, left)
 }
 
 /// Top-left corner for the card: right-aligned with the pill and kept on the screen; above
@@ -369,33 +518,29 @@ fn peek_origin(pill: Rect, size: (u32, u32), area: Rect) -> (i32, i32) {
 /// (windows.rs), and the buddy must stay on screen when it does. Tauri has no API for it.
 #[cfg(target_os = "macos")]
 fn stay_when_app_hides<R: Runtime>(window: &WebviewWindow<R>) {
-    use std::ffi::{c_char, c_void};
+    on_ns_window(window, |window, _| window.setCanHide(false));
+}
 
-    #[link(name = "objc")]
-    extern "C" {
-        fn sel_registerName(name: *const c_char) -> *const c_void;
-        fn objc_msgSend();
-    }
-
+/// Runs `f` on the main thread with a buddy window's NSWindow.
+#[cfg(target_os = "macos")]
+fn on_ns_window<R: Runtime>(
+    window: &WebviewWindow<R>,
+    f: impl FnOnce(&objc2_app_kit::NSWindow, objc2::MainThreadMarker) + Send + 'static,
+) {
     let Ok(ns_window) = window.ns_window() else {
         return;
     };
     let ns_window = ns_window as usize;
     let _ = window.run_on_main_thread(move || {
-        // SAFETY: `ns_window` is this window's NSWindow, which lives as long as the app (the
-        // buddy is hidden, never closed), messaged on the main thread; setCanHide: takes one
-        // BOOL and returns nothing.
-        unsafe {
-            let set_can_hide = std::mem::transmute::<
-                unsafe extern "C" fn(),
-                unsafe extern "C" fn(*mut c_void, *const c_void, bool),
-            >(objc_msgSend);
-            set_can_hide(
-                ns_window as *mut c_void,
-                sel_registerName(c"setCanHide:".as_ptr()),
-                false,
-            );
-        }
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        // SAFETY: a buddy window's NSWindow, which lives as long as the app (the buddy is
+        // hidden, never closed), used on the main thread.
+        f(
+            unsafe { &*(ns_window as *const objc2_app_kit::NSWindow) },
+            mtm,
+        );
     });
 }
 
@@ -448,24 +593,49 @@ mod tests {
     }
 
     #[test]
-    fn the_buddy_starts_in_the_bottom_right_corner_above_the_dock() {
-        // A 1440x875 work area below a 25px menu bar (Dock below it), 2x: 2880x1750 at y=50.
-        let area = rect(0, 50, 2880, 1750);
+    fn the_buddy_sits_in_each_corner_either_way_up() {
+        // A 2560x1415 area above a 25pt Dock, buddy 112x72, 8pt in.
+        let area = [0.0, 25.0, 2560.0, 1415.0];
+        let size = (112.0, 72.0);
+        let (right, left) = (2560.0 - 112.0 - 8.0, 8.0);
+        // AppKit: y up, the Dock at the bottom.
+        let (low, high) = (25.0 + 8.0, 1440.0 - 72.0 - 8.0);
         assert_eq!(
-            corner(area, (608, 128), 32),
-            (2880 - 608 - 32, 1800 - 128 - 32)
+            spot(area, size, Corner::BottomRight, 8.0, true),
+            (right, low)
+        );
+        assert_eq!(spot(area, size, Corner::BottomLeft, 8.0, true), (left, low));
+        assert_eq!(spot(area, size, Corner::TopRight, 8.0, true), (right, high));
+        assert_eq!(spot(area, size, Corner::TopLeft, 8.0, true), (left, high));
+        // y down: the top is the small y.
+        assert_eq!(spot(area, size, Corner::TopLeft, 8.0, false), (left, low));
+        assert_eq!(
+            spot(area, size, Corner::BottomRight, 8.0, false),
+            (right, high)
         );
     }
 
     #[test]
-    fn a_saved_spot_counts_only_while_its_screen_is_there() {
-        let screens = [rect(0, 0, 1440, 900), rect(1440, 0, 1920, 1080)];
-        assert!(on_a_screen((100, 700), (304, 64), &screens));
-        assert!(on_a_screen((3000, 900), (304, 64), &screens));
-        // The second screen was unplugged.
-        assert!(!on_a_screen((3000, 900), (304, 64), &screens[..1]));
-        // Mostly off the edge.
-        assert!(!on_a_screen((1300, 880), (304, 64), &screens[..1]));
+    fn a_dropped_buddy_goes_to_the_nearest_corner() {
+        // The second screen of a pair, left of and lower than the first (AppKit, y up).
+        let area = [-1152.0, -200.0, 1152.0, 2048.0];
+        let at = |x: f64, y: f64| [x, y, 112.0, 72.0];
+        assert_eq!(nearest(area, at(-200.0, -150.0), true), Corner::BottomRight);
+        assert_eq!(nearest(area, at(-1100.0, -150.0), true), Corner::BottomLeft);
+        assert_eq!(nearest(area, at(-200.0, 1700.0), true), Corner::TopRight);
+        assert_eq!(nearest(area, at(-1100.0, 1700.0), true), Corner::TopLeft);
+        // y down flips top and bottom.
+        assert_eq!(nearest(area, at(-200.0, -150.0), false), Corner::TopRight);
+        // Dropped, a buddy goes to the corner that `spot` then puts it in.
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let (x, y) = spot(area, (112.0, 72.0), corner, 8.0, true);
+            assert_eq!(nearest(area, at(x, y), true), corner);
+        }
     }
 
     #[test]
@@ -502,13 +672,21 @@ mod tests {
     fn prefs_read_old_or_partial_files() {
         let prefs: Prefs = serde_json::from_str("{}").unwrap();
         assert_eq!(prefs, Prefs::default());
-        let prefs: Prefs = serde_json::from_str(r#"{"hidden":true}"#).unwrap();
-        assert!(prefs.hidden && prefs.position.is_none());
+        assert_eq!(prefs.corner, Corner::BottomRight);
+        // From before corners: the free position (here the mid-screen one) is dropped.
+        let prefs: Prefs =
+            serde_json::from_str(r#"{"hidden":true,"position":[832,1968]}"#).unwrap();
+        assert!(prefs.hidden && prefs.corner == Corner::BottomRight);
         let saved = Prefs {
             hidden: false,
-            position: Some((-40, 900)),
+            corner: Corner::TopLeft,
         };
-        let round: Prefs = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert_eq!(round, saved);
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(json, r#"{"hidden":false,"corner":"top_left"}"#);
+        assert_eq!(serde_json::from_str::<Prefs>(&json).unwrap(), saved);
+        assert_eq!(
+            corner_js(Corner::TopLeft),
+            r#"document.documentElement.dataset.corner = "top_left";"#
+        );
     }
 }

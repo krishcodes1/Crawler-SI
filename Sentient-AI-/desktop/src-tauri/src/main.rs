@@ -73,10 +73,6 @@ fn main() {
             WindowEvent::Focused(false) if window.label() == windows::QUICK_ASK_WINDOW => {
                 let _ = window.hide();
             }
-            // The buddy was dragged: it comes back there next time.
-            WindowEvent::Moved(position) if window.label() == buddy::BUDDY_WINDOW => {
-                buddy::moved(*position);
-            }
             _ => {}
         })
         .build(tauri::generate_context!())

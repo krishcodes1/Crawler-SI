@@ -53,6 +53,13 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 # Free disk space (statvfs / GetDiskFreeSpaceExW) without hand-written FFI.
 fs4 = "0.13"
 
+# The buddy's corner and setCanHide (buddy.rs), in AppKit's own screen coordinates. Already in
+# the build through tauri; these name the parts buddy.rs uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder", "NSScreen", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry"] }
+
 [dev-dependencies]
 tempfile = "3"
 # Mock runtime for the IPC/ACL tests (src/acl_tests.rs).

@@ -502,8 +502,9 @@ input:-webkit-autofill:focus {
 
    The worm has one animation per state: working crawls (a wave runs down
    its segments), waiting_for_you bounces, watching breathes and glances
-   about, idle blinks, paused and off sleep. The buddy window is transparent
-   around a 52px pill; its hover card is a second small window.
+   about, idle blinks, paused and off sleep. The buddy window is just the
+   worm in a corner of the screen, pacing while it works; its hover card is a
+   second small window.
    ============================================================ */
 .worm {
   overflow: visible;
@@ -596,7 +597,14 @@ input:-webkit-autofill:focus {
 
 @keyframes worm-hump {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-3.5px); }
+  50% { transform: translateY(-5px); }
+}
+/* Forward, turn round, back, turn round (the buddy window only). */
+@keyframes worm-pace {
+  0%, 100% { transform: translateX(0) scaleX(1); }
+  46% { transform: translateX(20px) scaleX(1); }
+  50% { transform: translateX(20px) scaleX(-1); }
+  96% { transform: translateX(0) scaleX(-1); }
 }
 @keyframes worm-nod {
   0%, 100% { transform: translateY(0) rotate(0deg); }
@@ -648,7 +656,9 @@ input:-webkit-autofill:focus {
   font-variant-numeric: tabular-nums;
 }
 
-/* The buddy window: a transparent page around one pill. */
+/* The buddy window: the worm alone, in a corner of the screen, facing into it
+   (data-corner, set by the desktop app). A soft shadow keeps it readable on any
+   wallpaper; the whole window drags. */
 html.buddy-window,
 html.buddy-window body {
   background: transparent !important;
@@ -660,48 +670,48 @@ html.buddy-window #root {
 }
 .buddy {
   height: 100vh;
-  padding: 6px;
+  padding: 10px 6px;
   display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  cursor: grab;
   user-select: none;
   -webkit-user-select: none;
 }
-.buddy__pill {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 18px 0 10px;
-  border-radius: var(--radius-pill);
-  background: light-dark(rgba(255, 253, 249, 0.97), rgba(27, 24, 21, 0.95));
-  border: 1px solid var(--claw-border);
-  box-shadow:
-    0 2px 6px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.05));
-}
-.buddy__handle {
-  position: relative;
-  display: flex;
-  align-items: center;
-  cursor: grab;
-}
-.buddy__handle:active {
+.buddy:active {
   cursor: grabbing;
 }
-.buddy__handle .buddy-badge {
-  position: absolute;
-  top: -8px;
-  right: 2px;
+html[data-corner^="top"] .buddy {
+  align-items: flex-start;
 }
-.buddy__text {
-  flex: 1;
-  min-width: 0;
+html[data-corner$="left"] .buddy {
+  justify-content: flex-start;
+}
+.buddy__worm {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
-  color: inherit;
-  text-decoration: none;
-  cursor: pointer;
+}
+.buddy .worm {
+  filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, 0.35));
+}
+.buddy .worm--working .worm__walk {
+  animation: worm-pace 5s ease-in-out infinite;
+}
+/* Right-hand corners: face left, into the screen (the z's stay readable). */
+html[data-corner$="right"] .buddy .worm {
+  transform: scaleX(-1);
+}
+html[data-corner$="right"] .buddy .worm__zzz text {
+  scale: -1 1;
+}
+.buddy__worm .buddy-badge {
+  position: absolute;
+  top: -9px;
+  right: -6px;
+}
+html[data-corner$="right"] .buddy__worm .buddy-badge {
+  right: auto;
+  left: -6px;
 }
 .buddy__label {
   font-family: var(--font-mono);
@@ -711,15 +721,6 @@ html.buddy-window #root {
   letter-spacing: var(--tracking-eyebrow-narrow);
   text-transform: uppercase;
   color: var(--text-muted);
-}
-.buddy__headline {
-  font-size: 13px;
-  line-height: 1.25;
-  font-weight: 500;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 [data-state="working"] .buddy__label,
 [data-state="working"] .status-chip__label {

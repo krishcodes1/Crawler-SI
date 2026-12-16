@@ -45,51 +45,54 @@ export function Worm({ state, size = 44 }: { state: ActivityState; size?: number
           <stop offset="1" stopColor="#e8571f" />
         </linearGradient>
       </defs>
-      <g className="worm__body">
-        <ellipse className="worm__shadow" cx="31" cy="35.5" rx="22" ry="2" />
-        {[
-          [11, 28, 6.5],
-          [20, 27, 7.8],
-          [30, 25.5, 9],
-        ].map(([cx, cy, r], i) => (
-          <circle
-            key={cx}
-            className={`worm__skin worm__seg worm__seg--${3 - i}`}
-            cx={cx}
-            cy={cy}
-            r={r}
-            fill={`url(#${gradient})`}
-          />
-        ))}
-        <g className="worm__head">
-          <circle cx="44" cy="21" r="11.5" fill={`url(#${gradient})`} className="worm__skin" />
-          <ellipse cx="40" cy="14.5" rx="4.2" ry="2.4" fill="#fff" opacity="0.38" />
-          <circle cx="38.6" cy="25.4" r="1.9" fill="#ff4f6d" opacity="0.32" />
-          <circle cx="50.4" cy="25.4" r="1.9" fill="#ff4f6d" opacity="0.32" />
-          {asleep ? (
+      {/* worm__walk paces the buddy window's worm back and forth while it works. */}
+      <g className="worm__walk">
+        <g className="worm__body">
+          <ellipse className="worm__shadow" cx="31" cy="35.5" rx="22" ry="2" />
+          {[
+            [11, 28, 6.5],
+            [20, 27, 7.8],
+            [30, 25.5, 9],
+          ].map(([cx, cy, r], i) => (
+            <circle
+              key={cx}
+              className={`worm__skin worm__seg worm__seg--${3 - i}`}
+              cx={cx}
+              cy={cy}
+              r={r}
+              fill={`url(#${gradient})`}
+            />
+          ))}
+          <g className="worm__head">
+            <circle cx="44" cy="21" r="11.5" fill={`url(#${gradient})`} className="worm__skin" />
+            <ellipse cx="40" cy="14.5" rx="4.2" ry="2.4" fill="#fff" opacity="0.38" />
+            <circle cx="38.6" cy="25.4" r="1.9" fill="#ff4f6d" opacity="0.32" />
+            <circle cx="50.4" cy="25.4" r="1.9" fill="#ff4f6d" opacity="0.32" />
+            {asleep ? (
+              <path
+                className="worm__lids"
+                d="M39.2 21.2q2 1.8 4 0M45.6 21.2q2 1.8 4 0"
+                fill="none"
+                stroke="#2a1a12"
+                strokeWidth="1.4"
+                strokeLinecap="round"
+              />
+            ) : (
+              <g className="worm__eyes" fill="#2a1a12">
+                <circle cx="41.2" cy="20.4" r="1.9" />
+                <circle cx="47.6" cy="20.4" r="1.9" />
+                <circle cx="41.8" cy="19.7" r="0.55" fill="#fff" />
+                <circle cx="48.2" cy="19.7" r="0.55" fill="#fff" />
+              </g>
+            )}
             <path
-              className="worm__lids"
-              d="M39.2 21.2q2 1.8 4 0M45.6 21.2q2 1.8 4 0"
+              d={state === "waiting_for_you" ? "M42.4 25.6q2 1.4 4 0" : "M42.2 25.2q2.2 2 4.4 0"}
               fill="none"
               stroke="#2a1a12"
-              strokeWidth="1.4"
+              strokeWidth="1.3"
               strokeLinecap="round"
             />
-          ) : (
-            <g className="worm__eyes" fill="#2a1a12">
-              <circle cx="41.2" cy="20.4" r="1.9" />
-              <circle cx="47.6" cy="20.4" r="1.9" />
-              <circle cx="41.8" cy="19.7" r="0.55" fill="#fff" />
-              <circle cx="48.2" cy="19.7" r="0.55" fill="#fff" />
-            </g>
-          )}
-          <path
-            d={state === "waiting_for_you" ? "M42.4 25.6q2 1.4 4 0" : "M42.2 25.2q2.2 2 4.4 0"}
-            fill="none"
-            stroke="#2a1a12"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-          />
+          </g>
         </g>
       </g>
       {asleep && (

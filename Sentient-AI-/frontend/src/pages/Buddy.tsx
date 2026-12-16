@@ -1,16 +1,17 @@
 /**
- * The Crawler buddy: the desktop app's small always-on-top pill (/buddy) with the worm and one
- * line on what Crawler is doing, and its hover card (/buddy?peek=1) with what it is watching (when
- * each was last checked, "Check now") and its last few steps. Watching nothing, the pill says so
- * and a click opens "Watch my email" in the main window.
+ * The Crawler buddy: the desktop app's worm in a corner of the screen (/buddy), animated by what
+ * Crawler is doing, with a count when something waits for the owner's OK; and its hover card
+ * (/buddy?peek=1) saying what it is doing, what it watches (when each was last checked, "Check
+ * now") and its last few steps. Watching nothing, the card says so and offers "Watch my email".
  *
  * Why it exists: an owner who texts or emails Crawler a task needs to see, without opening
- * anything, that Crawler is alive and what it is doing. The desktop app (windows.rs) shows this
- * page in a transparent, click-through-free little window and its card beside it while the
- * pointer is over the pill. Both windows reach no app command; a link here is a real navigation,
- * which the app opens in the main window instead (to the waiting cards when there are any).
- * Dragging the worm moves the window (data-tauri-drag-region; the only thing the window may ask
- * the app for). Outside the app it is an ordinary page.
+ * anything, that Crawler is alive and what it is doing, and the buddy must not get in the way.
+ * The desktop app (buddy.rs) shows this page in a small transparent window and the card beside
+ * it while the pointer rests on the worm. Both windows reach no app command; a link in the card
+ * is a real navigation, which the app opens in the main window instead (to the waiting cards
+ * when there are any). Dragging the worm moves the window, and the app slides it into the nearest
+ * corner (data-tauri-drag-region, the only thing the window may ask the app for; it takes the
+ * click too, which is why the links are in the card). Outside the app it is an ordinary page.
  */
 
 import { useSearchParams } from "react-router-dom";
@@ -46,24 +47,20 @@ export default function Buddy() {
     );
   }
 
+  // Just the worm; the words are for screen readers (the card shows them on hover).
   return (
-    <div className="buddy" data-state={status.state}>
-      <div className="buddy__pill">
-        <div className="buddy__handle" data-tauri-drag-region="deep" title="Drag to move">
-          <Worm state={status.state} size={48} />
-          {status.pending > 0 && (
-            <span className="buddy-badge" aria-label={`${status.pending} waiting for your OK`}>
-              {status.pending}
-            </span>
-          )}
-        </div>
-        <a className="buddy__text" href={status.href} title={status.headline}>
-          <span className="buddy__label">{status.label}</span>
-          <span className="buddy__headline" aria-live="polite">
-            {status.headline}
+    <div className="buddy" data-state={status.state} data-tauri-drag-region="deep">
+      <span className="buddy__worm">
+        <Worm state={status.state} size={44} />
+        {status.pending > 0 && (
+          <span className="buddy-badge" aria-label={`${status.pending} waiting for your OK`}>
+            {status.pending}
           </span>
-        </a>
-      </div>
+        )}
+      </span>
+      <span className="sr-only" aria-live="polite">
+        <span>{status.label}</span> <span>{status.headline}</span>
+      </span>
     </div>
   );
 }

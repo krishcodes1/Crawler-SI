@@ -50,10 +50,14 @@ describe("Buddy", () => {
     vi.mocked(getActivityNow).mockResolvedValue(
       now("waiting_for_you", "Waiting for your OK on 2 things", { pending_approvals: 2 }),
     );
-    renderAt("/buddy");
+    const { unmount } = renderAt("/buddy");
     expect(await screen.findByLabelText("2 waiting for your OK")).toHaveTextContent("2");
-    expect(screen.getByRole("link")).toHaveAttribute("href", "/activity");
     expect(screen.getByText("2 requests are waiting")).toBeInTheDocument();
+    // The worm drags; the card holds the link.
+    expect(screen.queryByRole("link")).toBeNull();
+    unmount();
+    renderAt("/buddy?peek=1");
+    expect((await screen.findAllByRole("link"))[0]).toHaveAttribute("href", "/activity");
   });
 
   it("lists what Crawler watches and did in the hover card", async () => {
@@ -78,9 +82,9 @@ describe("Buddy", () => {
         action: { label: "Watch my email", href: "/connectors?watch=email" },
       }),
     );
-    renderAt("/buddy");
+    const { unmount } = renderAt("/buddy");
     expect(await screen.findByText("Not watching anything")).toBeInTheDocument();
-    expect(screen.getByRole("link")).toHaveAttribute("href", "/connectors?watch=email");
+    unmount();
 
     renderAt("/buddy?peek=1");
     expect(await screen.findByRole("link", { name: "Watch my email" })).toHaveAttribute(
@@ -129,10 +133,12 @@ describe("Buddy", () => {
     vi.mocked(getActivityNow).mockImplementation(async () => {
       throw Object.assign(new Error("Not signed in"), { status: 401 });
     });
-    const { container } = renderAt("/buddy");
+    const { container, unmount } = renderAt("/buddy");
     expect(await screen.findByText("Sign in to Crawler")).toBeInTheDocument();
-    expect(screen.getByRole("link")).toHaveAttribute("href", "/login");
     expect(container.querySelector("svg.worm")).toHaveClass("worm--idle");
+    unmount();
+    renderAt("/buddy?peek=1");
+    expect((await screen.findAllByRole("link"))[0]).toHaveAttribute("href", "/login");
   });
 
   it("says Crawler is starting when the server does not answer", async () => {

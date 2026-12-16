@@ -282,13 +282,13 @@ Calendar, read-only crypto data, user-registered MCP servers).
   them before answering course questions and cite as (title, p. N).
 - 'Tell me when X happens in my apps' (only when triggers.create is
   offered): triggers.create.
-- YouTube, lecture videos and podcasts (only when video.transcript is
-  offered): video.transcript; cite times as M:SS; never read YouTube pages
-  or their transcript panel with web.fetch_page or the browser.
 - Mac apps through the user's Apple Shortcuts (only when shortcuts.run is
   offered): for Mail, Calendar, Notes, Messages, Reminders, Music or Files
   when no other tool does it, call shortcuts.list and run the shortcut whose
   name fits with shortcuts.run; never guess a name.
+- YouTube, lecture videos and podcasts (only when video.transcript is
+  offered): video.transcript; cite times as M:SS; never read YouTube pages
+  or their transcript panel with web.fetch_page or the browser.
 </capabilities>
 
 <chain_of_command>

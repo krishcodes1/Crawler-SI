@@ -7,15 +7,15 @@
  * exact "left in the dark" it is there to end.
  */
 
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { ActivityNow, ActivityState } from "@/types";
 
-vi.mock("@/services/api", () => ({ getActivityNow: vi.fn() }));
+vi.mock("@/services/api", () => ({ getActivityNow: vi.fn(), checkTriggerNow: vi.fn() }));
 
 import Buddy from "@/pages/Buddy";
-import { getActivityNow } from "@/services/api";
+import { checkTriggerNow, getActivityNow } from "@/services/api";
 
 function now(state: ActivityState, headline: string, extra: Partial<ActivityNow> = {}): ActivityNow {
   return { state, headline, pending_approvals: 0, watching: [], recent: [], ...extra };
@@ -70,6 +70,59 @@ describe("Buddy", () => {
     expect(screen.getByRole("region", { name: "Recent" })).toHaveTextContent(
       'Checked your email for "Dinner": nothing new',
     );
+  });
+
+  it("says it watches nothing and offers Watch my email", async () => {
+    vi.mocked(getActivityNow).mockResolvedValue(
+      now("idle", "Not watching anything", {
+        action: { label: "Watch my email", href: "/connectors?watch=email" },
+      }),
+    );
+    renderAt("/buddy");
+    expect(await screen.findByText("Not watching anything")).toBeInTheDocument();
+    expect(screen.getByRole("link")).toHaveAttribute("href", "/connectors?watch=email");
+
+    renderAt("/buddy?peek=1");
+    expect(await screen.findByRole("link", { name: "Watch my email" })).toHaveAttribute(
+      "href",
+      "/connectors?watch=email",
+    );
+  });
+
+  it("shows when each watch was checked and checks one now", async () => {
+    vi.mocked(checkTriggerNow).mockResolvedValue(undefined);
+    vi.mocked(getActivityNow).mockResolvedValue(
+      now("watching", 'Watching: Gmail "Do what my emails ask" · checked 40 s ago', {
+        watching: [
+          {
+            text: 'Gmail "Do what my emails ask"',
+            every: "every minute",
+            next_at: null,
+            trigger_id: "t1",
+            checked: "checked 40 s ago",
+            last_fired: "last fired 3 min ago",
+          },
+        ],
+      }),
+    );
+    renderAt("/buddy?peek=1");
+    const watching = await screen.findByRole("region", { name: "Watching" });
+    expect(watching).toHaveTextContent("checked 40 s ago · last fired 3 min ago");
+    fireEvent.click(screen.getByRole("button", { name: 'Check Gmail "Do what my emails ask" now' }));
+    expect(checkTriggerNow).toHaveBeenCalledWith("t1");
+    expect(await screen.findByText("Checking now")).toBeInTheDocument();
+  });
+
+  it("says why Check now did not run", async () => {
+    vi.mocked(checkTriggerNow).mockRejectedValue(new Error("I just checked. Try again in a few seconds."));
+    vi.mocked(getActivityNow).mockResolvedValue(
+      now("watching", "Watching", {
+        watching: [{ text: 'Gmail "Mail"', every: "every minute", next_at: null, trigger_id: "t1", checked: "checked 2 s ago" }],
+      }),
+    );
+    renderAt("/buddy?peek=1");
+    fireEvent.click(await screen.findByRole("button", { name: /Check .* now/ }));
+    expect(await screen.findByText("I just checked. Try again in a few seconds.")).toBeInTheDocument();
   });
 
   it("asks to sign in when signed out", async () => {

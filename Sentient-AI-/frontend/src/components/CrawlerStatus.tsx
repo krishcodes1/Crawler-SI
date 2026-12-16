@@ -1,7 +1,8 @@
 /**
  * Crawler's status in pictures and words: the worm mascot (one animation per state), the
- * "Watching" and "Recent" lists, and the sidebar's status chip with its "What Crawler is doing"
- * panel.
+ * "Watching" (when each watch was last checked and fired, and "Check now") and "Recent" lists,
+ * and the sidebar's status chip with its "What Crawler is doing" panel. Watching nothing, it says
+ * so and offers "Watch my email".
  *
  * Why it exists: the owner must always be able to tell that Crawler is alive and what it is up
  * to. The desktop buddy window (pages/Buddy.tsx) and the main window's sidebar show the same
@@ -13,6 +14,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown } from "lucide-react";
 import { statusOf, useActivity } from "@/hooks/useActivity";
+import { checkTriggerNow } from "@/services/api";
+import { errorText } from "@/components/formStyles";
 import type { ActivityNow, ActivityState } from "@/types";
 
 function clock(iso: string): string {
@@ -99,6 +102,28 @@ export function Worm({ state, size = 44 }: { state: ActivityState; size?: number
   );
 }
 
+/** "Check now" for one trigger; what the check finds shows in "Recent" like any check. */
+function CheckNow({ id, label }: { id: string; label: string }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const check = () => {
+    setSaid("Checking…");
+    checkTriggerNow(id)
+      .then(() => setSaid("Checking now"))
+      .catch((err: unknown) => setSaid(errorText(err, "Couldn't check. Try again.")))
+      // The server takes one check per 10 s; the button comes back after that.
+      .finally(() => window.setTimeout(() => setSaid(null), 10_000));
+  };
+  return said ? (
+    <span className="activity-details__when" role="status">
+      {said}
+    </span>
+  ) : (
+    <button type="button" className="activity-details__check" onClick={check} aria-label={`Check ${label} now`}>
+      Check now
+    </button>
+  );
+}
+
 /** The "Watching" and "Recent" lists. */
 export function ActivityDetails({ data, recent = 5 }: { data: ActivityNow; recent?: number }) {
   return (
@@ -108,14 +133,24 @@ export function ActivityDetails({ data, recent = 5 }: { data: ActivityNow; recen
         {data.watching.length ? (
           <ul>
             {data.watching.map((w, i) => (
-              <li key={i}>
+              <li key={w.trigger_id ?? i} className="activity-details__watch">
                 <span className="activity-details__what">{w.text}</span>
                 <span className="activity-details__when">
-                  {[w.every, w.next_at ? `next ${clock(w.next_at)}` : ""].filter(Boolean).join(" · ")}
+                  {[w.checked ?? w.every, w.last_fired, !w.checked && w.next_at ? `next ${clock(w.next_at)}` : ""]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </span>
+                {w.trigger_id && <CheckNow id={w.trigger_id} label={w.text} />}
               </li>
             ))}
           </ul>
+        ) : data.action ? (
+          <p className="activity-details__empty">
+            Not watching anything.{" "}
+            <a className="activity-details__action" href={data.action.href}>
+              {data.action.label}
+            </a>
+          </p>
         ) : (
           <p className="activity-details__empty">
             Nothing yet. Ask me to tell you when an email arrives, or to do something on a schedule.

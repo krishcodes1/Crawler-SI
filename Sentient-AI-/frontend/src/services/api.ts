@@ -1766,6 +1766,17 @@ export async function listTriggerRuns(id: string): Promise<TriggerRun[]> {
   return (await request<{ runs: TriggerRun[] }>(`/triggers/${id}/runs`)).runs;
 }
 
+// "Watch my email": the owner's click (never a chat tool). Turns on both trigger switches and makes
+// or updates the one "Do what my emails ask" trigger; no senders means the Gmail account's own address.
+export async function watchMyEmail(body: { senders: string[]; book_without_asking: boolean }): Promise<TriggerItem> {
+  return request<TriggerItem>("/triggers/email", { method: "POST", body: JSON.stringify(body) });
+}
+
+// "Check now" on the buddy's card (at most once every 10 s; a 429 says so).
+export async function checkTriggerNow(id: string): Promise<void> {
+  await request(`/triggers/${id}/check`, { method: "POST" });
+}
+
 // Skills page.
 export async function listSkills(): Promise<Skill[]> {
   return request<Skill[]>("/skills");

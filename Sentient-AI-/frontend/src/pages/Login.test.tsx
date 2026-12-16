@@ -225,7 +225,7 @@ describe("Login registration link", () => {
     await screen.findByRole("button", { name: "Create one" });
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "friend@example.com" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password-123" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue to gateway" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Account is deactivated");
     expect(login).toHaveBeenCalledTimes(1);

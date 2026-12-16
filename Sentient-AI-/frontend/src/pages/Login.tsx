@@ -9,7 +9,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Eye, EyeOff, Fingerprint, HardDrive, Server } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Fingerprint } from "lucide-react";
 import { secondaryCls, secondaryStyle } from "@/components/formStyles";
 import {
   ApiError,
@@ -293,17 +293,6 @@ export default function Login() {
               </div>
             </div>
 
-            {/* Deployment badges — static descriptions of how Crawler AI is
-                deployed, not live status checks. */}
-            <div className="flex items-center gap-2 mt-1">
-              <StatusPill tone="ok">
-                <Server size={11} strokeWidth={2.5} aria-hidden /> self-hosted
-              </StatusPill>
-              <StatusPill tone="accent">
-                <HardDrive size={11} strokeWidth={2.5} aria-hidden /> local first
-              </StatusPill>
-            </div>
-
             <button
               type="submit"
               disabled={loading}
@@ -322,7 +311,7 @@ export default function Login() {
                 ? "Please wait..."
                 : registering
                 ? "Create account"
-                : "Continue to gateway"}
+                : "Sign in"}
               {!loading && <ArrowRight size={15} strokeWidth={2} aria-hidden />}
             </button>
           </form>
@@ -383,38 +372,9 @@ export default function Login() {
         </div>
 
         <div className="mono-tag text-center" style={{ color: "var(--text-muted)" }}>
-          self-hosted · krishcodes1/sentient-ai-
+          Runs on your computer. Your data stays here.
         </div>
       </div>
     </div>
-  );
-}
-
-function StatusPill({
-  tone,
-  children,
-}: {
-  tone: "ok" | "accent";
-  children: React.ReactNode;
-}) {
-  const toneStyles =
-    tone === "ok"
-      ? {
-          background: "var(--fill-success)",
-          color: "var(--accent-success)",
-          border: "1px solid var(--border-success)",
-        }
-      : {
-          background: "var(--accent-glow)",
-          color: "var(--accent-primary)",
-          border: "1px solid var(--border-accent)",
-        };
-  return (
-    <span
-      className="mono-tag inline-flex items-center gap-1.5 px-2 py-1 rounded-[6px]"
-      style={toneStyles}
-    >
-      {children}
-    </span>
   );
 }

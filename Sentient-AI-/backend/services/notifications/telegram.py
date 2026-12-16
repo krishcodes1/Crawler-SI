@@ -2056,11 +2056,12 @@ class TelegramService:
         counts it, else in UTC (and the text says which)."""
         from services.usage import format_usage_text, usage_summary
         from services.usage.budget import person_zone
+        from services.usage.summary import UTC
 
         owner = uuid_module.UUID(user_id)
         async with self._session_factory() as session:
             zone = await person_zone(session, owner)
-            summary = await usage_summary(session, owner, **({"tz": zone} if zone else {}))
+            summary = await usage_summary(session, owner, tz=zone or UTC)
         await self._api("sendMessage", chat_id=chat_id, text=format_usage_text(summary, local=zone is not None))
 
     async def _handle_budget(self, chat_id: int, user_id: str) -> None:

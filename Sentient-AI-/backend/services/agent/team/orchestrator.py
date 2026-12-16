@@ -591,7 +591,8 @@ async def _check(task: _Task, part: _Part, reads: list[Any]) -> tuple[bool, list
         value = None
     if not isinstance(value, dict) or value.get("verdict") not in ("pass", "fail"):
         return False, [UNREADABLE_CHECK]
-    marks = value.get("proposals") if isinstance(value.get("proposals"), dict) else {}
+    proposals = value.get("proposals")
+    marks = proposals if isinstance(proposals, dict) else {}
     for i, proposal in enumerate(part.proposals):
         mark = marks.get(str(i))
         if isinstance(mark, str) and mark.strip().lower() == "ok":

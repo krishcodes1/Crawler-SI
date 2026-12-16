@@ -22,7 +22,7 @@ rows however long the history is; pricing is applied to those rows.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -50,7 +50,7 @@ UTC = ZoneInfo("UTC")
 
 
 def _window_starts(
-    now: datetime, tz: ZoneInfo = UTC
+    now: datetime, tz: tzinfo = UTC
 ) -> dict[str, Optional[datetime]]:
     """Window lower bounds, in UTC.
 
@@ -90,7 +90,7 @@ async def usage_summary(
     user_id: uuid.UUID,
     *,
     now: Optional[datetime] = None,
-    tz: ZoneInfo = UTC,
+    tz: tzinfo = UTC,
 ) -> dict[str, Any]:
     """Token totals and estimated cost for one user.
 
@@ -111,7 +111,7 @@ async def usage_summary(
         "cread": Message.cache_read_tokens,
         "cwrite": Message.cache_write_tokens,
     }
-    columns = []
+    columns: list[Any] = []
     for window in WINDOWS:
         since = starts[window]
         if since is None:

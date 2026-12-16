@@ -1258,12 +1258,6 @@ export async function openSignInSites(
   return request("/setup/sign-in", { method: "POST", body: JSON.stringify({ sites }) });
 }
 
-/** "Watch my email": turns on the two trigger switches and creates the "Do what my emails ask"
- *  trigger for the connected Gmail plus `senders` (owner only; POST /triggers/email). */
-export async function watchMyEmail(body: { senders: string[]; book_without_asking: boolean }): Promise<void> {
-  await request("/triggers/email", { method: "POST", body: JSON.stringify(body) });
-}
-
 export async function completeSetup(body: { allow_registration: boolean }): Promise<void> {
   await request<{ ok: boolean }>("/setup/complete", {
     method: "POST",

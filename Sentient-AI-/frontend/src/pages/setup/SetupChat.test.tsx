@@ -156,7 +156,7 @@ describe("Setup chat", () => {
 
   it("Watch my email calls the trigger route, then ticks when the trigger exists", async () => {
     vi.mocked(api.getConnectors).mockResolvedValue(google(true));
-    vi.mocked(api.watchMyEmail).mockResolvedValue(undefined);
+    vi.mocked(api.watchMyEmail).mockResolvedValue({} as Awaited<ReturnType<typeof api.watchMyEmail>>);
     chat.replies = ["Next, shall I watch your email?\n[[card:watch_email]]"];
     const user = userEvent.setup();
     renderChat();

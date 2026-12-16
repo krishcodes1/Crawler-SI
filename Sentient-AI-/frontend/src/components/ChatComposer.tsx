@@ -76,6 +76,7 @@ export default function ChatComposer({
   placeholder,
   onSend,
   onStop,
+  autoFocus = false,
 }: {
   /** No conversation is open — there is nowhere to send to. */
   disabled: boolean;
@@ -85,6 +86,9 @@ export default function ChatComposer({
    *  with the message; the entries let the thread show them at once). */
   onSend: (content: string, images: string[], files: FileAttachment[]) => void;
   onStop: () => void;
+  /** Quick Ask: the input takes the keyboard once it can, and again whenever the window
+   *  comes back (the panel is hidden and shown, not reloaded). */
+  autoFocus?: boolean;
 }) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -97,6 +101,14 @@ export default function ChatComposer({
   // forgotten on the server rather than left behind.
   const removedRef = useRef<Set<string>>(new Set());
   const textareaId = useId();
+
+  useEffect(() => {
+    if (!autoFocus || disabled) return;
+    const focus = () => textareaRef.current?.focus();
+    focus();
+    window.addEventListener("focus", focus);
+    return () => window.removeEventListener("focus", focus);
+  }, [autoFocus, disabled]);
 
   // Grow with the content up to a cap. Height is cleared first so the
   // textarea can also shrink back down when text is deleted — scrollHeight

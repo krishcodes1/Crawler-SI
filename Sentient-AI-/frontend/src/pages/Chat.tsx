@@ -74,6 +74,7 @@ import LowRiskGrantButton, {
   type LowRiskGrant,
 } from "@/components/LowRiskGrantButton";
 import ChatComposer from "@/components/ChatComposer";
+import QuickAskChips from "@/components/QuickAskChips";
 import { fileChipLabel } from "@/components/fileChips";
 import { ConversationTokenTotal, MessageTokenCaption } from "@/components/TokenUsage";
 import { DESKTOP_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
@@ -443,6 +444,11 @@ interface FailedTurn {
 }
 
 export default function Chat() {
+  // The desktop app's Quick Ask panel (/chat?compact=1): a fresh thread per launch, the input
+  // focused, and one-click next steps above it. Read from the URL, not the router, so the page
+  // also renders on its own.
+  const compact = new URLSearchParams(window.location.search).get("compact") === "1";
+  const startedFresh = useRef(false);
   const [me, setMe] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -548,10 +554,23 @@ export default function Chat() {
         if (cancelled) return;
         setConversations(convs);
         setHasMoreConvs(convs.length === CONV_PAGE_SIZE);
-        // Only auto-select while browsing: during a search, jumping into
-        // the first hit would yank the reader out of the thread they are
-        // already reading.
-        if (!searchTerm && convs.length > 0) {
+        if (compact && !startedFresh.current) {
+          // Quick Ask starts on a new thread once per page load — once per app launch, as the
+          // panel is hidden and shown, never reloaded. The latest thread if that fails.
+          startedFresh.current = true;
+          createConversation(DEFAULT_TITLE)
+            .then((conv) => {
+              setConversations((prev) => [conv, ...prev]);
+              setActiveConv(conv.id);
+            })
+            .catch((err: Error) => {
+              setCreateError(err.message);
+              setActiveConv((current) => current ?? convs[0]?.id ?? null);
+            });
+        } else if (!searchTerm && convs.length > 0) {
+          // Only auto-select while browsing: during a search, jumping into
+          // the first hit would yank the reader out of the thread they are
+          // already reading.
           setActiveConv((current) => current ?? convs[0].id);
         }
       })
@@ -563,7 +582,7 @@ export default function Chat() {
     };
     // convQuery already encodes convRetryKey; it is the Retry button's
     // only way of re-running this effect.
-  }, [me, convQuery, searchTerm]);
+  }, [me, convQuery, searchTerm, compact]);
 
   // Switching threads (or retrying a failed load) starts the thread UI from a
   // clean slate. This is adjusted during render — React's "reset state when
@@ -1709,7 +1728,15 @@ export default function Chat() {
           </div>
         )}
 
+        {compact && (
+          <QuickAskChips
+            disabled={!activeConv || loadingMessages || sending}
+            sending={sending}
+            onPick={(text) => void sendContent(text, [])}
+          />
+        )}
         <ChatComposer
+          autoFocus={compact}
           // Not while the thread loads: its arrival replaces the message list,
           // so a turn sent before it would vanish from view mid-stream.
           disabled={!activeConv || loadingMessages}

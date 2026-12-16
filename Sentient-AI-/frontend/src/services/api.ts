@@ -631,6 +631,18 @@ export async function stopAgent(): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>("/agent/stop", { method: "POST" });
 }
 
+/** Quick Ask's one-click next steps for the app the user was in. `reason` is one sentence for
+ *  the user when there are none for a reason they can fix (a switch, a permission). */
+export interface QuickAskSuggestions {
+  suggestions: string[];
+  app: string | null;
+  reason: string | null;
+}
+
+export async function getSuggestions(): Promise<QuickAskSuggestions> {
+  return request<QuickAskSuggestions>("/agent/suggest", { method: "POST" });
+}
+
 // Connectors
 export async function getConnectors(): Promise<Connector[]> {
   return request<Connector[]>("/connectors/");

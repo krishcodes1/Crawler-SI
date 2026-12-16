@@ -72,6 +72,7 @@ def _no_real_computer_backend(monkeypatch):
     injects its own fake. Tests of select_backend itself import it by name
     and are unaffected."""
     from services.tools.computer import backend as computer_backend
+    from services.tools.computer import my_browser
 
     monkeypatch.setattr(
         computer_backend,
@@ -80,6 +81,14 @@ def _no_real_computer_backend(monkeypatch):
             "Tests never use a real computer backend."
         ),
     )
+
+    # Nor the owner's real browser ("Use my browser"): no AppleScript, no
+    # open, no default-browser lookup. Tests of it inject their own.
+    def no_program(argv):
+        raise RuntimeError("Tests never run a real program.")
+
+    monkeypatch.setattr(my_browser, "run", no_program)
+    monkeypatch.setattr(my_browser, "default_app", lambda: "")
 
 
 @pytest.fixture(autouse=True)

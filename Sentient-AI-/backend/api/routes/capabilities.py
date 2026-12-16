@@ -38,6 +38,7 @@ from services import capabilities
 from services.audit import append_audit_log
 from services.auth import get_current_user
 from services.capabilities.base import Capability
+from services.tools.computer import my_browser
 from services.tools.system import SystemToolkit
 
 logger = structlog.get_logger(__name__)
@@ -114,6 +115,23 @@ async def list_capabilities(
 ) -> dict[str, Any]:
     statuses = await installation_service(request).report()
     return {"capabilities": [s.to_dict() for s in statuses]}
+
+
+@router.get("/my_browser/browsers")
+async def my_browsers(current_user: User = Depends(require_admin)) -> dict[str, Any]:
+    """For the "Use my browser" picker: the browsers Crawler knows that are
+    installed on this Mac, and which one is the Mac's default (None when it
+    is one Crawler does not know). Reads only which apps exist and macOS's
+    default-browser setting; never anything inside a browser."""
+
+    def look() -> tuple[list[my_browser.Browser], my_browser.Browser | None]:
+        return my_browser.installed(), my_browser.default_browser()
+
+    found, default = await asyncio.to_thread(look)
+    return {
+        "browsers": [{"key": b.key, "label": b.label} for b in found],
+        "default": default.key if default else None,
+    }
 
 
 @router.put("")

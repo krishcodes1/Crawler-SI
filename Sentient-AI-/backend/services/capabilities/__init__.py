@@ -99,6 +99,9 @@ from services.capabilities import shortcuts
 # Text autopilot (off; macOS; needs the trigger switches and browser_act).
 from services.capabilities import text_autopilot
 
+# Use my browser (off; macOS; needs computer_control).
+from services.capabilities import my_browser
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -179,6 +182,8 @@ REGISTRY: tuple[Capability, ...] = (
     shortcuts.CAPABILITY,
     # Text autopilot (off by default, high risk, macOS only).
     text_autopilot.CAPABILITY,
+    # Use my browser (off by default, high risk, macOS only).
+    my_browser.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -230,6 +235,8 @@ _SETTINGS_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
     daily_spend_cap.KEY: daily_spend_cap.DAILY_SPEND_SETTINGS_DEFAULTS,
     # Text autopilot: what one run and a day of runs may cost, runs a day.
     text_autopilot.KEY: text_autopilot.AUTOPILOT_SETTINGS_DEFAULTS,
+    # Use my browser: which browser ("default" = the Mac's default browser).
+    my_browser.KEY: my_browser.MY_BROWSER_SETTINGS_DEFAULTS,
 }
 
 

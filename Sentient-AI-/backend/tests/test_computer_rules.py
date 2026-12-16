@@ -672,7 +672,7 @@ def test_capability_declaration():
     cap = cc.build_capability(backend_available=must_not_run, trusted=must_not_run)
     assert cap.key == "computer_control"
     assert cap.label == "Control this computer"
-    assert cap.tools == ("desktop.observe", "desktop.act")
+    assert cap.tools == ("desktop.observe", "desktop.act", "service_keys.save_from_clipboard")
     assert cap.default_enabled is False
     assert cap.risk == "high"
     assert cap.when_denied.strip() and cap.description.strip()

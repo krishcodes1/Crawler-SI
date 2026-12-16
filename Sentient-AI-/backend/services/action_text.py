@@ -1845,6 +1845,20 @@ def _s_shortcuts_run(a: _Args) -> str:
     return f"Run {shortcut} with {_quote(text)}" if text else f"Run {shortcut}"
 
 
+# The service key rows' labels (services/reputation/keys.py; this module is stdlib only).
+_SERVICE_KEY_LABELS: dict[str, str] = {
+    "safe_browsing": "Google Safe Browsing",
+    "web_risk": "Google Web Risk",
+    "hibp": "Have I Been Pwned",
+    "virustotal": "VirusTotal",
+}
+
+
+def _s_service_keys_save(a: _Args) -> str:
+    label = _SERVICE_KEY_LABELS.get(a.text("service"), "service")
+    return f"Save the key you copied as your {label} key"
+
+
 @dataclass(frozen=True)
 class _Entry:
     """One tool's words. ``sentence`` builds the card sentence from the
@@ -1862,6 +1876,7 @@ _FAMILY_APPS: dict[str, str] = {
     "system": "your computer",
     "desktop": "your computer",
     "shortcuts": "Shortcuts",
+    "service_keys": "Crawler's service keys",
     "browser": "the web browser",
     "web": "the web",
     "memory": "your saved memories",
@@ -1967,6 +1982,9 @@ _TOOLS: dict[str, _Entry] = {
         labels={"name": "Shortcut", "input": "Input"},
     ),
     "shortcuts.list": _Entry("check your shortcuts"),
+    "service_keys.save_from_clipboard": _Entry(
+        "save the key you copied", _s_service_keys_save, labels={"service": "Service"}
+    ),
     "browser.act": _Entry(
         "fill in or click on a web page",
         _s_browser_act,

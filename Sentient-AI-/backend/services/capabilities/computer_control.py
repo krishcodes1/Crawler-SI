@@ -7,7 +7,8 @@ on Linux in v1), and on macOS it needs the Accessibility grant; declaring those
 facts here lets the registry, the wizard and the gates explain a refusal instead
 of failing mid-action.
 
-Control this computer: desktop.observe, desktop.act.
+Control this computer: desktop.observe, desktop.act, and
+service_keys.save_from_clipboard (the key desktop.act copied).
 
 Availability: not in a container, macOS or Windows only, and the platform's
 control backend must import (pyobjc on macOS, uiautomation on Windows). The
@@ -267,7 +268,9 @@ def build_capability(
             "Look at the apps on this computer and click, type, press keys and open apps in "
             "them, asking you to approve every action."
         ),
-        tools=("desktop.observe", "desktop.act"),
+        # service_keys.save_from_clipboard saves the key desktop.act copied
+        # ("Have Crawler get it"): it is only ever part of that flow.
+        tools=("desktop.observe", "desktop.act", "service_keys.save_from_clipboard"),
         default_enabled=False,
         risk="high",
         when_denied=(

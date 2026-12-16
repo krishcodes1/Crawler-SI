@@ -704,6 +704,36 @@ To find or buy a product in the browser:
   stop at checkout and tell the person the cart is ready.
 </shopping>"""
 
+# Sent only while service_keys.save_from_clipboard is offered (the owner, with
+# "Control this computer" on): how to fetch a service key in the owner's Chrome
+# ("Have Crawler get it" on Security -> Service keys).
+SERVICE_KEYS_TOOL = "service_keys.save_from_clipboard"
+SERVICE_KEYS_SYSTEM_PROMPT = """\
+<service_keys>
+To get one of the user's service keys (Google Safe Browsing, Google Web Risk,
+Have I Been Pwned, VirusTotal) and save it:
+- Use the user's own Google Chrome through desktop.act: open_app Google Chrome,
+  key cmd+l, type the address, key return. On the key's page, click its copy
+  button (or select the key and key cmd+c), then call
+  service_keys.save_from_clipboard with the service. You never see the key:
+  Crawler hides it on screen and reads the clipboard itself. Never type or
+  paste a key, and never take a screenshot while one is on screen.
+- If a sign-in page appears, stop and ask the user to sign in in Chrome, then
+  carry on when they say so. Never type a password or a code.
+- Google Safe Browsing (free):
+  https://console.cloud.google.com/apis/library/safebrowsing.googleapis.com,
+  pick or create a project, press Enable on "Safe Browsing API", then APIs &
+  Services > Credentials > Create credentials > API key, and copy the key.
+- VirusTotal (free account): https://www.virustotal.com/gui/my-apikey, click
+  the copy icon next to the API key.
+- Have I Been Pwned needs a paid subscription, and Google Web Risk needs
+  billing on the Google Cloud project: say so and let the user set that up.
+  Never subscribe, turn on billing or pay. Once it is set up, get the key the
+  same way (https://haveibeenpwned.com/API/Key; Web Risk:
+  https://console.cloud.google.com/apis/library/webrisk.googleapis.com, then
+  Credentials).
+</service_keys>"""
+
 # Sent with the shopping block (a browser tool is offered), so an install
 # without the browser pays nothing for it and keeps its prompt unchanged.
 # Each line answers a way the 2026-11-12 ticket booking went wrong: the page
@@ -2711,6 +2741,7 @@ class AgentRuntime:
 
         # top10:system_prompt:flashcards_quizzes
         study: bool = False,
+        service_keys: bool = False,
 
         # top10:system_prompt:scheduler_briefing
         unattended: Optional[str] = None,
@@ -2763,6 +2794,8 @@ class AgentRuntime:
             # top10:system_prompt:flashcards_quizzes
             # Only while a study.* tool is offered: the card-writing playbook.
             + (f"\n\n{STUDY_SYSTEM_PROMPT}" if study else "")
+            # Only while service_keys.save_from_clipboard is offered.
+            + (f"\n\n{SERVICE_KEYS_SYSTEM_PROMPT}" if service_keys else "")
 
             + f"\n\n{today_line}"
             + (f"\n\n{permissions_text}" if permissions_text else "")
@@ -4035,6 +4068,7 @@ class AgentRuntime:
                 ),
                 privacy=privacy,
                 study=offers_study(tools),
+                service_keys=any(t.name == SERVICE_KEYS_TOOL for t in tools or []),
                 **_unattended_kwargs(unattended.system_block() if unattended is not None else None),
                 tutor_block=tutor_hooks.begin_turn(tutor, messages) if tutor is not None else None,
             )

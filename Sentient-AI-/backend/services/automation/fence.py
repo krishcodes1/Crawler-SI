@@ -8,8 +8,9 @@ fence (services/agent/unattended.py) refuses anything else that is named.
 Some families are never given to an unattended run, whatever the owner
 listed: acting on the computer or in a browser, installing software, saving
 memories, watches, schedules and triggers (no self-replication), the tool
-finder, skills, the tutor, third-party MCP tools and the owner's Apple
-Shortcuts, and an upload of a file to VirusTotal. Every DELETE, EXECUTE and FINANCIAL action is out too.
+finder, skills, the tutor, third-party MCP tools, the owner's Apple
+Shortcuts and saving a service key from the clipboard, and an upload of a
+file to VirusTotal. Every DELETE, EXECUTE and FINANCIAL action is out too.
 
 The one exception is an errand run (``classify_tool(..., errand=True)``):
 it may read pages in Crawler's browser (browser.read: the runtime's fence
@@ -45,6 +46,8 @@ NEVER_TYPES: frozenset[str] = frozenset(
         # Running the owner's Shortcuts acts in their Mac apps: only ever
         # after a person approved that one run.
         "shortcuts",
+        # Saving the key on the owner's clipboard: only with the owner there.
+        "service_keys",
     }
 )
 NEVER_TOOLS: frozenset[str] = frozenset(

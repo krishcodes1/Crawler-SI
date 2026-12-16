@@ -1901,6 +1901,46 @@ register_default_policies(
     }
 )
 
+# "Have Crawler get it" on Security -> Service keys: after desktop.act copied a
+# key on the provider's page in the owner's Chrome, service_keys.save_from_clipboard
+# reads the clipboard locally and saves it through the Settings Save path, so the
+# key never reaches the model (services/tools/service_keys.py). A WRITE behind
+# its card; owner only (the admin_only stance offers it to the owner alone, and
+# the toolkit checks again); claimed by "Control this computer", which the flow
+# uses anyway (services/capabilities/computer_control.py); never in an unattended run (services/automation/fence.py).
+from services.reputation.keys import hide_service_keys  # noqa: E402
+from services.tools.service_keys import SERVICE_NAMES, ServiceKeysToolkit  # noqa: E402
+
+CONNECTOR_CATALOG["service_keys"] = [
+    ToolSpec(
+        "save_from_clipboard",
+        "Save the API key the user just copied (in their Chrome, with desktop.act) as one of "
+        "Crawler's service keys. Crawler reads the clipboard itself, so you never see the key; "
+        "it checks the key with the service, stores it encrypted and empties the clipboard. "
+        "Returns only the key's last 4 characters. The user approves every save first.",
+        ActionCategory.WRITE,
+        _schema(
+            service={
+                "type": "string",
+                "enum": list(SERVICE_NAMES),
+                "description": "Which service the copied key is for",
+                "required": True,
+            },
+        ),
+    ),
+]
+BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "service_keys")
+_BUILTIN_STANCE["service_keys"] = "admin_only"
+register_default_policies(
+    {
+        ("service_keys", ActionCategory.READ): PermissionTier.HARD_BLOCKED,
+        ("service_keys", ActionCategory.WRITE): PermissionTier.USER_CONFIRM,
+        ("service_keys", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
+        ("service_keys", ActionCategory.EXECUTE): PermissionTier.HARD_BLOCKED,
+        ("service_keys", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
+    }
+)
+
 # Built-ins the prompt's playbooks rely on, offered ahead of the rest when
 # the tool array is over its cap (build_tools sets Tool.starter). Connector
 # starters come from their ToolSpec.starter instead. The browser, desktop
@@ -1957,6 +1997,8 @@ _BUILTIN_STARTER_TOOLS: frozenset[str] = frozenset(
 
         # Apple Shortcuts (its list comes along: context_manager.LADDER_COMPANIONS).
         "shortcuts.run",
+        # "Have Crawler get it" (its playbook: runtime.SERVICE_KEYS_SYSTEM_PROMPT).
+        "service_keys.save_from_clipboard",
     }
 )
 
@@ -2786,6 +2828,8 @@ _SECURITY_UPLOAD = ("security", "upload_to_virustotal")
 # of the owner's shortcuts, no Shortcuts on this computer), refused before its
 # approval card with the toolkit's rule; the model reads the error and retries.
 _SHORTCUTS_RUN = ("shortcuts", "run")
+# The families whose results show the screen or a web page (hide_service_keys).
+_SCREEN_TYPES = frozenset({"desktop", "browser"})
 SHORTCUTS_RULE_POLICY = "shortcuts_rule"
 
 
@@ -3054,6 +3098,7 @@ class ConnectorToolExecutor:
         outbound: Optional[OutboundFloor] = None,
         security_toolkit: Optional[SecurityToolkit] = None,
         shortcuts_toolkit: Optional[ShortcutsToolkit] = None,
+        service_keys_toolkit: Optional[ServiceKeysToolkit] = None,
     ) -> None:
         self._session_factory = session_factory
         self._web = web_toolkit or WebToolkit()
@@ -3102,6 +3147,9 @@ class ConnectorToolExecutor:
         execute = ActionCategory.EXECUTE
         shortcuts = shortcuts_toolkit or ShortcutsToolkit()
         self._shortcuts = shortcuts
+        # main.py hands in the one built on the app's InstallationService;
+        # unwired, every save is refused.
+        service_keys = service_keys_toolkit or ServiceKeysToolkit(None, session_factory)
         # Security wave: the call checks' fail-closed backstop at the top of
         # execute (services/security/call_checks.py; empty unless main.py
         # wires the production pipeline, use_call_checks), and S1's
@@ -3279,6 +3327,16 @@ class ConnectorToolExecutor:
                 frozenset({read, execute}),
                 confirm=frozenset({execute}),
                 confirm_note="runs one of your Shortcuts on this Mac",
+            ),
+            # Saving the key the owner copied runs only re-dispatched with
+            # approved=True after the owner said yes to its card; the toolkit
+            # checks the caller is the owner.
+            "service_keys": _Builtin(
+                "Service keys",
+                lambda a, p, uid, ok: service_keys.execute(a, p, uid),
+                frozenset({write}),
+                confirm=frozenset({write}),
+                confirm_note="saves the key you copied as one of Crawler's service keys",
             ),
             # A text back runs only with approved=True: after its card, or
             # the text autopilot's own rule (the toolkit checks the recipient).
@@ -4369,10 +4427,18 @@ class ConnectorToolExecutor:
                 # handoff resumes (its conversation id when nothing else
                 # does); a caller that passes none gets a task keyed on the
                 # user, so caps still apply and never reset within a call.
-                return await builtin.call(
+                result = await builtin.call(
                     resolved.action, dict(arguments), user_id, approved, task_id or user_id
                 )
-            return await builtin.call(resolved.action, dict(arguments), user_id, approved)
+            else:
+                result = await builtin.call(resolved.action, dict(arguments), user_id, approved)
+            if resolved.connector_type in _SCREEN_TYPES:
+                # What Crawler sees of the screen and of its browser's pages:
+                # a key a provider's page shows (on its way to the clipboard,
+                # service_keys.save_from_clipboard) is hidden before the
+                # model, the chat or the audit log gets the result.
+                result = hide_service_keys(result)
+            return result
 
         if self._session_factory is None:
             return {

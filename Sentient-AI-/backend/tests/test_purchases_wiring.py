@@ -268,7 +268,8 @@ def test_act_schema_matches_the_toolkit_contract():
     assert params["properties"]["action"]["enum"] == [
         "fill", "fill_form", "select", "check", "click", "press", "submit",
     ]
-    assert set(params["properties"]) == {"action", "ref", "text", "fields", "value", "key"}
+    assert set(params["properties"]) == {"action", "ref", "x", "y", "text", "fields", "value", "key"}
+    assert params["properties"]["x"]["type"] == params["properties"]["y"]["type"] == "number"
     assert params["properties"]["key"]["enum"] == ["Enter", "Tab", "Escape", "ArrowDown", "ArrowUp"]
     assert params["properties"]["fields"]["items"]["required"] == ["ref", "text"]
     assert "2000" in params["properties"]["text"]["description"]

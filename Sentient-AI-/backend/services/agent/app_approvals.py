@@ -520,9 +520,19 @@ def carries_page(arguments: Any) -> bool:
     return isinstance(arguments, Mapping) and _PAGE_KEY in arguments
 
 
+def _has_target(arguments: Mapping[str, Any]) -> bool:
+    """A ref, or for a click a point on the page (numbers x and y)."""
+    if isinstance(arguments.get("ref"), str):
+        return True
+    return arguments.get("action") == "click" and all(
+        isinstance(arguments.get(k), (int, float)) and not isinstance(arguments.get(k), bool)
+        for k in ("x", "y")
+    )
+
+
 def may_run_site(arguments: Any) -> bool:
     """True when a site approval could run this browser.act once it is bound:
-    a click, select or check by ref, or one of the keys that only move. A
+    a click, select or check by ref (a click by point too), or one of the keys that only move. A
     cheap superset of ``site_covers`` that needs no bind, for the call
     checks' runs_without_card. Every shape this refuses, ``site_covers``
     refuses too, so a call it calls carded can never run unasked."""
@@ -530,7 +540,7 @@ def may_run_site(arguments: Any) -> bool:
         return False
     action = arguments.get("action")
     if action in _SITE_ACTIONS:
-        return isinstance(arguments.get("ref"), str)
+        return _has_target(arguments)
     return action == "press" and arguments.get("key") in _SITE_KEYS
 
 
@@ -594,14 +604,14 @@ def site_covers(arguments: Any) -> bool:
 
 def may_run_errand(arguments: Any) -> bool:
     """True when an errand step could be this browser.act once it is bound:
-    a click, choice, tick, fill or submit by ref, a fill_form with fields, or
+    a click, choice, tick, fill or submit by ref (a click by point too), a fill_form with fields, or
     a key that only moves or Enter. A cheap superset of ``errand_covers``
     that needs no bind, for the call checks' runs_without_card."""
     if not isinstance(arguments, Mapping):
         return False
     action = arguments.get("action")
     if action in _SITE_ACTIONS or action in ("fill", "submit"):
-        return isinstance(arguments.get("ref"), str)
+        return _has_target(arguments)
     if action == "fill_form":
         fields = arguments.get("fields")
         return isinstance(fields, (list, tuple)) and bool(fields)

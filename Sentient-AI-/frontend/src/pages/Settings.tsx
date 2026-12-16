@@ -26,6 +26,7 @@ import AppApprovals from "@/components/AppApprovals";
 import PermissionGrants from "@/components/PermissionGrants";
 import CapabilityList, { CapabilityListError } from "@/components/CapabilityList";
 import PaymentCardSettings from "@/components/PaymentCardSettings";
+import TouchIdSettings from "@/components/TouchIdSettings";
 import TutorLocks from "@/components/TutorLocks";
 import ServerSettings from "@/components/ServerSettings";
 import TabBar from "@/components/TabBar";
@@ -1044,6 +1045,8 @@ export default function Settings() {
                 </div>
               </div>
             </section>
+
+            {me?.is_admin && <TouchIdSettings />}
 
             {/* Account actions */}
             <section className="rounded-[14px] p-6" style={panelStyle}>

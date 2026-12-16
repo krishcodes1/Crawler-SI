@@ -260,8 +260,10 @@ _ERROR_PAGE_NOTE = "The site answered HTTP {status}: the outline shows its error
 _BLOCKED_STATUSES = frozenset({401, 403, 429, 451, 503})
 _BLOCKED_NOTE = (
     "The site refused Crawler's browser (HTTP {status}). This is the site's own block, not a "
-    "Crawler permission, and the person can't clear it. Don't retry or hand off: get the same "
-    "information from another site and tell the person this one blocked Crawler."
+    "Crawler permission, and the person can't clear it here. Don't retry. If the task can be done "
+    "elsewhere, get the same information from another site and tell the person this one blocked "
+    "Crawler. If the task needs this exact site, give the person finish_link, the exact link to "
+    "open and finish in their own browser."
 )
 # True when the page offers a sign-in: a password field, or a link or a
 # button that says "log in" or "sign in". Such a refusal is the site asking
@@ -708,6 +710,9 @@ class BrowserReadToolkit:
             return result
         if status in _BLOCKED_STATUSES and not await self._asks_for_sign_in(page):
             result["blocked"] = True
+            # The link the person opens to finish this step in their own
+            # browser (the same key a site-refused page gives).
+            result["finish_link"] = _shared.finish_link(session, page)
             note = _BLOCKED_NOTE
         elif status in (404, 410):
             # A shop's 404 page is a whole page with menus, and reads like

@@ -51,6 +51,10 @@ class ScheduleCreate(BaseModel):
     days: Optional[list[str]] = None
     day_of_month: Optional[int] = None
     date: Optional[str] = None
+    every_minutes: Optional[int] = None
+    until: Optional[str] = None
+    quiet: Optional[bool] = None
+    hooks: Optional[list[str]] = None
     tools: Optional[list[str]] = None
     write_tools: Optional[list[str]] = None
     sections: Optional[list[str]] = None

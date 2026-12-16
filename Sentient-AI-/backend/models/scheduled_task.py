@@ -67,7 +67,8 @@ class ScheduledTask(Base):
     label: Mapped[str] = mapped_column(String(LABEL_MAX_CHARS), nullable=False)
     # The owner's own words (kind "prompt" only).
     prompt: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    # prompt: {tools, write_tools}; briefing: {sections, topic, summary};
+    # prompt: {tools, write_tools, quiet?, hooks?, webhook?: sha256 hex of its
+    # token, never the token}; briefing: {sections, topic, summary};
     # nudge: {renderer}.
     options: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     # {freq, time, days?, day_of_month?, date?} (services/scheduler/recurrence.py).
@@ -134,7 +135,8 @@ class AutomationRun(Base):
     scheduled_for: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    # "schedule" (the sweeper), "manual" (run now) or "event" (a trigger).
+    # "schedule" (the sweeper), "manual" (run now), "event" (a trigger),
+    # "webhook" (the task's webhook) or "hook" (a Crawler event it hooks).
     trigger: Mapped[str] = mapped_column(String(8), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     started_at: Mapped[datetime] = mapped_column(

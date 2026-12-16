@@ -1,16 +1,20 @@
 /**
  * Automations page: the signed-in user's scheduled tasks (create, run now, pause or resume,
- * delete), reminders (add, cancel) and app triggers (pause or resume, delete).
+ * delete, webhook on/new token/off), reminders (add, cancel) and app triggers (pause or resume,
+ * delete). A task can be a heartbeat (every few minutes inside a daily window, overnight allowed,
+ * quiet unless something needs the user), run only from its webhook or a hook, and also run when
+ * Crawler starts or after another task finishes.
  *
  * Why it exists: these run on the user's behalf while they are away, and until now they could only
  * be seen and changed from the chat. Triggers are still created in the chat, where the approval card
  * shows the whole rule. Every refusal (the switch is off, a rule, a taken name) is the server's own
- * sentence.
+ * sentence. A heartbeat's runs per day are shown against the daily run limit before it is saved,
+ * because quiet runs still count; a webhook token is shown once, on its row.
  */
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Bell, CalendarClock, Loader2, Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
-import type { Reminder, ScheduleFreq, ScheduledTask, ScheduleTool, TriggerItem } from "@/types";
+import { Bell, CalendarClock, Copy, Loader2, Pause, Play, Plus, RefreshCw, Trash2, Webhook, WebhookOff, Zap } from "lucide-react";
+import type { Reminder, ScheduleFreq, ScheduledTask, ScheduleTool, TriggerItem, WebhookToken } from "@/types";
 import {
   browserTimeZone,
   cancelReminder,
@@ -18,6 +22,9 @@ import {
   createSchedule,
   deleteSchedule,
   deleteTrigger,
+  disableWebhook,
+  enableWebhook,
+  getCapabilities,
   listReminders,
   listScheduleTools,
   listSchedules,
@@ -46,17 +53,43 @@ const FREQS: { value: ScheduleFreq; label: string }[] = [
   { value: "weekdays", label: "Every weekday" },
   { value: "weekly", label: "Every week" },
   { value: "monthly", label: "Every month" },
+  { value: "interval", label: "Heartbeat (every few minutes)" },
+  { value: "event", label: "Only from its webhook or a hook" },
 ];
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 // The server's limit on read tools per task (MAX_READ_TOOLS in services/tools/schedule.py).
 const MAX_TOOLS = 8;
+// Heartbeat choices; hourly by default (HEARTBEAT_MINUTES in services/scheduler/recurrence.py).
+const EVERY = [15, 30, 60, 120, 240];
+const DEFAULT_EVERY = 60;
+// The default runs per 24 hours (SCHEDULE_SETTINGS_DEFAULTS in services/capabilities/scheduled_tasks.py).
+const DEFAULT_RUNS_CAP = 24;
+const STARTED = "crawler.started";
+const FINISHED = "task.finished:";
+
+function everyLabel(minutes: number): string {
+  return minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "hour" : `${minutes / 60} hours`;
+}
+
+/** Runs a day of a heartbeat: from (inclusive) to until (exclusive), past midnight when until is
+ *  earlier, as services/scheduler/recurrence.next_after counts them. */
+function runsPerDay(from: string, until: string, every: number): number {
+  const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  return Math.ceil((((minutes(until) - minutes(from)) % 1440) + 1440) % 1440 / every);
+}
+
+function hookWords(hooks: string[], tasks: ScheduledTask[]): string {
+  return hooks
+    .map((h) => (h === STARTED ? "when Crawler starts" : `after "${tasks.find((t) => FINISHED + t.id === h)?.label ?? "another task"}"`))
+    .join(" and ");
+}
 
 type Target = { kind: "task" | "reminder" | "trigger"; id: string; label: string };
 
 const CONFIRM: Record<Target["kind"], { title: string; message: (label: string) => string; label: string }> = {
   task: {
     title: "Delete this task?",
-    message: (label) => `"${label}" won't run again. Its past results stay in its conversation.`,
+    message: (label) => `"${label}" won't run again and its webhook stops working. Its past results stay in its conversation.`,
     label: "Delete",
   },
   trigger: {
@@ -104,7 +137,19 @@ function Section({ icon, title, action, children }: { icon: ReactNode; title: st
   );
 }
 
-function Row({ title, status, lines, actions }: { title: string; status?: string; lines: (string | null | undefined)[]; actions: ReactNode }) {
+function Row({
+  title,
+  status,
+  lines,
+  actions,
+  children,
+}: {
+  title: string;
+  status?: string;
+  lines: (string | false | null | undefined)[];
+  actions: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <li
       className="rounded-[10px] px-4 py-3 flex items-start gap-3 flex-wrap"
@@ -134,6 +179,7 @@ function Row({ title, status, lines, actions }: { title: string; status?: string
         ))}
       </div>
       <div className="flex items-center gap-1 shrink-0">{actions}</div>
+      {children && <div className="w-full">{children}</div>}
     </li>
   );
 }
@@ -162,12 +208,17 @@ function Empty({ children }: { children: ReactNode }) {
   );
 }
 
-function NewTaskForm({ onDone }: { onDone: () => void }) {
+function NewTaskForm({ onDone, tasks }: { onDone: () => void; tasks: ScheduledTask[] }) {
   const zone = browserTimeZone();
   const [label, setLabel] = useState("");
   const [prompt, setPrompt] = useState("");
   const [freq, setFreq] = useState<ScheduleFreq>("weekdays");
   const [time, setTime] = useState("08:00");
+  const [every, setEvery] = useState(DEFAULT_EVERY);
+  const [until, setUntil] = useState("22:00");
+  const [runsCap, setRunsCap] = useState(DEFAULT_RUNS_CAP);
+  const [onStart, setOnStart] = useState(false);
+  const [after, setAfter] = useState("");
   const [days, setDays] = useState<string[]>(["mon"]);
   const [dayOfMonth, setDayOfMonth] = useState(1);
   const [date, setDate] = useState("");
@@ -180,7 +231,16 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
     listScheduleTools()
       .then(setTools)
       .catch((err) => setError(errorText(err, "Could not load what a task may read.")));
+    // The owner's runs-per-day limit; the default stands in when it can't be read.
+    getCapabilities()
+      .then((caps) => {
+        const cap = Number(caps.find((c) => c.key === "scheduled_tasks")?.settings?.runs_per_day);
+        if (cap > 0) setRunsCap(cap);
+      })
+      .catch(() => undefined);
   }, []);
+  const runs = runsPerDay(time, until, every);
+  const prompts = tasks.filter((t) => t.kind === "prompt");
 
   const groups = new Map<string, ScheduleTool[]>();
   for (const tool of tools ?? []) {
@@ -192,16 +252,19 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
     event.preventDefault();
     setBusy(true);
     setError("");
+    const hooks = [...(onStart ? [STARTED] : []), ...(after ? [FINISHED + after] : [])];
     try {
       await createSchedule({
         label: label.trim(),
         prompt: prompt.trim(),
         freq,
-        time,
+        ...(freq === "event" ? {} : { time }),
         tools: picked,
+        ...(freq === "interval" ? { every_minutes: every, until, quiet: true } : {}),
         ...(freq === "weekly" ? { days } : {}),
         ...(freq === "monthly" ? { day_of_month: dayOfMonth } : {}),
         ...(freq === "once" ? { date } : {}),
+        ...(hooks.length ? { hooks } : {}),
         ...(zone ? { timezone: zone } : {}),
       });
       onDone();
@@ -273,13 +336,52 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
             </select>
           </div>
         )}
-        <div>
-          <label htmlFor="task-time" className={labelCls}>
-            Time{zone ? ` (${zone})` : ""}
-          </label>
-          <input id="task-time" type="time" required value={time} onChange={(e) => setTime(e.target.value)} className={inputCls} style={inputStyle} />
-        </div>
+        {freq === "interval" && (
+          <div>
+            <label htmlFor="task-every" className={labelCls}>
+              Every
+            </label>
+            <select id="task-every" value={every} onChange={(e) => setEvery(Number(e.target.value))} className={inputCls} style={inputStyle}>
+              {EVERY.map((m) => (
+                <option key={m} value={m}>
+                  {everyLabel(m)}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        {freq !== "event" && (
+          <div>
+            <label htmlFor="task-time" className={labelCls}>
+              {freq === "interval" ? "From" : "Time"}
+              {zone ? ` (${zone})` : ""}
+            </label>
+            <input id="task-time" type="time" required value={time} onChange={(e) => setTime(e.target.value)} className={inputCls} style={inputStyle} />
+          </div>
+        )}
+        {freq === "interval" && (
+          <div>
+            <label htmlFor="task-until" className={labelCls}>
+              Until
+            </label>
+            <input id="task-until" type="time" required value={until} onChange={(e) => setUntil(e.target.value)} className={inputCls} style={inputStyle} />
+          </div>
+        )}
       </div>
+      {freq === "interval" && (
+        <p aria-live="polite" className="text-xs" style={{ color: runs > runsCap ? "var(--accent-danger)" : "var(--text-muted)" }}>
+          About {runs} runs a day ({until < time ? "overnight, " : ""}it only messages you when something needs you). Your limit
+          is {runsCap} runs a day across all scheduled tasks
+          {runs > runsCap ? ", so this would go over it and later runs would be skipped. Run it less often or shorten the window" : ""}.
+          Quiet runs still count toward the run limit and the daily budget: each one asks your AI model. It skips a run
+          while you're in the middle of a chat with Crawler.
+        </p>
+      )}
+      {freq === "event" && (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+          Runs only when its webhook is called (turn it on from its row once it's saved) or a hook below fires it.
+        </p>
+      )}
       {freq === "weekly" && (
         <fieldset>
           <legend className={labelCls}>Days</legend>
@@ -333,6 +435,27 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       </fieldset>
+      <fieldset className="space-y-2">
+        <legend className={labelCls}>Also run</legend>
+        <label className="flex items-center gap-2 text-sm" style={{ color: "var(--text-primary)" }}>
+          <input type="checkbox" checked={onStart} onChange={(e) => setOnStart(e.target.checked)} />
+          When Crawler starts
+        </label>
+        {prompts.length > 0 && (
+          <label className="flex items-center gap-2 text-sm flex-wrap" style={{ color: "var(--text-primary)" }}>
+            After
+            <select value={after} onChange={(e) => setAfter(e.target.value)} className="px-2 py-1 rounded-[8px] text-sm" style={inputStyle} aria-label="Run after this task">
+              <option value="">no other task</option>
+              {prompts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            finishes
+          </label>
+        )}
+      </fieldset>
       <div className="flex gap-2">
         <button type="submit" disabled={busy} className={primaryCls} style={primaryStyle}>
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
@@ -343,6 +466,35 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
         </button>
       </div>
     </form>
+  );
+}
+
+/** A webhook's token, shown once on its task's row. */
+function TokenPanel({ token }: { token: WebhookToken }) {
+  const url = `${window.location.origin}${token.url}`;
+  return (
+    <div className="mt-3 rounded-[8px] p-3 text-xs space-y-2" style={{ background: "var(--claw-panel)", border: "1px solid var(--claw-border)", color: "var(--text-secondary)" }}>
+      <p>Copy this now: the token is not shown again. Anything holding it can start this task, so keep it secret. Send a POST to:</p>
+      <code className="block break-all">{url}</code>
+      <code className="block break-all">Authorization: Bearer {token.token}</code>
+      <p>
+        Put the token in that header, never in the address. Each call answers with the id of the run it started; send an
+        Idempotency-Key header so a retry gets the same run. Crawler listens on this computer only (127.0.0.1): to call it from
+        another machine, use Tailscale or an SSH tunnel.
+      </p>
+      <button
+        type="button"
+        className={secondaryCls}
+        style={secondaryStyle}
+        onClick={() =>
+          void navigator.clipboard?.writeText(
+            `curl -X POST ${url} -H "Authorization: Bearer ${token.token}" -H "Content-Type: application/json" -d '{}'`,
+          )
+        }
+      >
+        <Copy className="w-4 h-4" aria-hidden /> Copy as curl
+      </button>
+    </div>
   );
 }
 
@@ -405,6 +557,7 @@ export default function AutomationsPage() {
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [target, setTarget] = useState<Target | null>(null);
+  const [token, setToken] = useState<WebhookToken | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -443,6 +596,7 @@ export default function AutomationsPage() {
     if (!target) return;
     const remove = { task: deleteSchedule, reminder: cancelReminder, trigger: deleteTrigger }[target.kind];
     await remove(target.id);
+    if (token?.task_id === target.id) setToken(null);
     setTarget(null);
     reload();
   }
@@ -456,8 +610,9 @@ export default function AutomationsPage() {
           Automations
         </h1>
         <p className="text-sm mt-1.5" style={{ color: "var(--text-secondary)" }}>
-          Tasks Crawler runs on a schedule, your reminders, and the app triggers you set up in chat. Results
-          go to your Telegram and Slack and to a conversation here.
+          Tasks Crawler runs on a schedule, heartbeats that check in and only speak up when something needs
+          you, tasks another app starts through a webhook, your reminders, and the app triggers you set up
+          in chat. Results go to your Telegram and Slack and to a conversation here.
         </p>
       </div>
 
@@ -490,6 +645,7 @@ export default function AutomationsPage() {
           >
             {creating && (
               <NewTaskForm
+                tasks={data.tasks}
                 onDone={() => {
                   setCreating(false);
                   reload();
@@ -507,6 +663,9 @@ export default function AutomationsPage() {
                     status={task.status}
                     lines={[
                       `${task.schedule}${task.timezone ? ` (${task.timezone})` : ""}`,
+                      task.quiet && "Heartbeat: only messages you when something needs you",
+                      !!task.hooks?.length && `Also runs ${hookWords(task.hooks, data.tasks)}`,
+                      task.webhook && "Webhook on",
                       task.next_run_local && `Next run: ${task.next_run_local}`,
                       task.last_run_local && `Last run: ${task.last_run_local}${task.last_status ? `, ${task.last_status}` : ""}`,
                       task.prompt,
@@ -514,6 +673,27 @@ export default function AutomationsPage() {
                     ]}
                     actions={
                       <>
+                        {task.kind === "prompt" && (
+                          <IconButton
+                            label={task.webhook ? `New webhook token for ${task.label}` : `Turn on webhook for ${task.label}`}
+                            disabled={busyId === task.id}
+                            onClick={() => void act(task.id, async () => setToken(await enableWebhook(task.id)))}
+                          >
+                            <Webhook className="w-3.5 h-3.5" />
+                          </IconButton>
+                        )}
+                        {task.webhook && (
+                          <IconButton
+                            label={`Turn off webhook for ${task.label}`}
+                            disabled={busyId === task.id}
+                            onClick={() => {
+                              if (token?.task_id === task.id) setToken(null);
+                              void act(task.id, () => disableWebhook(task.id), "Webhook turned off.");
+                            }}
+                          >
+                            <WebhookOff className="w-3.5 h-3.5" />
+                          </IconButton>
+                        )}
                         <IconButton
                           label={`Run ${task.label} now`}
                           disabled={busyId === task.id}
@@ -535,7 +715,9 @@ export default function AutomationsPage() {
                         </IconButton>
                       </>
                     }
-                  />
+                  >
+                    {token?.task_id === task.id && <TokenPanel token={token} />}
+                  </Row>
                 ))}
               </ul>
             )}

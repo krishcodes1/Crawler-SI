@@ -29,6 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.routes._deps import require_admin
 from api.routes.oauth import session_factory_dependency
 from core.config import LLM_PROVIDERS, settings
 from core.database import get_db
@@ -43,6 +44,7 @@ from models.audit import AuditStatus
 from models.installation import INSTALLATION_ROW_ID, Installation
 from models.slack_link import SlackChannelLink
 from models.user import User
+from services import touch_id
 from services.audit import append_auth_event
 from services.auth import get_current_user, get_current_user_streaming, login_lockout
 from services.connectors import oauth as oauth_broker
@@ -86,6 +88,15 @@ class LoginRequest(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+class TouchIdStatus(BaseModel):
+    available: bool
+    enabled: bool
+
+
+class TouchIdEnableRequest(BaseModel):
+    current_password: SafeStr
 
 
 class UserResponse(BaseModel):
@@ -434,6 +445,11 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db, scope="fu
         endpoint="/api/auth/login",
     )
 
+    return _new_session(user)
+
+
+def _new_session(user: User) -> dict:
+    """The token response for a user who has just signed in."""
     token = create_access_token(
         data={
             "sub": str(user.id),
@@ -446,6 +462,136 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db, scope="fu
         }
     )
     return {"access_token": token, "token_type": "bearer"}
+
+
+# ── Touch ID (the native Mac app) ────────────────────────────────────────────
+
+
+def _from_this_mac(request: Request) -> bool:
+    """Is this Crawler's own page, open on the Mac the backend runs on?
+
+    The prompt appears on this Mac whoever asked for it, so a request from
+    anywhere else would have the owner's finger sign a stranger in. The peer
+    rules out other machines, the Host header a tunnel or a rebound domain,
+    and the Origin header (browsers send it with every POST) other websites
+    open in a browser here.
+    """
+    peer = request.client.host if request.client else None
+    origin = request.headers.get("origin")
+    return (
+        peer in ("127.0.0.1", "::1")
+        and request.url.hostname in ("localhost", "127.0.0.1")
+        and origin in (None, f"http://{request.url.netloc}")
+    )
+
+
+async def _touch_id_user(db: AsyncSession) -> Optional[User]:
+    """The active account Touch ID signs in to, or None while it is off."""
+    result = await db.execute(
+        select(User)
+        .join(Installation, Installation.touch_id_user_id == User.id)
+        .where(Installation.id == INSTALLATION_ROW_ID, User.is_active)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _set_touch_id_user(db: AsyncSession, user: User, *, enabled: bool) -> None:
+    await lock_installation_row(db)
+    row = await db.get(Installation, INSTALLATION_ROW_ID)
+    if row is None:
+        row = Installation(id=INSTALLATION_ROW_ID)
+        db.add(row)
+    row.touch_id_user_id = user.id if enabled else None
+    await append_auth_event(
+        db,
+        user_id=user.id,
+        action="touch_id_enabled" if enabled else "touch_id_disabled",
+        status=AuditStatus.approved,
+        endpoint="/api/auth/touch-id",
+    )
+    await db.flush()
+
+
+@router.get("/touch-id", response_model=TouchIdStatus)
+async def touch_id_status(
+    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+) -> TouchIdStatus:
+    """Whether to offer Touch ID on the sign-in page and in Settings."""
+    if not _from_this_mac(request) or not touch_id.available():
+        return TouchIdStatus(available=False, enabled=False)
+    return TouchIdStatus(available=True, enabled=await _touch_id_user(db) is not None)
+
+
+@router.put("/touch-id", status_code=status.HTTP_204_NO_CONTENT)
+async def enable_touch_id(
+    body: TouchIdEnableRequest,
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> None:
+    """Let this Mac's Touch ID sign in to the owner's account.
+
+    Asks for the password: a stolen token must not be able to add a way in
+    that outlives it.
+    """
+    await _require_current_password(
+        current_user, body.current_password, detail="Current password is incorrect"
+    )
+    await _set_touch_id_user(db, current_user, enabled=True)
+
+
+@router.delete("/touch-id", status_code=status.HTTP_204_NO_CONTENT)
+async def disable_touch_id(
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> None:
+    await _set_touch_id_user(db, current_user, enabled=False)
+
+
+@router.post("/touch-id/login", response_model=TokenResponse)
+async def login_with_touch_id(
+    request: Request, db: AsyncSession = Depends(get_db, scope="function")
+) -> dict:
+    """Sign in with a fingerprint on the Mac Crawler runs on."""
+    if not _from_this_mac(request) or await _touch_id_user(db) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Touch ID sign-in is off. Sign in with your password.",
+        )
+    # The prompt can stay up for a minute: don't hold a database connection.
+    await db.commit()
+    try:
+        confirmed = await touch_id.confirm("sign in to Crawler AI")
+    except touch_id.PromptBusy:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A Touch ID prompt is already open on this Mac.",
+        ) from None
+
+    # Read again: it may have been turned off while the prompt was up.
+    user = await _touch_id_user(db)
+    if user is None or not confirmed:
+        if user is not None:
+            await _record_auth_event(
+                db,
+                user=user,
+                action="login_failed",
+                auth_status=AuditStatus.blocked,
+                endpoint="/api/auth/touch-id/login",
+                reason="Touch ID not confirmed",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Touch ID didn't confirm it's you. Try again, or use your password.",
+        )
+    await append_auth_event(
+        db,
+        user_id=user.id,
+        action="login",
+        status=AuditStatus.approved,
+        endpoint="/api/auth/touch-id/login",
+        reason="Touch ID",
+    )
+    return _new_session(user)
 
 
 @router.post("/refresh", response_model=TokenResponse)

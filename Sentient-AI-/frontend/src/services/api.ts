@@ -47,6 +47,7 @@ import type {
   UsageSummary,
   CapabilityStatus,
   SetupStatus,
+  TouchIdStatus,
   SetupProviders,
   ProviderChoice,
   VaultItemView,
@@ -66,6 +67,7 @@ const API_BASE = "/api";
 const AUTH_EXEMPT_FROM_REDIRECT = new Set<string>([
   "/auth/login",
   "/auth/register",
+  "/auth/touch-id/login",
 ]);
 
 export class ApiError extends Error {
@@ -290,6 +292,29 @@ export async function login(credentials: LoginCredentials): Promise<AuthResponse
   localStorage.setItem("auth_token", data.access_token);
   clearMeCache();
   return data;
+}
+
+export async function getTouchIdStatus(): Promise<TouchIdStatus> {
+  return request<TouchIdStatus>("/auth/touch-id");
+}
+
+/** Shows macOS's Touch ID prompt; answers once a finger is accepted or refused. */
+export async function loginWithTouchId(): Promise<AuthResponse> {
+  const data = await request<AuthResponse>("/auth/touch-id/login", { method: "POST" });
+  localStorage.setItem("auth_token", data.access_token);
+  clearMeCache();
+  return data;
+}
+
+export async function enableTouchId(currentPassword: string): Promise<void> {
+  return request<void>("/auth/touch-id", {
+    method: "PUT",
+    body: JSON.stringify({ current_password: currentPassword }),
+  });
+}
+
+export async function disableTouchId(): Promise<void> {
+  return request<void>("/auth/touch-id", { method: "DELETE" });
 }
 
 export async function register(data: RegisterData): Promise<AuthResponse> {
@@ -1614,7 +1639,7 @@ export async function forgetFileCheck(checkId: string): Promise<void> {
 
 // Automations page: scheduled tasks, reminders and triggers. A refusal (the switch is off, a
 // rule, a taken label) arrives as an ApiError whose message says why.
-import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem } from "@/types";
+import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem, WebhookToken } from "@/types";
 
 export async function listSchedules(): Promise<ScheduleList> {
   return request<ScheduleList>("/schedules");
@@ -1684,4 +1709,13 @@ export async function updateSkill(
 
 export async function deleteSkill(id: string): Promise<void> {
   return request<void>(`/skills/${id}`, { method: "DELETE" });
+}
+
+/** Turn a task's webhook on, or make a new token (the old one stops working). Shown once. */
+export async function enableWebhook(id: string): Promise<WebhookToken> {
+  return request<WebhookToken>(`/schedules/${id}/webhook`, { method: "POST" });
+}
+
+export async function disableWebhook(id: string): Promise<void> {
+  return request<void>(`/schedules/${id}/webhook`, { method: "DELETE" });
 }

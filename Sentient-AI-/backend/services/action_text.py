@@ -707,6 +707,15 @@ def _schedule_when(a: _Args) -> str:
         when = f"every weekday{at}"
     elif freq == "weekly":
         when = f"every {_and(days)}{at}" if days else f"every week{at}"
+    elif freq == "interval":
+        # Left out, a heartbeat runs hourly (recurrence.HEARTBEAT_MINUTES).
+        minutes = a.number("every_minutes") or 60
+        until = a.text("until")
+        when = f"every {int(minutes)} minutes" if minutes and minutes == int(minutes) else "regularly"
+        if time_text:
+            when += f" from {_time_of_day(time_text)}" + (f" to {_time_of_day(until)}" if until else "")
+    elif freq == "event":
+        when = "when a webhook or hook fires it"
     elif freq == "monthly":
         day = a.number("day_of_month")
         if day == -1:
@@ -1889,6 +1898,10 @@ _SCHEDULE_LABELS = {
     "days": "Days",
     "day_of_month": "Day of the month",
     "date": "Date",
+    "every_minutes": "Every (minutes)",
+    "until": "Until",
+    "quiet": "Only tells you when something needs you",
+    "hooks": "Also runs when",
     "tools": "Can look at",
     "write_tools": "Asks you before",
     "timezone": "Time zone",
@@ -2770,6 +2783,8 @@ _SCHEDULE_VALUES = {
         "weekdays": "Weekdays",
         "weekly": "Every week",
         "monthly": "Every month",
+        "interval": "Every few minutes",
+        "event": "Only when triggered",
     },
     "days": dict(_DAY_NAMES),
     "sections": {

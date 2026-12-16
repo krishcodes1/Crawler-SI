@@ -146,6 +146,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # top10:scheduler_briefing
     await app.state.schedules.start()
+    # Tasks that hook "crawler.started" run once now (in the background, under
+    # the same switch, budget and fence as any scheduled run).
+    app.state.startup_hooks = asyncio.create_task(app.state.schedules.fire_hooks("crawler.started"))
     # Errand runs; nothing runs while errand_runs is off.
     await app.state.errands.start()
     # Errands from calendar notes; nothing is read while calendar_errands is off.
@@ -1227,8 +1230,10 @@ app.include_router(files_routes.router, prefix="/api")
 
 # top10:scheduler_briefing
 from api.routes import schedules as schedules_routes
+from api.routes import webhooks as webhooks_routes
 
 app.include_router(schedules_routes.router, prefix="/api")
+app.include_router(webhooks_routes.router, prefix="/api")
 
 # top10:tutor_mode
 from api.routes import tutor as tutor_routes  # noqa: E402

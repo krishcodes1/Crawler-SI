@@ -133,6 +133,10 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     # Signing in and (when the owner opened it) registering.
     ("POST", "/api/auth/register"),
     ("POST", "/api/auth/login"),
+    # Signing in with this Mac's Touch ID, and whether to offer it. Both
+    # answer only the Mac itself (tests/test_touch_id.py).
+    ("GET", "/api/auth/touch-id"),
+    ("POST", "/api/auth/touch-id/login"),
     # The provider sends the browser back here; the flow's state is checked.
     ("GET", "/api/oauth/callback/{provider}"),
     # The first-run wizard: its status, and the owner step (409 as soon as
@@ -142,6 +146,9 @@ PUBLIC_ROUTES: set[tuple[str, str]] = {
     # top10:flashcards_quizzes: the one-time deck download link; anything
     # but a live token is a 404.
     ("GET", "/api/study/export"),
+    # A scheduled task's webhook: called by outside services with the task's
+    # own token (sha256 compared in constant time); anything else is a 404.
+    ("POST", "/api/webhooks/{task_id}"),
 }
 
 

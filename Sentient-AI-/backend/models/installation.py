@@ -64,6 +64,8 @@ class Installation(Base):
     allow_registration: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # The account this Mac's Touch ID signs in to; null = off. Migration 0037.
+    touch_id_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid(), nullable=True)
     setup_completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

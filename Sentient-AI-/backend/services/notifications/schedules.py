@@ -21,6 +21,24 @@ storm of missed ones. It is built on the shared sweeper design
   message;
 - one audit row per run, holding ids, statuses, costs and tool names only;
   logs hold exception types only.
+
+A task can also be fired off the clock (``fire``): by its webhook
+(api/routes/webhooks.py, after the token check) or by a hook, a Crawler event
+it listed ("crawler.started" at startup, "task.finished:<id>" after another
+task's scheduled run). Such a run is the same fenced run under the same gates
+and budget, at most once a minute per task and source, and the event's data
+reaches the model only as untrusted seed data. A run a hook fired never fires
+hooks itself, so tasks cannot chain in a loop. A fired run's ledger row is
+opened at once, so the webhook answers with its id; a webhook call that
+repeats an Idempotency-Key the task admitted in the last 24 hours gets that
+run back instead of a new one.
+
+Any run here whose reply is only the quiet token (``runner.QUIET_OK``,
+reasoning before ``</think>`` ignored) is stored and delivered nowhere. A
+quiet task (a heartbeat) is asked to answer it when nothing needs the owner,
+and skips (never queues) its clock run while the owner has a turn in flight
+(``services.agent.cancel.busy``). Quiet runs still count toward the budget
+and the runs-per-day cap: each is a model call.
 """
 
 from __future__ import annotations
@@ -36,6 +54,8 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from services.agent import cancel as agent_cancel
+from services.agent.unattended import SeedResult
 from services.automation.conversations import (
     add_message,
     conversation_title,
@@ -46,6 +66,7 @@ from services.automation.delivery import Sender, compose, deliver
 from services.automation.ledger import AutomationLedger
 from services.automation.runner import (
     FAILED_STATUSES,
+    QUIET_RULE,
     UnattendedOutcome,
     UnattendedRequest,
 )
@@ -74,6 +95,13 @@ QUEUE_WAIT_SECONDS = 300.0
 LATE_GRACE_MINUTES = 180
 ERROR_LIMIT = 5
 RUN_NOW_COOLDOWN_SECONDS = 300
+# A webhook or hook fires one task at most this often (the daily budget and
+# runs-per-day cap still apply on top).
+FIRE_COOLDOWN_SECONDS = 60
+# How long a webhook's Idempotency-Key keeps answering with the run it admitted.
+IDEMPOTENCY_SECONDS = 24 * 60 * 60
+# How much of a finished run's reply a task.finished hook hands on.
+HOOK_REPLY_CHARS = 2000
 CLAIM_SCAN_LIMIT = 50
 CLAIM_SCAN_PAGES = 10
 PRUNE_EVERY = timedelta(days=1)
@@ -113,6 +141,10 @@ class _Claim:
     conversation_id: Optional[uuid.UUID]
     scheduled_for: datetime
     trigger: str = "schedule"
+    # A webhook's or hook's data, handed to the run as untrusted data.
+    seed: tuple[SeedResult, ...] = ()
+    # The ledger row ``fire`` already opened (its id went to the caller).
+    run_id: Optional[str] = None
 
     @property
     def origin(self) -> str:
@@ -184,6 +216,8 @@ class ScheduleService:
         self._running: dict[asyncio.Task[None], _Claim] = {}
         self._run_ids: dict[asyncio.Task[None], str] = {}
         self._run_now_at: dict[str, float] = {}
+        # (task id, Idempotency-Key) -> (run id, monotonic time admitted).
+        self._idempotent: dict[tuple[str, str], tuple[str, float]] = {}
         self._last_prune: Optional[datetime] = None
         self._sweeper = SweepLoop(
             name="schedule", interval_seconds=interval_seconds, sweep=self.sweep_once
@@ -359,6 +393,9 @@ class ScheduleService:
     def _spawn(self, item: _Claim) -> None:
         task = asyncio.create_task(self._run_claim(item), name=f"schedule-run-{str(item.id)[:8]}")
         self._running[task] = item
+        if item.run_id is not None:
+            # A run fire() opened is recorded as stopped even if stopped early.
+            self._run_ids[task] = item.run_id
 
         def forget(done: asyncio.Task[None]) -> None:
             self._running.pop(done, None)
@@ -399,8 +436,9 @@ class ScheduleService:
             logger.warning("schedule_stop_not_recorded", error_type=type(exc).__name__)
 
     async def _skip(self, item: _Claim, status: str) -> Optional[str]:
-        """Record an occurrence that did not run (late, gate off)."""
-        run_id = await self._ledger.start_run(
+        """Record an occurrence that did not run (late, gate off, a
+        heartbeat while the owner is busy)."""
+        run_id = item.run_id or await self._ledger.start_run(
             item.user_id,
             item.origin,
             item.trigger,
@@ -423,7 +461,12 @@ class ScheduleService:
         if not await self._gate_on(item.kind, item.options):
             await self._skip(item, "skipped_gate")
             return
-        run_id = await self._ledger.start_run(
+        if item.trigger == "schedule" and item.options.get("quiet") and agent_cancel.busy(str(item.user_id)):
+            # A heartbeat runs only while the owner is idle: this one is
+            # skipped (not queued, no notice); the next one runs as usual.
+            await self._skip(item, "skipped_busy")
+            return
+        run_id = item.run_id or await self._ledger.start_run(
             item.user_id, item.origin, item.trigger, task_id=item.id, scheduled_for=item.scheduled_for
         )
         if run_id is None:
@@ -462,8 +505,8 @@ class ScheduleService:
             await self._audit(item, "skipped", {"run_id": run_id, "status": "skipped_busy"})
             await self._busy_notice(item)
             return
-        delivered = await self._deliver(item, outcome)
-        if outcome.conversation_id:
+        delivered = () if outcome.quiet else await self._deliver(item, outcome)
+        if outcome.conversation_id and not outcome.quiet:
             delivered = (*delivered, "web")
         await self._ledger.finish_run(
             run_id,
@@ -487,19 +530,36 @@ class ScheduleService:
                 "cost_usd": round(float(outcome.cost_usd or 0.0), 6),
                 "cards": outcome.cards,
                 "tools": self._tool_names(item),
+                "quiet": outcome.quiet,
             },
         )
+        if item.kind == "prompt" and item.trigger != "hook" and not outcome.quiet:
+            await self.fire_hooks(
+                f"task.finished:{item.id}",
+                user_id=item.user_id,
+                data={
+                    "event": "task.finished",
+                    "task": item.label,
+                    "status": outcome.status,
+                    "reply": (outcome.reply or "")[:HOOK_REPLY_CHARS],
+                },
+            )
 
     async def _execute(self, item: _Claim, run_id: str, now: datetime) -> Optional[UnattendedOutcome]:
         if item.kind == "prompt":
             if self.runner is None:
                 return UnattendedOutcome(status="failed", run_id=run_id)
+            quiet = bool(item.options.get("quiet"))
             return await self.runner.run(
                 UnattendedRequest(
                     user_id=str(item.user_id),
                     origin=item.origin,
                     label=item.label,
-                    prompt=item.prompt or "",
+                    prompt=(item.prompt or "") + (QUIET_RULE if quiet else ""),
+                    # Every run drops a reply that is only the quiet token,
+                    # a heartbeat's or not.
+                    quiet=True,
+                    seed_results=item.seed,
                     reads=tuple(item.options.get("tools") or ()),
                     writes=tuple(item.options.get("write_tools") or ()),
                     conversation_id=str(item.conversation_id) if item.conversation_id else None,
@@ -814,6 +874,94 @@ class ScheduleService:
         now = self._clock().replace(microsecond=0)
         self._spawn(replace(_claim_of(row, now, "manual"), scheduled_for=now))
         return {"ok": True, "started": True, "task_id": key, "label": row.label}
+
+    # -- webhooks and hooks -------------------------------------------------------
+
+    async def fire(
+        self,
+        task_id: Any,
+        *,
+        trigger: str,
+        data: Mapping[str, Any],
+        idempotency_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Run one active prompt task now because its webhook or a hook
+        fired (*trigger* "webhook" or "hook"), with *data* as the run's
+        untrusted seed. The caller has already proven the right to fire it
+        (the webhook token, or the task's own hook list). The run's ledger
+        row is opened before this returns, with its id as ``run_id``; an
+        *idempotency_key* this task admitted in the last 24 hours returns
+        that run (``replayed``) and starts nothing."""
+        from models.scheduled_task import ScheduledTask
+
+        try:
+            target = uuid.UUID(str(task_id))
+        except (TypeError, ValueError):
+            return {"ok": False, "not_found": True}
+        async with self._session_factory() as session:
+            row = await session.get(ScheduledTask, target)
+        if row is None or row.kind != "prompt" or row.status != "active":
+            return {"ok": False, "not_found": True}
+        if not await self._gate_on(row.kind, {}):
+            return {"ok": False, "capability_off": True}
+        mono = time.monotonic()
+        # No await from here to the reservation below, so a duplicate sent
+        # at the same moment gets the same run.
+        # ponytail: in-process like the cooldowns; a restart forgets the keys.
+        self._idempotent = {k: v for k, v in self._idempotent.items() if mono - v[1] < IDEMPOTENCY_SECONDS}
+        seen = self._idempotent.get((str(target), idempotency_key)) if idempotency_key else None
+        if seen is not None:
+            return {"ok": True, "replayed": True, "task_id": str(target), "run_id": seen[0]}
+        key = f"{trigger}:{target}"
+        last = self._run_now_at.get(key)
+        if last is not None and mono - last < FIRE_COOLDOWN_SECONDS:
+            return {"ok": False, "rate_limited": True}
+        self._run_now_at[key] = mono
+        run_id = str(uuid.uuid4())
+        if idempotency_key:
+            self._idempotent[(str(target), idempotency_key)] = (run_id, mono)
+        claim = replace(
+            _claim_of(row, self._clock(), trigger),
+            seed=(SeedResult(f"{trigger}.event", dict(data)),),
+            run_id=run_id,
+        )
+        opened = await self._ledger.start_run(
+            claim.user_id, claim.origin, trigger, task_id=target, scheduled_for=claim.scheduled_for, run_id=run_id
+        )
+        if opened is None:
+            # This instant already has a run (a hook and a webhook at once).
+            self._idempotent.pop((str(target), idempotency_key or ""), None)
+            return {"ok": False, "rate_limited": True}
+        self._spawn(claim)
+        return {"ok": True, "started": True, "task_id": str(target), "run_id": run_id}
+
+    async def fire_hooks(
+        self, event: str, *, user_id: Any = None, data: Optional[Mapping[str, Any]] = None
+    ) -> int:
+        """Fire every active prompt task (of *user_id*, when given) that lists
+        *event* in its hooks. Returns how many started; never raises."""
+        from models.scheduled_task import ScheduledTask
+
+        try:
+            query = select(ScheduledTask.id, ScheduledTask.options).where(
+                ScheduledTask.kind == "prompt", ScheduledTask.status == "active"
+            )
+            if user_id is not None:
+                query = query.where(ScheduledTask.user_id == uuid.UUID(str(user_id)))
+            async with self._session_factory() as session:
+                rows = (await session.execute(query)).all()
+            # ponytail: hooks are matched in Python over the active tasks (10 per user max).
+            hooked = [
+                r.id for r in rows if isinstance(r.options, dict) and event in (r.options.get("hooks") or ())
+            ]
+            started = 0
+            for task_id in hooked:
+                result = await self.fire(task_id, trigger="hook", data=data or {"event": event})
+                started += 1 if result.get("ok") else 0
+            return started
+        except Exception as exc:
+            logger.warning("schedule_hooks_failed", error_type=type(exc).__name__)
+            return 0
 
     # -- nudges (NudgeScheduler) -------------------------------------------------
 

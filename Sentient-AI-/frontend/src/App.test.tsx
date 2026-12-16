@@ -13,6 +13,7 @@ import type { SetupStatus } from "@/types";
 
 vi.mock("@/services/api", () => ({
   getSetupStatus: vi.fn(),
+  getTouchIdStatus: vi.fn(async () => ({ available: false, enabled: false })),
   login: vi.fn(),
   register: vi.fn(),
 }));

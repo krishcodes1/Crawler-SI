@@ -1,6 +1,7 @@
 /**
  * Sign-in / create-account page, with a password reveal, a link to /setup while setup is still
- * in progress, and a plain hint in place of "Create one" while new accounts are off.
+ * in progress, and a plain hint in place of "Create one" while new accounts are off. On the Mac
+ * Crawler runs on it also offers Touch ID, once the owner has turned that on in Settings.
  *
  * Why it exists: It is the only app route reachable without a session; it asks the setup status so
  * it never offers a "Create one" link that would 403.
@@ -8,8 +9,16 @@
 
 import { useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Eye, EyeOff, HardDrive, Server } from "lucide-react";
-import { ApiError, getSetupStatus, login, register } from "@/services/api";
+import { ArrowRight, Eye, EyeOff, Fingerprint, HardDrive, Server } from "lucide-react";
+import { secondaryCls, secondaryStyle } from "@/components/formStyles";
+import {
+  ApiError,
+  getSetupStatus,
+  getTouchIdStatus,
+  login,
+  loginWithTouchId,
+  register,
+} from "@/services/api";
 import Brand, { Wordmark } from "@/components/Brand";
 import ThemeToggle from "@/components/ThemeToggle";
 import type { SetupStatus } from "@/types";
@@ -32,6 +41,7 @@ export default function Login() {
   // /auth/register answered 403 after setup was complete: the owner closed
   // sign-up after this page loaded.
   const [registerRefused, setRegisterRefused] = useState(false);
+  const [touchId, setTouchId] = useState(false);
   const nameId = useId();
   const emailId = useId();
   const passwordId = useId();
@@ -50,6 +60,13 @@ export default function Login() {
       .catch(() => {
         // Status unknown: fail open, like SetupGate does, and keep the
         // ordinary sign-in/register toggle below.
+      });
+    getTouchIdStatus()
+      .then((s) => {
+        if (!cancelled) setTouchId(s.enabled);
+      })
+      .catch(() => {
+        // The password form is always there.
       });
     return () => {
       cancelled = true;
@@ -90,6 +107,19 @@ export default function Login() {
       } else {
         setError((err as Error).message || "Authentication failed");
       }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleTouchId = async () => {
+    setError("");
+    setLoading(true);
+    try {
+      await loginWithTouchId();
+      navigate("/");
+    } catch (err) {
+      setError((err as Error).message || "Authentication failed");
     } finally {
       setLoading(false);
     }
@@ -169,6 +199,18 @@ export default function Login() {
             >
               {error}
             </div>
+          )}
+
+          {touchId && !registering && (
+            <button
+              type="button"
+              onClick={handleTouchId}
+              disabled={loading}
+              className={`${secondaryCls} w-full mb-4`}
+              style={secondaryStyle}
+            >
+              <Fingerprint size={18} aria-hidden /> Sign in with Touch ID
+            </button>
           )}
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-3.5">

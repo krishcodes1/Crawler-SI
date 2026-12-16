@@ -1,5 +1,8 @@
 """Parses a scheduled task's recurrence (once, daily, weekdays, weekly or
-monthly at a local HH:MM), finds its next occurrence in a time zone, and says
+monthly at a local HH:MM; "interval", every N minutes inside a daily local
+window, which a heartbeat uses (start inclusive, end exclusive, across
+midnight when it ends earlier: 22:00 to 06:00); "event", never on a clock, only when a
+webhook or hook fires it), finds its next occurrence in a time zone, and says
 it in plain words.
 
 Why it exists: the toolkit validates a new task with it, the sweeper moves a
@@ -26,7 +29,18 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-FREQS = ("once", "daily", "weekdays", "weekly", "monthly")
+FREQS = ("once", "daily", "weekdays", "weekly", "monthly", "interval", "event")
+# An interval task runs at most this often (each run is a model call under
+# the shared unattended budget) and at least daily.
+INTERVAL_MINUTES = (15, 1440)
+# A heartbeat's default: 08:00 to 22:00 hourly is 14 runs, inside the default
+# 24 runs a day (services/capabilities/scheduled_tasks.py); every 30 minutes
+# would be 28.
+HEARTBEAT_MINUTES = 60
+_DAY_MINUTES = 24 * 60
+# An "event" task's next_run_at: never due, and still a datetime every zone
+# can convert (year 9999 overflows east of UTC).
+NEVER = datetime(9000, 1, 1, tzinfo=timezone.utc)
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _LONG_DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _SHORT_DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -39,7 +53,7 @@ ONCE_HORIZON_DAYS = 365
 _SEARCH_DAYS = ONCE_HORIZON_DAYS + 40
 _TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_RECURRENCE_KEYS = frozenset({"freq", "time", "days", "day_of_month", "date"})
+_RECURRENCE_KEYS = frozenset({"freq", "time", "days", "day_of_month", "date", "every_minutes", "until"})
 
 
 @dataclass(frozen=True)
@@ -47,7 +61,10 @@ class Recurrence:
     """One validated rule. ``days`` are weekday numbers (0 = Monday, weekly
     only); ``day_of_month`` is 1-31 or -1 for the last day (monthly only;
     29-31 run on the last day of a shorter month); ``on_date`` is the local
-    date of a once task."""
+    date of a once task. An interval task runs every ``every_minutes`` from
+    ``hour``:``minute`` until ``until`` (minutes after local midnight,
+    exclusive; earlier than the start: the next morning; None: the end of
+    the day), every day."""
 
     freq: str
     hour: int
@@ -55,6 +72,8 @@ class Recurrence:
     days: tuple[int, ...] = ()
     day_of_month: Optional[int] = None
     on_date: Optional[date] = None
+    every_minutes: Optional[int] = None
+    until: Optional[int] = None
 
     @property
     def time(self) -> str:
@@ -63,7 +82,13 @@ class Recurrence:
     def to_dict(self) -> dict[str, Any]:
         """The JSON stored in ``scheduled_tasks.recurrence`` (and shown on
         cards): only the keys this frequency uses."""
+        if self.freq == "event":
+            return {"freq": "event"}
         out: dict[str, Any] = {"freq": self.freq, "time": self.time}
+        if self.freq == "interval":
+            out["every_minutes"] = self.every_minutes
+            if self.until is not None:
+                out["until"] = f"{self.until // 60:02d}:{self.until % 60:02d}"
         if self.freq == "weekly":
             out["days"] = [DAY_NAMES[d] for d in self.days]
         if self.freq == "monthly":
@@ -132,8 +157,12 @@ def parse_recurrence(
     ``check_date`` False (a stored row) the date is only parsed."""
     freq = params.get("freq")
     if not isinstance(freq, str) or freq.strip().lower() not in FREQS:
-        return None, "'freq' must be one of: once, daily, weekdays, weekly, monthly."
+        return None, "'freq' must be one of: " + ", ".join(FREQS) + "."
     freq = freq.strip().lower()
+    if freq in ("interval", "event"):
+        return _parse_loose(freq, params)
+    if params.get("every_minutes") is not None or params.get("until") is not None:
+        return None, "'every_minutes' and 'until' are only for an interval task."
     clock, err = _parse_time(params.get("time"))
     if err or clock is None:
         return None, err
@@ -185,6 +214,39 @@ def parse_recurrence(
     )
 
 
+def _parse_loose(freq: str, params: Mapping[str, Any]) -> tuple[Optional[Recurrence], Optional[str]]:
+    """An interval rule (every_minutes, an optional window from 'time' to
+    'until') or an event rule (no keys at all)."""
+    for key in ("days", "day_of_month", "date"):
+        if params.get(key) not in (None, [], ()):
+            return None, f"'{key}' is not used by an {freq} task."
+    if freq == "event":
+        if any(params.get(k) is not None for k in ("time", "every_minutes", "until")):
+            return None, "An event task runs only when a webhook or hook fires it; leave the time out."
+        return Recurrence(freq="event", hour=0, minute=0), None
+    low, high = INTERVAL_MINUTES
+    every = params.get("every_minutes")
+    if every is None:
+        every = HEARTBEAT_MINUTES
+    if isinstance(every, float) and every.is_integer():
+        every = int(every)
+    if isinstance(every, bool) or not isinstance(every, int) or not low <= every <= high:
+        return None, f"'every_minutes' must be a whole number from {low} to {high}."
+    start, err = _parse_time(params.get("time")) if params.get("time") is not None else ((0, 0), None)
+    if err or start is None:
+        return None, err
+    until: Optional[int] = None
+    if params.get("until") is not None:
+        end, err = _parse_time(params.get("until"))
+        if err or end is None:
+            return None, (err or "").replace("'time'", "'until'")
+        until = end[0] * 60 + end[1]
+        # Earlier than 'time' is an overnight window (22:00 to 06:00).
+        if until == start[0] * 60 + start[1]:
+            return None, "'until' must be a different time from 'time'."
+    return Recurrence(freq="interval", hour=start[0], minute=start[1], every_minutes=every, until=until), None
+
+
 def recurrence_from_stored(stored: Any) -> Optional[Recurrence]:
     """The rule a stored row holds, or None when it is not a valid one (a
     corrupted row is never run). A once date is not checked against today
@@ -230,7 +292,24 @@ def next_after(rule: Recurrence, tz: ZoneInfo, after_utc: datetime) -> Optional[
     has passed)."""
     if after_utc.tzinfo is None:
         after_utc = after_utc.replace(tzinfo=timezone.utc)
+    if rule.freq == "event":
+        return NEVER
     start = after_utc.astimezone(tz).date() - timedelta(days=1)
+    if rule.freq == "interval":
+        step = rule.every_minutes or INTERVAL_MINUTES[1]
+        first = rule.hour * 60 + rule.minute
+        # From 'time' (inclusive) to 'until' (exclusive), past midnight into
+        # the next local day when 'until' is earlier; the search starts a day
+        # back, so a window opened yesterday evening is found.
+        length = (rule.until - first) % _DAY_MINUTES if rule.until is not None else _DAY_MINUTES - first
+        for offset in range(4):
+            day = start + timedelta(days=offset)
+            for minutes in range(first, first + length, step):
+                later, of_day = divmod(minutes, _DAY_MINUTES)
+                instant = local_instant(day + timedelta(days=later), of_day // 60, of_day % 60, tz)
+                if instant > after_utc:
+                    return instant
+        return None
     for offset in range(_SEARCH_DAYS):
         day = start + timedelta(days=offset)
         if rule.freq == "once" and rule.on_date is not None and day > rule.on_date:
@@ -296,6 +375,8 @@ def phrase(rule: Recurrence) -> str:
     """The rule as the middle of a sentence: "every weekday at 8:00 AM",
     "on the 15th of every month at 9:00 AM", "once on Tuesday, Oct 20,
     2026 at 2:30 PM"."""
+    if rule.freq in ("interval", "event"):
+        return _loose_words(rule)
     at = f"at {clock(rule.hour, rule.minute)}"
     if rule.freq == "daily":
         return f"every day {at}"
@@ -312,11 +393,27 @@ def phrase(rule: Recurrence) -> str:
     return at
 
 
+def _loose_words(rule: Recurrence) -> str:
+    """"every 30 minutes from 8:00 AM to 10:00 PM", "when a webhook or hook
+    fires it"."""
+    if rule.freq == "event":
+        return "when a webhook or hook fires it"
+    words = every_words(rule.every_minutes)
+    if rule.until is not None:
+        return f"{words} from {clock(rule.hour, rule.minute)} to {clock(rule.until // 60, rule.until % 60)}"
+    if rule.hour or rule.minute:
+        return f"{words} from {clock(rule.hour, rule.minute)}"
+    return words
+
+
 def describe(rule: Recurrence) -> str:
     """The rule in a few words for lists (schedule.list, the schedules page,
     /schedules in Telegram and Slack): "Weekdays at 8:00 AM", "Mon and Wed
     at 6:00 PM", "The 15th of each month at 9:00 AM", "Once on Fri, Oct 2,
     2026 at 6:00 AM"."""
+    if rule.freq in ("interval", "event"):
+        words = _loose_words(rule)
+        return words[:1].upper() + words[1:]
     at = f"at {clock(rule.hour, rule.minute)}"
     if rule.freq == "daily":
         return f"Every day {at}"

@@ -163,7 +163,12 @@ class RateLimitMiddleware:
     # Credential endpoints get a separate, much smaller bucket so login
     # brute-forcing is throttled long before the general API limit. The
     # wizard's owner step creates an account too, so it shares the bucket.
-    AUTH_PATHS = ("/api/auth/login", "/api/auth/register", "/api/setup/owner")
+    AUTH_PATHS = (
+        "/api/auth/login",
+        "/api/auth/touch-id/login",
+        "/api/auth/register",
+        "/api/setup/owner",
+    )
     # Matched by prefix (one per provider): unauthenticated like login.
     AUTH_PATH_PREFIXES = (OAUTH_CALLBACK_PREFIX,)
 

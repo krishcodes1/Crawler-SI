@@ -103,18 +103,20 @@ class AutomationLedger:
         task_id: Any = None,
         scheduled_for: Optional[datetime] = None,
         status: str = "running",
+        run_id: Any = None,
     ) -> Optional[str]:
         """Open the run of one occurrence and return its id, or None when
         that occurrence already has a row (another worker, or a restart,
         got there first). ``status`` is "running", or a skipped status for
-        an occurrence recorded without running."""
+        an occurrence recorded without running; ``run_id`` is the id to use
+        when the caller already handed it out (a webhook's answer)."""
         from models.scheduled_task import AutomationRun
 
         owner = _uuid(user_id)
         if owner is None:
             return None
         row = AutomationRun(
-            id=uuid.uuid4(),
+            id=_uuid(run_id) or uuid.uuid4(),
             user_id=owner,
             origin=origin[:64],
             task_id=_uuid(task_id) if task_id is not None else None,

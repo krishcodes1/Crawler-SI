@@ -619,6 +619,13 @@ async fn install_status<R: Runtime>(app: AppHandle<R>) -> Result<PhaseEvent, Str
 /// command can deadlock on Windows.
 #[tauri::command(rename_all = "snake_case")]
 async fn open_crawler<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    // A window opened before the stack answers stays blank: the page never retries, and
+    // opening it again only brings the blank window forward.
+    if !windows::crawler_is_up() {
+        return Err(
+            "it isn’t running yet. Wait for the status to say Running, then try again".into(),
+        );
+    }
     windows::open_crawler_window(&app).map_err(|e| e.to_string())
 }
 

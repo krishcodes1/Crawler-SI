@@ -1,6 +1,6 @@
 """Tests for how app-event triggers are declared and wired: the two
-capabilities ("event_triggers": off by default, available only with Telegram
-or Slack to deliver; "trigger_runs": off by default, high risk, gating an
+capabilities ("event_triggers": off by default, available with or without
+Telegram or Slack, since results show in the app; "trigger_runs": off by default, high risk, gating an
 argument and blocked while "event_triggers" is off), the family's offer
 (every change a card under every account default, reads auto), the
 /api/triggers routes (owner-scoped, audited, a foreign id is a 404), and
@@ -31,19 +31,20 @@ def ctx(**facts) -> ReportContext:
     return ReportContext(in_container=True, platform="linux", telegram_configured=True, browser_installed=False, **facts)
 
 
-def test_event_triggers_needs_a_chat_channel_to_deliver():
+def test_event_triggers_needs_no_chat_channel():
     cap = registry.get("event_triggers")
     assert cap.label == "Tell me when something happens in my apps"
     assert cap.tools == ("triggers.",) and cap.default_enabled is False and cap.risk == "medium"
     assert cap.description.startswith("Check your connected apps on a schedule")
+    assert "tell you in Crawler" in cap.description
     assert cap.when_denied == (
         "Alerts from your apps are turned off. You can turn on 'Tell me when something happens "
         "in my apps' in Settings → Permissions."
     )
     assert cap.availability(ctx(telegram_enabled=True)).available is True
     assert cap.availability(ctx(slack_configured=True)).available is True
-    none = cap.availability(ctx())
-    assert none.available is False and none.reason.startswith("Trigger alerts go out over Telegram or Slack")
+    # No channel linked: what a trigger finds shows in the app and the buddy.
+    assert cap.availability(ctx()).available is True
     for name in ("triggers.create", "triggers.list", "triggers.history", "triggers.update", "triggers.delete"):
         assert registry.capability_for_tool(name) is cap
 
@@ -58,7 +59,10 @@ def test_trigger_runs_gates_an_argument_and_needs_event_triggers():
     assert statuses["trigger_runs"].effective == "blocked"
     both = registry.enabled_keys({"trigger_runs": True, "event_triggers": True}, ctx(telegram_enabled=True))
     assert {"trigger_runs", "event_triggers"} <= both
-    assert "trigger_runs" not in registry.enabled_keys({"trigger_runs": True, "event_triggers": True}, ctx())
+    assert {"trigger_runs", "event_triggers"} <= registry.enabled_keys(
+        {"trigger_runs": True, "event_triggers": True}, ctx()
+    )
+    assert "trigger_runs" not in registry.enabled_keys({"trigger_runs": True}, ctx())
 
 
 def test_the_family_is_offered_only_when_on_and_every_change_is_a_card():

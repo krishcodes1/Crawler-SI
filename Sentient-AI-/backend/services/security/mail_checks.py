@@ -453,6 +453,34 @@ def _dmarc_ok(auth: Mapping[str, Any]) -> bool:
     return auth.get("dmarc") == "pass" or auth.get("compauth") == "pass"
 
 
+def authenticated_sender(facts: Mapping[str, Any]) -> str:
+    """The From address of one email when its receiving provider vouched for
+    it, else "". The email autopilot (services/imessage/autopilot.py) acts on
+    a request only from this address: a From header alone can be forged.
+
+    Vouched: the provider's own topmost Authentication-Results (mail_facts
+    never reads a lower copy) says DMARC passed, or a DKIM signature passed
+    whose d= is aligned with the From's domain (same registrable domain,
+    DMARC's relaxed alignment); the From reads one way and is the domain the
+    provider checked (``_from_domains``); and a Reply-To, if any, is that same
+    address, since a reply goes to Reply-To. SPF alone never counts: it
+    vouches for the envelope sender, not the From a person sees."""
+    auth = _map(facts.get("auth"))
+    address = _str(_map(facts.get("from")).get("address"), 320).strip().lower()
+    domain, _checked, unreadable = _from_domains(facts)
+    if not address or not domain or unreadable or auth.get("source") != "authentication-results":
+        return ""
+    signed = {_ascii(_str(d, 253)) for d in _list(auth.get("dkim_domains"), 5)}
+    aligned = auth.get("dkim") == "pass" and any(
+        d and _registrable(d) == _registrable(domain) for d in signed
+    )
+    if auth.get("dmarc") != "pass" and not aligned:
+        return ""
+    if any(_str(r, 320).strip().lower() != address for r in _list(facts.get("reply_to"), 5)):
+        return ""
+    return address
+
+
 # -- The checks ----------------------------------------------------------------------------------------
 
 

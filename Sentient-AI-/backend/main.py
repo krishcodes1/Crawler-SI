@@ -1027,6 +1027,8 @@ async def wire_services(
         else None,
         enabled=autopilot_on,
         session_factory=session_factory,
+        # The owner's "Do what my emails ask" watch runs while task runs are on.
+        email_enabled=_trigger_runs_enabled,
     )
 
     async def _poll_imessages() -> bool:

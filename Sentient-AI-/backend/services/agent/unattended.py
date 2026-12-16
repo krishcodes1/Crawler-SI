@@ -218,7 +218,7 @@ class UnattendedRun:
         """The risk note on every card this turn parks: who suggested it,
         and that nothing has happened yet."""
         if self.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
-            return f"Text autopilot: {self.label}. Nothing has been booked or sent yet."
+            return f"Autopilot: {self.label}. Nothing has been booked or sent yet."
         if self.errand:
             return f"Errand: {self.label}. Nothing has been paid yet."
         kind = "trigger" if self.origin.startswith("trigger:") else "scheduled task"
@@ -229,9 +229,9 @@ class UnattendedRun:
 
     def system_block(self) -> str:
         if self.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
-            from services.imessage.autopilot import SYSTEM_PROMPT
+            from services.imessage.autopilot import system_prompt
 
-            return SYSTEM_PROMPT
+            return system_prompt()
         return ERRAND_SYSTEM_PROMPT if self.errand else UNATTENDED_SYSTEM_PROMPT
 
 

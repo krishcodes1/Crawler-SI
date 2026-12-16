@@ -45,6 +45,9 @@ SEEN_RING = 200
 # arrived while a check ran is not missed (the seen ring drops repeats).
 OVERLAP_SECONDS = 300
 GMAIL_MAX_RESULTS = 10
+# The owner's own "Do what my emails ask" watch (POST /api/triggers/email,
+# never a tool) checks every minute; every other email trigger, 5 at least.
+OWNER_EMAIL_INTERVAL = 1
 LIST_LIMIT = 25
 FILTERS_MAX_BYTES = 2048
 
@@ -264,9 +267,10 @@ def check_filters_for(source: str, connector_type: str, filters: Mapping[str, An
     return None
 
 
-def interval_for(source: str, value: Any) -> tuple[Optional[int], Optional[str]]:
+def interval_for(source: str, value: Any, *, owner: bool = False) -> tuple[Optional[int], Optional[str]]:
     """The check interval in minutes for *source*, or why *value* is not
-    allowed. page.changed has none (the page watch decides): 0."""
+    allowed. page.changed has none (the page watch decides): 0. *owner*: the
+    owner's own email watch, which may check every OWNER_EMAIL_INTERVAL."""
     spec = SPECS[source]
     if spec.fixed_interval is not None:
         if value is not None and value != spec.fixed_interval:
@@ -277,6 +281,8 @@ def interval_for(source: str, value: Any) -> tuple[Optional[int], Optional[str]]
             return None, "A page-change trigger fires when its page watch sees a change; leave interval_minutes out."
         return 0, None
     low, high, default = spec.interval
+    if owner and source == "email.new":
+        low = OWNER_EMAIL_INTERVAL
     if value is None:
         return default, None
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:

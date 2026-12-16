@@ -594,6 +594,25 @@ async def test_an_exhausted_shared_budget_suppresses(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_a_run_over_the_persons_daily_ai_budget_is_suppressed_with_its_own_notice(session_factory):
+    notice = (
+        "Skipped: today's AI budget of $5.00 is used up. It resets at midnight your time; "
+        "the owner can raise it in Settings → Permissions."
+    )
+    user, _ = await make_user(session_factory, "svc-daily-cap@example.com")
+    row = await connector(session_factory, user)
+    trigger_id = await run_trigger(session_factory, user, row, max_runs_per_day=1)
+    runner, outbox = FakeRunner("skipped_daily_budget", reply=notice), Outbox()
+    await sweep(service(session_factory, FakeExecutor(gmail(mail("m1"))), outbox, runner=runner))
+    [event] = await events(session_factory, trigger_id)
+    assert (event.status, event.note) == ("suppressed", "daily_budget")
+    [(_, text)] = outbox.sent
+    assert text.endswith(notice) and "tasks that run on their own" not in text
+    # Nothing ran, so the day's single run is given back.
+    assert (await trigger_row(session_factory, trigger_id)).runs_today == 0
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_no_free_runner_slot_goes_back_to_the_queue(session_factory):
     from models.scheduled_task import AutomationRun
 

@@ -185,7 +185,8 @@ async def test_a_real_policy_refusal_is_still_a_block():
 
 
 class GreedyProvider:
-    """Asks for *tool* on every call that offers tools, billed *usage*."""
+    """Asks for *tool* on every call that offers tools, billed *usage*; each
+    call's arguments differ, so the repeat guard (B5) never ends the turn."""
 
     def __init__(self, tool: str, usage: dict[str, int] | None = None) -> None:
         self.tool = tool
@@ -197,7 +198,7 @@ class GreedyProvider:
         if tools:
             return LLMResponse(
                 content="",
-                tool_calls=[ToolCall(id=f"c{len(self.calls)}", name=self.tool, arguments={"action": "snapshot"})],
+                tool_calls=[ToolCall(id=f"c{len(self.calls)}", name=self.tool, arguments={"action": "snapshot", "n": len(self.calls)})],
                 usage=self.usage,
             )
         return LLMResponse(

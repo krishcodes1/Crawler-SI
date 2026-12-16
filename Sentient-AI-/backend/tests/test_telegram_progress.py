@@ -869,3 +869,36 @@ async def test_stopping_the_bot_mid_send_neither_hangs_nor_raises(
 )
 def test_knowledge_tools_earn_their_phrases(data, phrase):
     assert phrase_for({"type": "tool_call", "data": data}) == phrase
+
+
+@pytest.mark.parametrize("n,phrase", [(2, "Splitting this into 2 parts…"), (5, "Splitting this into 5 parts…")])
+def test_team_plan_says_only_how_many_parts(n, phrase):
+    assert phrase_for({"type": "team_plan", "data": {"subtasks": [{"goal": "secret"}] * n}}) == phrase
+
+
+@pytest.mark.parametrize("subtasks", [[], [{}], [{}] * 6, "three", None])
+def test_team_plan_with_an_odd_count_says_nothing(subtasks):
+    assert phrase_for({"type": "team_plan", "data": {"subtasks": subtasks}}) is None
+
+
+@pytest.mark.parametrize(
+    "sid,status,phrase",
+    [
+        ("s2", "running", "Working on part 2…"),
+        ("s5", "checking", "Checking part 5…"),
+        ("s2", "passed", None),
+        ("s2", "failed", None),
+        ("s6", "running", None),
+        ("s0", "running", None),
+        ("s12", "running", None),
+        ("evil", "running", None),
+        (None, "running", None),
+    ],
+)
+def test_team_subtask_phrases(sid, status, phrase):
+    event = {"type": "team_subtask", "data": {"id": sid, "status": status, "model": "x"}}
+    assert phrase_for(event) == phrase
+
+
+def test_team_done_says_nothing():
+    assert phrase_for({"type": "team_done", "data": {"status": "done"}}) is None

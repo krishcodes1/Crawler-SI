@@ -75,6 +75,7 @@ import LowRiskGrantButton, {
 } from "@/components/LowRiskGrantButton";
 import ChatComposer from "@/components/ChatComposer";
 import { fileChipLabel } from "@/components/fileChips";
+import TeamCard from "@/components/TeamCard";
 import { ConversationTokenTotal, MessageTokenCaption } from "@/components/TokenUsage";
 import { DESKTOP_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
@@ -914,6 +915,38 @@ export default function Chat() {
           // one, or an older server, gets the plain stand-in.
           onToolCall: (_name, phrase) => setStreamStatus(phrase || WORKING_STATUS),
           onToolResult: () => setStreamStatus(WORKING_STATUS),
+          onTeamPlan: (plan) =>
+            patchAssistant({
+              team: {
+                task_id: plan.task_id,
+                status: "running",
+                subtasks: plan.subtasks.map((t) => ({ ...t, status: "waiting" as const })),
+              },
+            }),
+          onTeamSubtask: (u) =>
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === asstTempId && m.team
+                  ? {
+                      ...m,
+                      team: {
+                        ...m.team,
+                        subtasks: m.team.subtasks.map((t) =>
+                          t.id === u.id
+                            ? {
+                                ...t,
+                                status: u.status,
+                                ...(u.model ? { model: u.model } : {}),
+                                ...(u.attempt ? { attempts: u.attempt } : {}),
+                              }
+                            : t,
+                        ),
+                      },
+                    }
+                  : m,
+              ),
+            ),
+          onTeamDone: (team) => patchAssistant({ team }),
           onContentDelta: (text) => {
             setStreamStatus(null);
             setMessages((prev) =>
@@ -963,6 +996,7 @@ export default function Chat() {
               tool_calls: data.tool_calls ?? [],
               blocked_actions: data.blocked_actions ?? [],
               screenshots: data.images ?? [],
+              ...(data.team ? { team: data.team } : {}),
             });
           },
           onSaved: (saved) => {
@@ -978,6 +1012,7 @@ export default function Chat() {
                         tool_calls: m.tool_calls,
                         blocked_actions: m.blocked_actions,
                         screenshots: m.screenshots,
+                        team: saved.team ?? m.team,
                       }
                     : m,
                 ),
@@ -1544,7 +1579,10 @@ export default function Chat() {
                   // Assistant output may be shaped by untrusted tool data, so
                   // it renders through the exfiltration-safe markdown component
                   // (no auto-fetched images, no raw HTML, inert links).
-                  <MarkdownMessage content={msg.content} />
+                  <>
+                    {msg.team && <TeamCard team={msg.team} />}
+                    <MarkdownMessage content={msg.content} />
+                  </>
                 ) : (
                   msg.content && (
                     <p

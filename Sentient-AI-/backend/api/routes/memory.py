@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
 from core.validation import SafeStr
-from models.memory import Memory, MemoryCategory, MemorySource
+from models.memory import Memory, MemoryCategory, MemoryOrigin, MemorySource
 from models.user import User
 from services.auth import get_current_user
 from services.memory import (
@@ -55,6 +55,10 @@ class MemoryResponse(BaseModel):
     content: str
     category: MemoryCategory
     source: MemorySource
+    # Where the words came from (models.memory.MemoryOrigin) and, for
+    # "untrusted", the page or app read before it was proposed.
+    origin: MemoryOrigin
+    origin_detail: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -127,6 +131,7 @@ async def create_memory(
         content=content,
         category=body.category,
         source=MemorySource.user,
+        origin=MemoryOrigin.owner.value,
     )
     db.add(memory)
     await db.flush()
@@ -152,6 +157,11 @@ async def update_memory(
             ) from None
     if body.category is not None:
         memory.category = body.category
+    # The owner's edit of the words makes the memory theirs, even one first
+    # proposed after reading a page: they have now chosen its words. A new
+    # category alone leaves the words, and so the origin, as they were.
+    if body.content is not None:
+        memory.origin, memory.origin_detail = MemoryOrigin.owner.value, None
     await db.flush()
     await db.refresh(memory)
     return memory

@@ -19,6 +19,7 @@ from sqlalchemy import (
     JSON,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -143,6 +144,8 @@ class Message(Base):
         JSON,
         nullable=True,
     )
+    # The agent team's summary for this reply (plan, per-part status, cost); null when no team ran.
+    team: Mapped[Optional[Dict]] = mapped_column(JSON, nullable=True)
     # Image attachments sent with a user message, as METADATA only:
     # [{"media_type": "image/jpeg", "size_bytes": 812345, "sha256": "..."}].
     #
@@ -196,6 +199,11 @@ class Message(Base):
         String(128),
         nullable=True,
     )
+    # The turn's exact cost in USD when it ran on more than one model (a
+    # failover to a backup, an agent team): each call priced on its own
+    # model. NULL for a turn on one model, which is priced from its tokens
+    # on llm_provider/llm_model (services/usage/summary.py prefers this).
+    cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

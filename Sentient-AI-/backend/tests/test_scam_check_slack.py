@@ -349,10 +349,11 @@ async def test_stop_pending_and_new_still_come_first_and_scam_sits_before_audio_
     web, runtime = SlackWeb(), FakeRuntime(sleep=30)
     channel = slack_channel(session_factory, web, user, scam_service(session_factory, runtime=runtime, links=FakeLinks()))
     names = [h.__name__ for h in channel._text_handlers]
-    assert names[:6] == [
+    assert names[:7] == [
         "_keyword_stop",
         "_keyword_pending",
         "_keyword_new",
+        "_keyword_budget",
         "_keyword_scam",
         "_keyword_audio",
         "_keyword_files",

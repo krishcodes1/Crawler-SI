@@ -118,6 +118,9 @@ class FakeRuntime:
         self.engage = engage
         self.calls: list[dict[str, Any]] = []
 
+    async def resolve_turn_provider(self, provider, model):
+        return (provider or "gemini", model or "gemini-2.5-flash")
+
     async def chat(self, **kwargs):
         self.calls.append(kwargs)
         tutor = kwargs.get("tutor")

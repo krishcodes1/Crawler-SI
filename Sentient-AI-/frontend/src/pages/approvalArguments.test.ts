@@ -84,6 +84,13 @@ describe("shownArguments", () => {
     expect(shown).toEqual({ sha256: "ab".repeat(32), file_name: "invoice.pdf" });
   });
 
+  it("hides where a memory card was proposed after reading", () => {
+    const shown = shownArguments(
+      approval("memory.remember", { content: "Prefers tea", category: "fact", _read_from: "tips.example.org" }),
+    );
+    expect(shown).toEqual({ content: "Prefers tea", category: "fact" });
+  });
+
   it("shows every argument of any other tool", () => {
     const args = { query: "x", _private_flag: true };
     expect(shownArguments(approval("mcp.github.search", args))).toEqual(args);

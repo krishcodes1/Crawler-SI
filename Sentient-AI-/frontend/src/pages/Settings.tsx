@@ -531,7 +531,7 @@ export default function Settings() {
   // One changed field of a capability's settings (a purchase cap). The
   // server answers with the whole list, so a refused value simply shows the
   // stored one again once the row is no longer busy.
-  const handleCapabilitySettingsChange = async (key: string, patch: Record<string, number>) => {
+  const handleCapabilitySettingsChange = async (key: string, patch: Record<string, number | string>) => {
     setCapabilitiesBusyKey(key);
     setCapabilitiesFeedback(null);
     try {

@@ -22,12 +22,18 @@ export interface User {
 
 export type MemoryCategory = "profile" | "preference" | "project" | "fact";
 export type MemorySource = "user" | "agent";
+/** Where a memory's words came from (backend models/memory.py MemoryOrigin): the owner, the
+ *  assistant, the assistant after reading a page, an email or an app ("untrusted", with
+ *  `origin_detail` naming it), or Crawler itself. */
+export type MemoryOrigin = "owner" | "agent" | "untrusted" | "system";
 
 export interface Memory {
   id: string;
   content: string;
   category: MemoryCategory;
   source: MemorySource;
+  origin: MemoryOrigin;
+  origin_detail: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -179,6 +185,29 @@ export interface ConversationWithMessages extends Conversation {
   total_output_tokens?: number;
 }
 
+export type TeamTier = "cheap" | "standard" | "strong";
+
+export interface TeamSubtask {
+  id: string;
+  goal: string;
+  tier: TeamTier;
+  /** Absent until the sub-task starts. */
+  model?: string;
+  /** "waiting" is client-only: planned but not started. */
+  status: "waiting" | "running" | "checking" | "passed" | "failed" | "skipped";
+  attempts?: number;
+}
+
+/** The agent team's run, as sent in `team_done`, `done.team` and saved on a message. "running"
+ *  is client-only: the live card while the turn streams; "partial": the reply passed its check
+ *  but a part failed or was skipped. */
+export interface TeamSummary {
+  task_id: string;
+  status: "running" | "verified" | "partial" | "unverified" | "stopped" | "budget";
+  cost_usd?: number;
+  subtasks: TeamSubtask[];
+}
+
 export interface Message {
   id: string;
   conversation_id: string;
@@ -206,6 +235,8 @@ export interface Message {
   cache_write_tokens?: number | null;
   llm_provider?: string | null;
   llm_model?: string | null;
+  /** The agent team's run behind this reply, if one ran. */
+  team?: TeamSummary | null;
   /** Client-only: this bubble is a failed turn (never persisted). */
   error?: boolean;
   /** Client-only: the user content to resend when Retry is clicked. */

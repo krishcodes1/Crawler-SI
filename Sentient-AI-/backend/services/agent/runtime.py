@@ -24,7 +24,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, NamedTuple, Optional, Protocol, Sequence, TypeVar
@@ -90,7 +90,9 @@ from services.agent.permission_grants import (
 from services.agent.prompt_guard import _INVISIBLE_CHARS as _HIDDEN_CHARS
 from services.agent.prompt_guard import PromptGuard as InjectionScanEngine
 from services.agent.prompt_guard import _HiddenMarkupScanner
-from services.agent.taint import TaintTracker
+from services.agent.failover import Cooldowns, backup_pair, provider_trouble
+from services.agent.taint import TaintTracker, plain_place, read_place
+from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
 from services.agent.unattended import (
     BUDGET_STOP_REPLY,
@@ -118,6 +120,8 @@ from services.agent.providers import (
     ToolCall,
     content_text,
     create_provider,
+    has_audio,
+    has_images,
     ollama_base_url,
 )
 from services.security.egress import (
@@ -153,6 +157,8 @@ from services.security.call_checks import (
 from services.study.prompt import STUDY_SYSTEM_PROMPT, offers_study  # top10:flashcards_quizzes
 from services.usage.pricing import _PRICES as _LISTED_PRICES
 from services.usage.pricing import estimate_turn_cost_usd, pricing_model_for
+from services.usage import budget as daily_spend
+from services.usage.budget import DailyBudget
 
 logger = structlog.get_logger(__name__)
 
@@ -409,6 +415,10 @@ class ApprovedStep(NamedTuple):
     tool_name: str
     result: Any
     image_delivered: bool = True
+    # The places the paused turn had read before its card (approve_action's
+    # "read_places"), in read order: the resumed turn's TaintTracker starts
+    # from them, so a memory proposed after the approval still says so.
+    read_places: tuple[str, ...] = ()
 
 
 @dataclass()
@@ -504,6 +514,16 @@ class _WeeklyRun:
     arguments: dict[str, Any]
 
 
+@dataclass
+class _Failover:
+    """One direct turn's way out when its model fails (model_failover): the
+    backup pair, cleared once the turn has used it, and the stack the
+    backup's lease is held on until the turn ends."""
+
+    backup: Optional[tuple[str, str]]
+    leases: AsyncExitStack
+
+
 @dataclass()
 class BlockedAction:
     """An action that was blocked by security policy."""
@@ -557,7 +577,15 @@ class AgentResponse:
     stopped: bool = False
     # Why an unattended turn (services.agent.unattended) ended early: "budget"
     # when its estimated cost reached the run's max_usd before a model call.
+    # "daily_budget" on any turn the person's daily spend cap refused before
+    # its first model call (daily_spend_cap, services/usage/budget.py).
     unattended_stop: Optional[str] = None
+    # The agent team's summary (services/agent/team/orchestrator.py) when a
+    # team answered this turn, and its exact cost (every call priced on its
+    # own model); None for a single-agent turn, unless it failed over to a
+    # backup model (model_failover) and so ran on two pairs.
+    team: Optional[dict[str, Any]] = None
+    cost_usd: Optional[float] = None
 
 
 @dataclass
@@ -582,6 +610,15 @@ class TurnUsage:
     served_model: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
+
+# memory.remember, whose card carries where it was proposed after reading
+# someone else's words (services.tools.memory.READ_FROM_KEY, from the
+# turn's TaintTracker.read_label). The places a read with no tool name is
+# from: a team's apply turn's seed, and words the owner shared (a forwarded
+# voice note).
+MEMORY_TOOL = "memory.remember"
+_TEAM_READ = "what the team read"
+_SHARED_READ = "a message you shared"
 
 # The tool whose presence in a request means "Buy things for me" is on for
 # this install (tool_registry offers it only with purchases and
@@ -1804,6 +1841,79 @@ def _is_rule_refusal(precheck: PrecheckRefusal) -> bool:
 PARKED_ROUND_POLICY = "parked_round"
 PARKED_ROUND_REASON = "Not run: waiting for the approval above first."
 
+# The repeat-call guard (backlog B5): the same call, by tool name (an
+# account's slug included, so two mailboxes are two calls) and arguments,
+# made again in one turn. From the third such call none runs and the model
+# reads REPEAT_NOTE as its result; the fifth ends the turn the way the round
+# cap does (a wrap-up reply with no tools), led by REPEAT_STOP_REPLY. Browser
+# and desktop calls are not counted: the same click or key press changes the
+# page each time, and their toolkits cap them on their own; they neither
+# count nor start any count again. A counted call the tool registry files
+# as a write, delete, run or payment (``_reads_only`` False) that ran may
+# have changed what the reads return, so it starts the reads' counts again;
+# writes keep theirs, and a tool the registry does not know (an MCP tool)
+# resets nothing. Each turn starts its own count, so a team apply turn
+# (one scripted call) can never reach it. Repeat refusals go into the
+# refused list like a rule's refusal: the runtime has no other list the
+# owner sees.
+REPEAT_REFUSE_AT = 3
+REPEAT_STOP_AT = 5
+REPEAT_EXEMPT_PREFIXES = ("browser.", "desktop.")
+REPEAT_POLICY = "tool_repeat"
+REPEAT_LIMIT_POLICY = "tool_repeat_limit"
+REPEAT_NOTE = (
+    "You already made this exact call twice in this turn. "
+    "Use the result you have or try something different."
+)
+REPEAT_STOP_REPLY = "I stopped because I kept repeating the same step. Here is what I have so far."
+# Closes the follow-up after the fifth repeat: the next call offers no tools.
+REPEAT_WRAP_UP_CLOSING_LINE = (
+    "You kept repeating the same step, so the next reply gets no tools; do not ask "
+    "for one. In plain words and two or three short sentences, tell the person what "
+    "you have found so far and what is left to do, without naming tools. A line "
+    "saying you stopped is added before your reply."
+)
+# What the owner reads beside "I didn't ..." in the refused list.
+_REPEAT_REFUSAL = PrecheckRefusal(
+    reason="I had already done this exact step twice.",
+    policy=REPEAT_POLICY,
+    result={"ok": False, "refused": True, "error": REPEAT_NOTE},
+)
+_REPEAT_LIMIT_REFUSAL = PrecheckRefusal(
+    reason="I kept repeating the same step, so I stopped.",
+    policy=REPEAT_LIMIT_POLICY,
+    result={"ok": False, "refused": True, "error": REPEAT_STOP_REPLY},
+)
+
+
+def _reads_only(tool_name: str) -> Optional[bool]:
+    """Whether the tool registry files *tool_name* as a read (True) or as a
+    write, delete, run or payment (False); None for a tool it does not know
+    (an MCP tool, a made-up name)."""
+    # Deferred: tool_registry imports this module.
+    from services.agent.tool_registry import resolve_tool
+
+    resolved = resolve_tool(tool_name)
+    return None if resolved is None else resolved.spec.category == "read"
+
+
+def _takes(provider: Any, messages: list[dict[str, Any]]) -> bool:
+    """Whether *provider* accepts the pictures and sound in *messages* (a
+    backup that does not would refuse the turn before any call)."""
+    return (getattr(provider, "supports_vision", False) or not has_images(messages)) and (
+        getattr(provider, "supports_audio", False) or not has_audio(messages)
+    )
+
+
+def repeat_key(tool_name: str, arguments: Mapping[str, Any]) -> Optional[tuple[str, str]]:
+    """What the repeat guard counts a call by: its tool name as called (one
+    account's slugged name differs from another's) and its arguments as JSON
+    with sorted keys; None for a tool it never counts."""
+    if canonical_tool_name(tool_name).startswith(REPEAT_EXEMPT_PREFIXES):
+        return None
+    return tool_name, json.dumps(arguments, sort_keys=True, default=str)
+
+
 # What an Approve or Deny tap answers when the card can no longer be
 # decided (approve_action, deny_action). The web shows it as the error and
 # Telegram and Slack after a warning sign, so it is in plain words.
@@ -2303,6 +2413,23 @@ class AgentRuntime:
         # The bound once the turn has driven the browser or the desktop
         # (is_task_tool), while its extra rounds cost under TASK_MAX_USD.
         self._max_task_tool_rounds: int = int(getattr(config, "MAX_TASK_TOOL_ROUNDS", 30) or 30)
+        # The agent_team switch and its settings (use_team_settings); None:
+        # every turn is answered by the single agent.
+        self._team_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
+        # The model_failover settings (use_failover_settings); None: a failed
+        # model call ends the turn. The cooldowns are this process's, shared
+        # by every turn: a pair that just failed rests before turns try it.
+        self._failover_settings: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]] = None
+        self._cooldowns = Cooldowns()
+        # card action id -> the places the turn that parked it had read
+        # (TaintTracker.places), handed to the turn resumed after it is
+        # approved (approve_action's "read_places", ApprovedStep.read_places).
+        # ponytail: in memory, so a card approved after a restart resumes
+        # with only its own result; a column on pending_actions if that
+        # matters. Bounded by _CARD_PLACES_MAX (oldest dropped).
+        self._card_places: dict[str, tuple[str, ...]] = {}
+        # The daily_spend_cap reader (use_daily_budget); None: no cap.
+        self._daily_budget: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]] = None
 
     # Cap on cached per-user provider instances (see _provider_cache).
     _PROVIDER_CACHE_MAX = 32
@@ -2507,8 +2634,10 @@ class AgentRuntime:
         """Forget every cached provider (the owner changed a key or the
         default). The next turn rebuilds from the settings source; turns
         already running finish on the instance they hold, which is closed
-        when they end."""
+        when they end. Every model's rest ends too (model_failover): a
+        refused key may just have been replaced."""
         self._provider_generation += 1
+        self._cooldowns.clear()
         providers = list(self._provider_cache.values())
         self._provider_cache.clear()
         for provider in providers:
@@ -3141,6 +3270,14 @@ class AgentRuntime:
                     "amount before you approve."
                 )
             return "The shop name came from a web page. Make sure it's the shop you meant to buy from."
+        read_from = card_arguments.get(MEMORY_READ_FROM_KEY) if tool_name == MEMORY_TOOL else None
+        read_from = plain_place(read_from) if isinstance(read_from, str) else None
+        if read_from:
+            note = f"Proposed after reading {read_from}. Check it says what you want remembered."
+            if not taint_reason:
+                return note
+            clause = taint_reason.strip().rstrip(".")
+            return f"{note} {clause[:1].upper()}{clause[1:]}."
         if not taint_reason:
             return None
         return f"Check this before you approve: {taint_reason.strip().rstrip('.')}."
@@ -3697,6 +3834,10 @@ class AgentRuntime:
         tutor: Optional[TutorTurn] = None,
 
         approved_step: Optional[ApprovedStep] = None,
+        team_member: bool = False,
+        scripted: Optional[LLMProvider] = None,
+        taint_seed: Sequence[Any] = (),
+        consent: Optional[StandingConsent] = None,
     ) -> AgentResponse:
         """Process a conversation turn.
 
@@ -3764,15 +3905,105 @@ class AgentRuntime:
         ``approved_step`` is the call an approval just ran, when this turn
         resumes its task: the history then ends on its result, as tool output
         (``_run_turn``). None for every other turn.
+
+        The agent team (services/agent/team): ``team_member`` marks a
+        worker's, checker's or apply turn, and ``scripted`` is the apply
+        turn's stand-in model (team/scripted.py), used in place of the
+        provider lease only; neither turn reads or fills the replay cache.
+        ``taint_seed`` is what the team's workers read: it joins the taint
+        corpus and the standing-consent tripwire before the first call.
+        ``consent`` is the team's one StandingConsent, shared by all its
+        apply turns (honoured only with ``scripted``): the per-turn low-risk
+        cap and the tripwire then hold across them, and the caller renders
+        the note on changes made without asking (``consent.finish``) once.
+        Any other turn may be answered by the team instead of the loop below
+        while the capability is on (``use_team_settings``,
+        ``_team_settings_for``); the response then carries ``team`` and
+        ``cost_usd``.
         """
         if stop_mark is None:
             stop_mark = agent_cancel.mark(user_id)
+        # Always a sink: a team that falls back to this loop has already put
+        # its triage (and plan) tokens in it, and the loop sums onto them.
+        if usage_sink is None:
+            usage_sink = TurnUsage()
+        # The person's daily spend cap (daily_spend_cap): a turn that starts at
+        # or over today's limit calls no model. A team member's or apply turn
+        # belongs to a turn already let through. A turn resumed after an
+        # approval is checked too: the approved call has run (the owner said
+        # yes), and over the limit its follow-up is one fixed line, so
+        # approve -> new card -> approve cannot keep model turns going.
+        budget = (
+            None if team_member or scripted is not None
+            else await self._daily_budget_for(user_id)
+        )
+        if budget is not None and budget.spent_usd >= budget.limit_usd:
+            return await self._over_daily_budget(user_id, budget, approved_step)
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
         with agent_cancel.watching(user_id, stop_mark):
+            # The agent team (services/agent/team) may answer a bigger
+            # request instead of this loop; None from it means "go direct".
+            team_settings = await self._team_settings_for(
+                messages,
+                team_member=team_member or scripted is not None,
+                approved_step=approved_step,
+                tutor=tutor,
+                unattended=unattended,
+            )
+            if team_settings is not None:
+                from services.agent.team.orchestrator import TeamCall, run_team
+
+                answer = await run_team(
+                    self,
+                    TeamCall(
+                        messages=messages,
+                        tools=tools,
+                        user_id=user_id,
+                        stop_mark=stop_mark,
+                        conversation_id=conversation_id,
+                        llm_provider=llm_provider,
+                        llm_model=llm_model,
+                        memory_block=memory_block,
+                        event_sink=event_sink,
+                        permissions_text=permissions_text,
+                        task_id=task_id,
+                        usage_sink=usage_sink,
+                        channel=channel,
+                        unattended=unattended,
+                        tutor=tutor,
+                    ),
+                    team_settings,
+                )
+                if answer is not None:
+                    return self._with_budget_warning(answer, user_id, budget)
             # The pair first: what the system prompt says may depend on
             # which provider the turn runs on.
             turn_provider, turn_model = await self._select_provider(llm_provider, llm_model)
+            # The owner's backup pair (model_failover), for a chat turn the
+            # team does not run: its members keep the team's own tier
+            # handling, and an unattended run its runner's retry on the chat
+            # model (services/automation/turns.py).
+            backup = (
+                None if team_member or scripted is not None or unattended is not None
+                else await self._backup_for((turn_provider, turn_model))
+            )
+            if (
+                backup is not None
+                and self._cooldowns.cooling((turn_provider, turn_model))
+                and not self._cooldowns.cooling(backup)
+                and await self._builds(backup, messages)
+            ):
+                # The pair failed moments ago and is resting: this turn runs
+                # on the backup from its first call. Logged, never shown.
+                # It has no failover of its own: should the backup fail
+                # too, the owner reads the backup's error and the turn does
+                # not go back to the resting primary.
+                logger.info(
+                    "model_failover_resting_primary",
+                    provider=turn_provider, model=turn_model, backup_provider=backup[0], backup_model=backup[1],
+                )
+                (turn_provider, turn_model), backup = backup, None
             # Read once per turn: contact details become placeholders for a
             # cloud provider while the owner's switch is on (the floor for
             # keys, card and ID numbers applies whatever it says).
@@ -3780,6 +4011,7 @@ class AgentRuntime:
                 self._personal_details_hidden,
                 turn_provider,
                 ollama_base_url(getattr(self._config, "OLLAMA_BASE_URL", "") or ""),
+                model=turn_model or "",
             )
             messages = self._with_system_prompt(
                 messages,
@@ -3801,7 +4033,14 @@ class AgentRuntime:
             if usage_sink is not None:
                 usage_sink.provider, usage_sink.model = turn_provider, turn_model
             async with (
-                self._lease(turn_provider, turn_model) as provider,
+                # The apply turn's scripted model replaces only the lease:
+                # its egress, system prompt and turn context are a turn's.
+                (
+                    nullcontext(scripted) if scripted is not None
+                    else self._lease(turn_provider, turn_model)
+                ) as provider,
+                # Holds the backup's lease once a failover takes it.
+                AsyncExitStack() as leases,
                 bind_egress(ModelEgress(privacy)),
                 # top10:video_transcripts. _run_turn binds the turn's model
                 # (services/agent/turn_context.py); undone here however the
@@ -3824,9 +4063,216 @@ class AgentRuntime:
                     **_unattended_kwargs(unattended),
                     tutor=tutor,
                     approved_step=approved_step,
+                    taint_seed=taint_seed,
+                    no_replay=team_member or scripted is not None,
+                    shared_consent=consent if scripted is not None else None,
+                    failover=_Failover(backup, leases) if backup is not None else None,
                 )
-        response.provider, response.model = turn_provider, turn_model
+        # The pair the turn's last model call ran on (a failover moves it).
+        response.provider, response.model = usage_sink.provider, usage_sink.model
+        return self._with_budget_warning(response, user_id, budget)
+
+    _CARD_PLACES_MAX = 1000
+
+    def _keep_card_places(self, action_id: str, places: tuple[str, ...]) -> None:
+        """Remember what the turn that parked *action_id* had read, for the
+        turn resumed after it (``_card_places``)."""
+        self._card_places[action_id] = places
+        while len(self._card_places) > self._CARD_PLACES_MAX:
+            self._card_places.pop(next(iter(self._card_places)))
+
+    def use_daily_budget(
+        self, read: Optional[Callable[[str], Awaitable[Optional[DailyBudget]]]]
+    ) -> None:
+        """Wire the daily_spend_cap switch and limit (main.py): *read* returns
+        a person's DailyBudget while the capability is on, None while it is
+        off. Read once at the start of a turn; a read that raises counts as
+        no cap (logged), like the other policy switches."""
+        self._daily_budget = read
+
+    async def _daily_budget_for(self, user_id: str) -> Optional[DailyBudget]:
+        if self._daily_budget is None:
+            return None
+        try:
+            return await self._daily_budget(user_id)
+        except Exception as exc:
+            logger.warning("daily_budget_unreadable", error_type=type(exc).__name__)
+            return None
+
+    async def daily_budget_reached(self, user_id: str) -> Optional[DailyBudget]:
+        """*user_id*'s DailyBudget when today's spend has reached the limit
+        (one ``daily_budget_reached`` row written), else None: for a
+        background run, checked before it writes its conversation
+        (services/automation/turns.py). The turn's own check stays the
+        backstop."""
+        budget = await self._daily_budget_for(user_id)
+        if budget is None or budget.spent_usd < budget.limit_usd:
+            return None
+        await self._audit_daily_budget(user_id, budget, daily_spend.skip_text(budget))
+        return budget
+
+    async def _over_daily_budget(
+        self, user_id: str, budget: DailyBudget, approved_step: Optional[ApprovedStep] = None
+    ) -> AgentResponse:
+        """The turn refused for the daily cap: the fixed sentence, no model
+        call, one ``daily_budget_reached`` row (best effort: nothing ran).
+        After an approval the sentence first says what the approved call
+        did."""
+        if approved_step is None:
+            reply = daily_spend.refusal_text(budget)
+        else:
+            phrase = action_text.short_phrase(approved_step.tool_name)
+            result = approved_step.result
+            failed = isinstance(result, Mapping) and (result.get("ok") is False or bool(result.get("error")))
+            done = f"I tried to {phrase}, but it didn't work." if failed else f"Done: {phrase}."
+            reply = daily_spend.stopped_there_text(budget, done)
+        await self._audit_daily_budget(
+            user_id, budget, reply, approved_step.tool_name if approved_step is not None else None
+        )
+        return AgentResponse(content=reply, unattended_stop="daily_budget")
+
+    async def _audit_daily_budget(
+        self, user_id: str, budget: DailyBudget, reply: str, approved_tool: Optional[str] = None
+    ) -> None:
+        arguments: dict[str, Any] = {"spent_usd": round(budget.spent_usd, 4), "limit_usd": budget.limit_usd}
+        if approved_tool:
+            arguments["approved_tool"] = approved_tool
+        try:
+            await self._audit.log(
+                {
+                    "event": "daily_budget_reached",
+                    "user_id": user_id,
+                    "arguments": arguments,
+                    "reason": reply,
+                    "policy": daily_spend.KEY,
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        except Exception as exc:
+            logger.error("audit_write_failed_daily_budget", error=str(exc))
+
+    @staticmethod
+    def _with_budget_warning(
+        response: AgentResponse, user_id: str, budget: Optional[DailyBudget]
+    ) -> AgentResponse:
+        """*response* with the 80% line added once a day, when this turn
+        brought today's spend to 80% of the limit or past it (still under
+        it). The turn's cost as /usage will count it: unpriced is free."""
+        if budget is None or response.stopped:
+            return response
+        cost = response.cost_usd
+        if cost is None:
+            served = response.served_model or None
+            cost = estimate_turn_cost_usd(response.provider, response.model, dict(response.usage), served)
+            cost = cost or 0.0
+        if daily_spend.warn_now(user_id, budget, cost):
+            line = daily_spend.warning_text(budget)
+            response.content = f"{response.content}\n\n{line}" if response.content else line
         return response
+
+    def use_team_settings(
+        self, read: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]]
+    ) -> None:
+        """Wire the agent_team switch and its settings (main.py): *read*
+        returns the settings while the capability is on, None while it is off.
+        A read that raises counts as off."""
+        self._team_settings = read
+
+    def use_failover_settings(
+        self, read: Optional[Callable[[], Awaitable[Optional[Mapping[str, Any]]]]]
+    ) -> None:
+        """Wire the model_failover switch and its settings (main.py): *read*
+        returns them while the capability is on, None while it is off. Read
+        once per turn; a read that raises counts as off."""
+        self._failover_settings = read
+
+    async def _backup_for(self, primary: tuple[str, str]) -> Optional[tuple[str, str]]:
+        """The backup pair a turn on *primary* may fail over to
+        (services/agent/failover.backup_pair), or None."""
+        if self._failover_settings is None:
+            return None
+        try:
+            settings = await self._failover_settings()
+        except Exception as exc:
+            logger.warning("failover_settings_unreadable", error_type=type(exc).__name__)
+            return None
+        return backup_pair(primary, settings) if isinstance(settings, Mapping) else None
+
+    async def _builds(self, pair: tuple[str, str], messages: list[dict[str, Any]]) -> bool:
+        """Whether a provider for *pair* can be had (a key is held for it and
+        it builds; ProviderNotConfigured or ProviderError otherwise) and takes
+        the pictures and sound in *messages*."""
+        try:
+            provider = await self._provider_for(*pair)
+        except ProviderError:
+            return False
+        return _takes(provider, messages)
+
+    async def _fail_over(
+        self,
+        failover: Optional[_Failover],
+        pair: tuple[str, str],
+        error: ProviderError,
+        messages: list[dict[str, Any]],
+    ) -> Optional[tuple[LLMProvider, str, str]]:
+        """After the model call on *pair* failed with *error*, when the
+        provider is in trouble (failover.provider_trouble): rest the pair
+        and, when the turn has a backup that is not resting, can be built and
+        takes the request's pictures and sound (*messages*), lease it for the
+        rest of the turn and return (provider, name, model) to ask the same
+        call again on. None leaves the error to surface; a request the
+        provider turned down rests nothing. Only once a turn; never with a
+        tool call, which already ran or not."""
+        if failover is None or not provider_trouble(error):
+            return None
+        rest = self._cooldowns.failed(pair, error)
+        backup, failover.backup = failover.backup, None
+        if backup is None or self._cooldowns.cooling(backup):
+            return None
+        try:
+            provider = await failover.leases.enter_async_context(self._lease(*backup))
+        except ProviderError as exc:  # ProviderNotConfigured: no key for the backup
+            logger.info("model_failover_unavailable", backup_provider=backup[0], error_type=type(exc).__name__)
+            return None
+        if not _takes(provider, messages):
+            # It would refuse the request here, before any call: not rested.
+            logger.info("model_failover_backup_cannot_take", backup_provider=backup[0])
+            return None
+        logger.warning(
+            "model_failover",
+            provider=pair[0], model=pair[1], status=error.status_code, rest_s=rest,
+            backup_provider=backup[0], backup_model=backup[1],
+        )
+        return provider, backup[0], backup[1]
+
+    async def _team_settings_for(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        team_member: bool,
+        approved_step: Optional[ApprovedStep],
+        tutor: Optional[TutorTurn],
+        unattended: Optional[UnattendedRun],
+    ) -> Optional[Mapping[str, Any]]:
+        """The agent_team settings when the team may answer this turn, else
+        None: never a turn resuming after an approval, a team member's or
+        apply turn, an errand, a turn in tutor mode (a course lock the
+        newest message names engages here, as begin_turn would a moment
+        later), or while the capability is off or unreadable."""
+        if (
+            self._team_settings is None
+            or team_member
+            or approved_step is not None
+            or (unattended is not None and unattended.errand)
+            or (tutor is not None and tutor_hooks.begin_turn(tutor, messages) is not None)
+        ):
+            return None
+        try:
+            settings = await self._team_settings()
+        except Exception as exc:
+            logger.warning("team_settings_unreadable", error_type=type(exc).__name__)
+            return None
+        return settings if isinstance(settings, Mapping) else None
 
     def use_personal_details_gate(self, gate: Optional[Callable[[], Awaitable[bool]]]) -> None:
         """Wire the owner's "Hide personal details from the AI provider"
@@ -3932,6 +4378,13 @@ class AgentRuntime:
                 "audit_write_failed_call_check_escalated", error_type=type(exc).__name__
             )
 
+    def standing_consent(self, user_id: str) -> StandingConsent:
+        """A fresh standing-consent state for one turn (or, for the agent
+        team, for all its apply turns together)."""
+        return StandingConsent(
+            user_id=user_id, grants=self._permission_grants, switch=self._low_risk_switch()
+        )
+
     def _low_risk_switch(self) -> Optional[Callable[[], Awaitable[bool]]]:
         """How a turn reads the owner's low_risk_actions switch: the
         permission adapter's (the capability report); None (on, the
@@ -4036,9 +4489,19 @@ class AgentRuntime:
         tutor: Optional[TutorTurn] = None,
 
         approved_step: Optional[ApprovedStep] = None,
+        taint_seed: Sequence[Any] = (),
+        no_replay: bool = False,
+        shared_consent: Optional[StandingConsent] = None,
+        failover: Optional[_Failover] = None,
     ) -> AgentResponse:
         """The body of :meth:`chat`: scanning, context management and the
-        bounded tool loop, on a provider the caller holds a lease on."""
+        bounded tool loop, on a provider the caller holds a lease on.
+
+        ``failover`` is the turn's backup (model_failover): a model call that
+        fails moves the rest of the turn to it once (``_fail_over``), and
+        from then on ``provider``, ``turn_provider`` and ``turn_model`` name
+        the backup, so each later call is priced, budgeted and reported on
+        the pair that ran it."""
         loaded = loaded_tools if loaded_tools is not None else LoadedTools()
 
         async def emit(event: dict[str, Any]) -> None:
@@ -4149,8 +4612,10 @@ class AgentRuntime:
         # conversation's cost.
         cache_scope = f"{user_id}:{conversation_id or ''}"
         # An unattended run never replays: its prompt is the same every run.
+        # Nor does a team turn: a worker's or the apply turn's messages can
+        # match an earlier plain turn's, which would skip its calls.
         cached = (
-            None if unattended is not None
+            None if unattended is not None or no_replay
             else self._context_manager.check_cache(messages, scope=cache_scope)
         )
         if cached is not None:
@@ -4189,9 +4654,27 @@ class AgentRuntime:
         # data. Populated as results come back; checked before each write.
         taint = TaintTracker()
         if approved_step is not None:
+            # What the paused turn read before its card, in order, then the
+            # approved call's own result: a memory this turn proposes names
+            # them all (best effort within the turn chain: words carried
+            # through the owner's own stores are not traced).
+            for place in approved_step.read_places:
+                taint.note_read(place)
             # A write this turn makes with a value copied from the approved
             # call's result is tainted like one copied from any tool result.
-            taint.add_result(approved_step.result, source=connection_of(approved_step.tool_name))
+            taint.add_result(
+                approved_step.result,
+                source=connection_of(approved_step.tool_name),
+                read_from=read_place(approved_step.tool_name, approved_step.result),
+            )
+        # A team's apply turn starts from what its workers read: a value
+        # copied from there is tainted here like one from this turn's results.
+        # ponytail: the seed keeps results without their tool names, so a
+        # memory the apply turn proposes counts as read from the team's reads
+        # even when the workers only read the owner's own records; keep the
+        # names in the seed if that mislabel matters.
+        for item in taint_seed:
+            taint.add_result(item, read_from=_TEAM_READ if item else None)
         # top10:turn_start:secret_pii_redaction
         # The turn's ModelEgress, bound by chat() around this turn (None when
         # _run_turn is driven directly: every model call then gets the floor).
@@ -4213,13 +4696,14 @@ class AgentRuntime:
         # top10:turn_start:permission_tiers
         # Standing consent this turn (auto tier, low-risk tier, grants): the
         # low-risk count, the tripwire, each call's decision.
-        consent = StandingConsent(
-            user_id=user_id, grants=self._permission_grants, switch=self._low_risk_switch()
-        )
+        consent = shared_consent if shared_consent is not None else self.standing_consent(user_id)
         if approved_step is not None:
             # A flagged approved result trips the wire like a flagged result
             # of this turn: no standing consent for the rest of it.
             consent.saw(approved_step.result)
+        for item in taint_seed:
+            # A flagged worker result trips the wire as this turn's would.
+            consent.saw(item)
         if input_flagged:
             consent.suspended = True
             logger.info("standing_consent_suspended", user_id=user_id, cause="input")
@@ -4240,7 +4724,7 @@ class AgentRuntime:
 
         shared_spans = untrusted_spans_in(messages)
         for span in shared_spans:
-            taint.add_result(span)
+            taint.add_result(span, read_from=_SHARED_READ)
         if shared_spans:
             logger.info("shared_content_tainted", spans=len(shared_spans))
 
@@ -4250,18 +4734,39 @@ class AgentRuntime:
         # (None on any other provider) and a recorder that adds the nested
         # call's usage here. chat() undoes the binding when the turn ends.
         turn_meter = turn_context.UsageMeter()
-        turn_context.bind(
-            turn_context.TurnModel(
-                provider=turn_provider,
-                model=turn_model,
-                read_video_url=turn_context.video_reader_of(provider, turn_provider),
-                record_usage=lambda usage: turn_meter.add(
-                    total_usage, usage, estimate_usd(usage, turn_provider, turn_model)
-                ),
-                usd_left=turn_meter.left_of(unattended.max_usd if unattended is not None else None),
-                search_web=turn_context.web_searcher_of(provider, turn_provider),
+        # The turn's cost at list prices, each call on the pair it ran on;
+        # None once a call's model has no listed price. Stored after a
+        # failover (the meter above charges such a call at the highest
+        # listed rates, which only the spend caps use).
+        priced_usd: Optional[float] = 0.0
+
+        def add_priced(usage: Mapping[str, Any], served: Optional[str] = None) -> None:
+            nonlocal priced_usd
+            cost = estimate_turn_cost_usd(turn_provider, turn_model, dict(usage), served)
+            priced_usd = None if cost is None or priced_usd is None else priced_usd + cost
+
+        def record_nested(usage: Mapping[str, Any]) -> None:
+            turn_meter.add(total_usage, usage, estimate_usd(usage, turn_provider, turn_model))
+            add_priced(usage)
+
+        def bind_turn_model() -> None:
+            # Again after a failover: nested calls then use the backup.
+            turn_context.bind(
+                turn_context.TurnModel(
+                    provider=turn_provider,
+                    model=turn_model,
+                    read_video_url=turn_context.video_reader_of(provider, turn_provider),
+                    record_usage=record_nested,
+                    usd_left=turn_meter.left_of(unattended.max_usd if unattended is not None else None),
+                    search_web=turn_context.web_searcher_of(provider, turn_provider),
+                )
             )
-        )
+
+        bind_turn_model()
+        # Set once a failed model call moved the turn to its backup.
+        failed_over = False
+        # The provider the turn started on, for the hidden-data row.
+        first_provider = turn_provider
 
         # One id per task, carried across approval and handoff resumes so the
         # browser toolkit's caps never reset mid-task (spec §10).
@@ -4343,11 +4848,14 @@ class AgentRuntime:
         # This used to be decided once from the tools the turn could use, so
         # with the browser switched on every call of every chat ran with
         # thinking off.
-        browser_step_kwargs: dict[str, Any] = (
-            {"thinking_budget": int(getattr(self._config, "GEMINI_THINKING_BUDGET", 0))}
-            if getattr(provider, "supports_thinking_budget", False)
-            else {}
-        )
+        def thinking_kwargs(model: LLMProvider) -> dict[str, Any]:
+            return (
+                {"thinking_budget": int(getattr(self._config, "GEMINI_THINKING_BUDGET", 0))}
+                if getattr(model, "supports_thinking_budget", False)
+                else {}
+            )
+
+        browser_step_kwargs = thinking_kwargs(provider)
         # A turn resumed after an approved browser step starts by reading
         # that step's result, which is a browser round.
         complete_kwargs: dict[str, Any] = (
@@ -4364,6 +4872,10 @@ class AgentRuntime:
         # whether the turn ended with nothing a person can read.
         text_call_steers = 0
         not_off_steered = False
+        # The repeat guard (REPEAT_*): each counted call's key -> how many
+        # times this turn made it; set once the fifth ended the tool rounds.
+        repeats: dict[tuple[str, str], int] = {}
+        repeat_stopped = False
         left_to_act_steered = 0
         ask_next_steered = 0
         steer_gave_up = False
@@ -4414,31 +4926,73 @@ class AgentRuntime:
                 await self._record_unattended_stop(user_id, turn_meter.usd, unattended)
                 break
 
-            allow_tools = bool(tool_schemas) and rounds_used < round_budget()
+            allow_tools = bool(tool_schemas) and rounds_used < round_budget() and not repeat_stopped
+            request: dict[str, Any] = {
+                "messages": messages,
+                "tools": tool_schemas if allow_tools else None,
+            }
             try:
                 llm_response: LLMResponse = await self._provider_complete(
-                    provider,
-                    messages=messages,
-                    tools=tool_schemas if allow_tools else None,
-                    **complete_kwargs,
+                    provider, **request, **complete_kwargs
                 )
-            except ProviderError:
-                # A model call that failed after the owner pressed Stop (a
-                # Gemini retry the Stop cut short) ends the turn as stopped:
-                # stopping is what they asked for, so it is no error.
-                if not agent_cancel.is_cancelled(user_id):
-                    raise
-                final_content = await self._end_stopped_turn(
-                    emit, user_id, ran=calls_ran, skipped=[]
+            except ProviderError as error:
+                # A failed call moves the turn to its backup once (never
+                # after a Stop): the same call is asked again there, and the
+                # backup runs the rest of the turn. Should the backup fail
+                # too, the owner reads their own model's error.
+                switched = (
+                    None if agent_cancel.is_cancelled(user_id)
+                    else await self._fail_over(
+                        failover, (turn_provider, turn_model), error, request["messages"]
+                    )
                 )
-                stopped = True
-                break
+                if switched is not None:
+                    provider, turn_provider, turn_model = switched
+                    failed_over = True
+                    bind_turn_model()
+                    complete_kwargs = thinking_kwargs(provider) if complete_kwargs else {}
+                    browser_step_kwargs = thinking_kwargs(provider)
+                    try:
+                        llm_response = await self._provider_complete(
+                            provider, **request, **complete_kwargs
+                        )
+                        # The reply now names the backup (chat reads this),
+                        # and no model id the primary reported.
+                        served_model = ""
+                        if usage_sink is not None:
+                            usage_sink.provider, usage_sink.model = turn_provider, turn_model
+                            usage_sink.served_model = ""
+                    except ProviderError as again:
+                        # A Stop that cut the backup's call short is no
+                        # fault of the backup's.
+                        if not agent_cancel.is_cancelled(user_id):
+                            if provider_trouble(again):
+                                self._cooldowns.failed((turn_provider, turn_model), again)
+                            logger.warning("model_failover_backup_failed", status=again.status_code)
+                            raise error from None
+                        switched = None
+                if switched is None:
+                    # A model call that failed after the owner pressed Stop
+                    # (a Gemini retry the Stop cut short) ends the turn as
+                    # stopped: stopping is what they asked for, so it is no
+                    # error.
+                    if not agent_cancel.is_cancelled(user_id):
+                        raise
+                    final_content = await self._end_stopped_turn(
+                        emit, user_id, ran=calls_ran, skipped=[]
+                    )
+                    stopped = True
+                    break
+            if failover is not None:
+                # A call that worked ends its pair's failure streak.
+                self._cooldowns.succeeded((turn_provider, turn_model))
             for k, v in llm_response.usage.items():
                 total_usage[k] = total_usage.get(k, 0) + v
             served_model = llm_response.served_model or served_model
             turn_meter.usd += estimate_usd(
                 llm_response.usage or {}, turn_provider, turn_model, llm_response.served_model
             )
+            add_priced(llm_response.usage or {}, llm_response.served_model)
             if usage_sink is not None:
                 usage_sink.served_model = served_model
 
@@ -4502,14 +5056,14 @@ class AgentRuntime:
                 else:
                     final_content = llm_response.content
                 if not allow_tools and tool_schemas:
-                    hit_round_limit = True
+                    hit_round_limit = not repeat_stopped
                 break
 
             if not allow_tools:
                 # The model produced tool calls even though no tools were
                 # offered on this call — never execute them.
                 final_content = llm_response.content
-                hit_round_limit = True
+                hit_round_limit = not repeat_stopped
                 break
 
             rounds_used += 1
@@ -4549,6 +5103,29 @@ class AgentRuntime:
                     await self._refuse_call(emit, user_id, tc, arguments_not_object().precheck(),
                                             blocked_actions, (round_results, tool_results))
                     continue
+
+                # The repeat guard (backlog B5), before anything else decides
+                # the call: a third identical call gets the note instead of a
+                # run; the fifth ends the tool rounds, and the rest of its
+                # round is left unrun.
+                repeat = repeat_key(tc.name, tc.arguments)
+                if repeat is not None:
+                    repeats[repeat] = seen = repeats.get(repeat, 0) + 1
+                    if seen >= REPEAT_STOP_AT:
+                        await self._refuse_call(emit, user_id, tc, _REPEAT_LIMIT_REFUSAL,
+                                                blocked_actions, (round_results, tool_results))
+                        if index + 1 < len(llm_response.tool_calls):
+                            await self._record_not_run(
+                                user_id, llm_response.tool_calls[index + 1:],
+                                reason=_REPEAT_LIMIT_REFUSAL.reason, policy=REPEAT_LIMIT_POLICY,
+                            )
+                        repeat_stopped = True
+                        logger.info("turn_repeat_stopped", user_id=user_id, tool=repeat[0])
+                        break
+                    if seen >= REPEAT_REFUSE_AT:
+                        await self._refuse_call(emit, user_id, tc, _REPEAT_REFUSAL,
+                                                blocked_actions, (round_results, tool_results))
+                        continue
 
                 # top10:call_pre_permission:scheduler_briefing
                 fenced = None if unattended is None else fence_refusal(
@@ -4914,6 +5491,12 @@ class AgentRuntime:
                             )
                         )
                         precheck = self._bind_refusal(tc.name, card_arguments)
+                    read_label = taint.read_label
+                    if precheck is None and read_label and canonical_tool_name(tc.name) == MEMORY_TOOL:
+                        # A memory proposed after reading someone else's words
+                        # carries where (set here, never by the model): its
+                        # card says so and the approved call stores it.
+                        card_arguments = {**card_arguments, MEMORY_READ_FROM_KEY: read_label}
                     # top10:call_after_bind:tutor_mode
                     if tutor is not None and precheck is None:
                         # No card for a browser.act on a Canvas quiz,
@@ -4976,6 +5559,21 @@ class AgentRuntime:
                         refused = await self._scan_and_redact_result(precheck.result, user_id)
                         taint.add_result(refused)
                         record = {"tool_call_id": tc.id, "name": tc.name, "result": refused}
+                        round_results.append(record)
+                        tool_results.append(record)
+                        continue
+
+                    # A team worker's write is only proposed (team/fence.py):
+                    # recorded for its checker and the apply turn, never a
+                    # card, never run. The model reads the fixed note.
+                    from services.agent.team.fence import WorkerFence
+
+                    if isinstance(unattended, WorkerFence):
+                        record = {
+                            "tool_call_id": tc.id,
+                            "name": tc.name,
+                            "result": unattended.propose(tc.name, tc.arguments),
+                        }
                         round_results.append(record)
                         tool_results.append(record)
                         continue
@@ -5052,6 +5650,8 @@ class AgentRuntime:
                             image=self._approval_image(stored.tool_name, stored.arguments, user_id),
                         )
                         pending_approvals.append(pending)
+                        if taint.places:
+                            self._keep_card_places(stored.action_id, taint.places)
                         # Emit the SAME shape the REST contract uses
                         # (PendingApprovalOut), so a streamed approval card
                         # renders complete — tool name, arguments, reason,
@@ -5268,6 +5868,10 @@ class AgentRuntime:
                     # may have had its effect).
                     calls_ran += 1
                     ran_this_round.append(tc.name)
+                    if repeats and repeat is not None and _reads_only(tc.name) is False:
+                        # It may have changed what the reads return (B5).
+                        for key in [k for k in repeats if _reads_only(k[0])]:
+                            del repeats[key]
 
                     # 3d. Scan tool response (per-item where the shape allows,
                     # so one bad email doesn't redact a whole inbox page).
@@ -5315,7 +5919,9 @@ class AgentRuntime:
                     # tool call is evaluated, so a write in a later round that
                     # reuses data from this read is caught. Its connection is
                     # kept, for the ids a LOW call may name (ref_args).
-                    taint.add_result(result, source=connection_of(tc.name))
+                    taint.add_result(
+                        result, source=connection_of(tc.name), read_from=read_place(tc.name, result)
+                    )
                     if unattended is not None:
                         # The links an errand's searches found, which its
                         # page reads may open (unattended.taint_refusal).
@@ -5433,8 +6039,18 @@ class AgentRuntime:
                 provider,
                 observation_slots=observation_slots,
                 summaries=browser_summaries,
-                closing=WRAP_UP_CLOSING_LINE if rounds_used >= round_budget() else None,
+                closing=(
+                    REPEAT_WRAP_UP_CLOSING_LINE if repeat_stopped
+                    else WRAP_UP_CLOSING_LINE if rounds_used >= round_budget()
+                    else None
+                ),
             )
+
+        if repeat_stopped and not stopped and unattended_stop is None:
+            # The fixed line, then the model's wrap-up (asked for by
+            # REPEAT_WRAP_UP_CLOSING_LINE), as the round cap ends a turn.
+            final_content = (final_content or "").strip()
+            final_content = f"{REPEAT_STOP_REPLY}\n\n{final_content}" if final_content else REPEAT_STOP_REPLY
 
         if hit_round_limit:
             # The model's own account of where the task stands (asked for
@@ -5511,7 +6127,9 @@ class AgentRuntime:
         # Cache only plain completions (no tool activity of any kind). A
         # stopped turn is never one: replaying "Stopped." for an identical
         # retry would answer it without ever asking the model.
-        if unattended is None and not (tool_results or pending_approvals or blocked_actions or stopped):
+        if unattended is None and not no_replay and not (
+            tool_results or pending_approvals or blocked_actions or stopped
+        ):
             try:
                 self._context_manager.cache_response(
                     replay_messages, final_content, dict(total_usage), scope=cache_scope
@@ -5522,7 +6140,15 @@ class AgentRuntime:
         # top10:turn_end:secret_pii_redaction
         # One sensitive_data_hidden row when values new this turn were hidden
         # from the provider: labels, counts and the provider only.
-        await record_hidden(self._audit, user_id, turn_provider, secret_egress)
+        # After a failover both providers were sent the turn.
+        await record_hidden(
+            self._audit,
+            user_id,
+            f"{first_provider} and {turn_provider}"
+            if failed_over and first_provider != turn_provider
+            else turn_provider,
+            secret_egress,
+        )
 
         # top10:turn_end:scheduler_briefing
 
@@ -5536,7 +6162,9 @@ class AgentRuntime:
 
         # top10:turn_end:permission_tiers
         # "Done without asking (low-risk changes you allowed): ..." from facts.
-        final_content = await consent.finish(final_content)
+        # A shared consent's owner (the team) writes that note once.
+        if shared_consent is None:
+            final_content = await consent.finish(final_content)
 
         return AgentResponse(
             content=final_content,
@@ -5547,6 +6175,9 @@ class AgentRuntime:
             served_model=served_model,
             stopped=stopped,
             unattended_stop=unattended_stop,
+            # After a failover the calls ran on two pairs: the meter priced
+            # each on its own, the usage alone could not be.
+            cost_usd=priced_usd if failed_over else None,
         )
 
     async def _create_card_unless_stopped(
@@ -5562,11 +6193,19 @@ class AgentRuntime:
             return None
         return await self._approvals.create(user_id=user_id, **card)
 
-    async def _record_not_run(self, user_id: str, calls: list[ToolCall]) -> None:
+    async def _record_not_run(
+        self,
+        user_id: str,
+        calls: list[ToolCall],
+        *,
+        reason: str = PARKED_ROUND_REASON,
+        policy: str = PARKED_ROUND_POLICY,
+    ) -> None:
         """Audit the calls a round left unrun because an earlier call in it
         was parked for approval: each gets a ``tool_blocked`` row under
-        ``parked_round``. They are not added to ``blocked_actions`` (every
-        channel renders those as a security block). Best effort: nothing
+        ``parked_round`` (or *policy*, with *reason*, when an earlier call
+        ended the turn instead: the repeat guard). They are not added to
+        ``blocked_actions`` (every channel renders those as a security block). Best effort: nothing
         ran, so a failed audit write changes nothing."""
         now = datetime.now(timezone.utc).isoformat()
         for tc in calls:
@@ -5577,14 +6216,14 @@ class AgentRuntime:
                         "user_id": user_id,
                         "tool": tc.name,
                         "arguments": tc.arguments,
-                        "reason": PARKED_ROUND_REASON,
-                        "policy": PARKED_ROUND_POLICY,
+                        "reason": reason,
+                        "policy": policy,
                         "timestamp": now,
                     }
                 )
             except Exception as exc:
                 logger.error("audit_write_failed_parked_round", tool=tc.name, error=str(exc))
-        logger.info("parked_round_calls_not_run", user_id=user_id, calls=len(calls))
+        logger.info("round_calls_not_run", user_id=user_id, calls=len(calls), policy=policy)
 
     async def _file_guard_refusal(
         self,
@@ -5984,6 +6623,9 @@ class AgentRuntime:
                     {"tool_name": ba.tool_name, "reason": ba.reason, "policy": ba.policy}
                     for ba in response.blocked_actions
                 ],
+                # The agent team's summary and exact cost; None without a team.
+                "team": response.team,
+                "cost_usd": response.cost_usd,
             },
         }
 
@@ -6003,6 +6645,8 @@ class AgentRuntime:
     async def deny_action(self, action_id: str, user_id: str) -> dict[str, Any]:
         """Drop a pending action without executing it."""
         outcome, action = await self._approvals.decide(action_id, user_id, approved=False)
+        if outcome == "ok":
+            self._card_places.pop(action_id, None)
         if outcome == "expired":
             return {"error": ACTION_EXPIRED_ERROR}
         if outcome != "ok" or action is None:
@@ -6064,6 +6708,7 @@ class AgentRuntime:
         # (services.agent.cancel) before anything else happens.
         action_mark = agent_cancel.mark(user_id)
         outcome, action = await self._approvals.decide(action_id, user_id, approved=True)
+        read_places = self._card_places.pop(action_id, ()) if outcome == "ok" else ()
         if outcome == "expired":
             await self._audit.log(
                 {
@@ -6276,6 +6921,9 @@ class AgentRuntime:
             "conversation_id": action.conversation_id,
             "resume_stop_mark": resume_mark,
         }
+        if read_places:
+            # For the resumed turn only (ApprovedStep.read_places); never shown.
+            ran["read_places"] = list(read_places)
         if weekly is not None:
             # "site": the same shape for a website allowed for an hour.
             ran["site" if weekly.tool == SITE_TOOL else "weekly"] = {
@@ -6500,8 +7148,16 @@ class AgentRuntime:
         untrusted envelope tool results come back in, closed by *closing*:
         how data an unattended run starts with (a trigger's facts) reaches
         the model, never outside the fence."""
+        return self.untrusted_data_blocks({name: data}, closing)
+
+    def untrusted_data_blocks(self, blocks: Mapping[str, Any], closing: str) -> dict[str, Any]:
+        """``untrusted_data_message`` with one fenced block per entry, each
+        under its own size cap (the agent team's results, one per part)."""
         wrapped = self._wrap_tool_results(
-            [{"tool_call_id": name, "name": name, "result": redact_binary_for_model(data)}],
+            [
+                {"tool_call_id": name, "name": name, "result": redact_binary_for_model(data)}
+                for name, data in blocks.items()
+            ],
             closing=closing,
         )
         return {"role": "user", "content": wrapped}
@@ -6539,6 +7195,7 @@ class AgentRuntime:
                     self._personal_details_hidden,
                     name,
                     ollama_base_url(getattr(self._config, "OLLAMA_BASE_URL", "") or ""),
+                    model=model or "",
                 )
             )
         async with self._lease(name, model) as provider, bind_egress(egress):
@@ -6613,7 +7270,9 @@ class AgentRuntime:
         )
 
         canonical = canonical_tool_name(tc.name)
-        if unattended is not None:
+        # An attended team worker (the owner is in the chat) reads the web as
+        # a chat turn does; the turn-wide taint gate still applies.
+        if unattended is not None and not getattr(unattended, "attended", False):
             reason = taint_refusal(unattended, canonical, tc.arguments, taint)
             return None if reason is None else _refused(reason, UNATTENDED_TAINT_POLICY)
         if prompt_is_tainted(canonical, tc.arguments, taint):

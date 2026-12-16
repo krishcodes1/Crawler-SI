@@ -61,16 +61,26 @@ class ProviderError(Exception):
         *,
         retryable: bool = False,
         retry_after: Optional[float] = None,
+        unreachable: bool = False,
+        key_refused: bool = False,
     ):
         self.provider = provider
         self.status_code = status_code
         self.detail = detail
         # Whether asking again may work (a rate limit, a server error, a
-        # dropped connection, a blank completion), and how long the provider
-        # asked to wait first, when it said. Set by providers that retry
-        # themselves (GeminiProvider); False everywhere else.
+        # dropped connection, a blank completion). Set by providers that
+        # retry themselves (GeminiProvider); False everywhere else.
         self.retryable = retryable
+        # How long a rate limit (HTTP 429) asked to wait, when it said.
         self.retry_after = retry_after
+        # The provider could not be reached at all (a refused connection, a
+        # timeout): no status, and nothing wrong with the request. Model
+        # failover tells this apart from a request turned down
+        # (services/agent/failover.provider_trouble).
+        self.unreachable = unreachable
+        # The provider refused the key or the account in a 400 that says so
+        # in its structured error (``_key_refused``): treated like a 401/402.
+        self.key_refused = key_refused
         suffix = f" (HTTP {status_code})" if status_code else ""
         super().__init__(f"{provider} provider error{suffix}: {detail}")
 
@@ -128,7 +138,64 @@ class ProviderNotConfigured(ProviderError):
 def _raise_provider_error(provider: str, exc: httpx.HTTPStatusError) -> None:
     """Convert an httpx error into a ProviderError without leaking the URL."""
     body = exc.response.text[:300] if exc.response is not None else ""
-    raise ProviderError(provider, exc.response.status_code, body) from None
+    status = exc.response.status_code
+    raise ProviderError(
+        provider,
+        status,
+        body,
+        retry_after=_retry_after(exc.response) if status == 429 else None,
+        key_refused=_key_refused(provider, exc.response),
+    ) from None
+
+
+# Anthropic answers an account out of credit with a plain 400
+# invalid_request_error; its message is the only field that says so.
+_ANTHROPIC_NO_CREDIT = "Your credit balance is too low"
+
+
+def _key_refused(provider: str, response: Any) -> bool:
+    """Whether a 400 answer is the provider refusing the key or the account,
+    read from its structured error: Gemini's ErrorInfo reason
+    ``API_KEY_INVALID`` (a bad or expired key), Anthropic's out-of-credit
+    invalid_request_error. False for anything else or a body that is not
+    that JSON."""
+    if not isinstance(response, httpx.Response) or response.status_code != 400:
+        return False
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError, httpx.ResponseNotRead):
+        return False
+    if not isinstance(error, dict):
+        return False
+    if provider == "gemini":
+        details = error.get("details")
+        return any(
+            isinstance(d, dict) and d.get("reason") == "API_KEY_INVALID"
+            for d in (details if isinstance(details, list) else [])
+        )
+    if provider == "anthropic":
+        return error.get("type") == "invalid_request_error" and str(error.get("message", "")).startswith(
+            _ANTHROPIC_NO_CREDIT
+        )
+    return False
+
+
+def _sdk_error(provider: str, exc: Exception, *, unreachable: bool) -> ProviderError:
+    """An Anthropic or OpenAI SDK error as a ProviderError, without the URL:
+    its status, the wait a rate limit asked for (Retry-After), and whether
+    the provider could not be reached (*unreachable*: the SDK's connection
+    error or timeout)."""
+    status = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    asked = _retry_after(response) if status == 429 and isinstance(response, httpx.Response) else None
+    return ProviderError(
+        provider,
+        status,
+        str(exc)[:300],
+        retry_after=asked,
+        unreachable=unreachable,
+        key_refused=_key_refused(provider, response),
+    )
 
 
 # Gemini is called over plain HTTP, so it gets the retries the SDK providers
@@ -180,8 +247,19 @@ def _raise_transport_error(provider: str, exc: httpx.TransportError) -> None:
     These escape from the request call itself, so the HTTPStatusError
     handlers never see them."""
     raise ProviderError(
-        provider, None, f"could not reach the provider ({type(exc).__name__})"
+        provider,
+        None,
+        f"could not reach the provider ({type(exc).__name__})",
+        unreachable=_unreachable(exc),
     ) from None
+
+
+def _unreachable(exc: httpx.TransportError) -> bool:
+    """Whether a transport failure means the provider could not be reached;
+    not a base URL with a scheme httpx refuses or a request it could not
+    write (UnsupportedProtocol, LocalProtocolError), which is a setup
+    mistake no backup or wait fixes."""
+    return not isinstance(exc, (httpx.UnsupportedProtocol, httpx.LocalProtocolError))
 
 
 # ---------------------------------------------------------------------------
@@ -658,8 +736,8 @@ class AnthropicProvider(LLMProvider):
         try:
             resp = await self._client.messages.create(**kwargs)
         except anthropic.APIError as exc:
-            raise ProviderError(
-                "anthropic", getattr(exc, "status_code", None), str(exc)[:300]
+            raise _sdk_error(
+                "anthropic", exc, unreachable=isinstance(exc, anthropic.APIConnectionError)
             ) from None
         # Only text blocks are the reply. thinking/redacted_thinking blocks
         # (and, on Opus 5.5, the text it writes between tool calls, which
@@ -894,8 +972,8 @@ class OpenAICompatibleProvider(LLMProvider):
         try:
             resp = await self._client.chat.completions.create(**kwargs)
         except openai.APIError as exc:
-            raise ProviderError(
-                self._provider_name, getattr(exc, "status_code", None), str(exc)[:300]
+            raise _sdk_error(
+                self._provider_name, exc, unreachable=isinstance(exc, openai.APIConnectionError)
             ) from None
         # An empty choices array is a real occurrence during provider
         # outages/content filtering; without this guard it surfaces as an
@@ -1339,6 +1417,7 @@ class GeminiProvider(LLMProvider):
                 None,
                 f"could not reach the provider ({type(exc).__name__})",
                 retryable=True,
+                unreachable=_unreachable(exc),
             ) from None
         if resp.is_error:
             raise ProviderError(
@@ -1347,6 +1426,7 @@ class GeminiProvider(LLMProvider):
                 resp.text[:300],
                 retryable=resp.status_code in _RETRY_STATUS,
                 retry_after=_retry_after(resp) if resp.status_code == 429 else None,
+                key_refused=_key_refused("gemini", resp),
             )
         try:
             data: dict[str, Any] = resp.json()

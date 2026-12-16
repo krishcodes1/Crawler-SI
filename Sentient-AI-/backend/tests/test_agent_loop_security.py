@@ -92,7 +92,8 @@ class ScriptedProvider:
 
 
 class GreedyProvider:
-    """Requests a tool call on EVERY call that offers tools."""
+    """Requests a tool call on EVERY call that offers tools; each with other
+    arguments, so the repeat guard (B5) never ends the turn first."""
 
     def __init__(self):
         self.calls = []
@@ -106,7 +107,7 @@ class GreedyProvider:
                     ToolCall(
                         id=f"tc{len(self.calls)}",
                         name="canvas.get_courses",
-                        arguments={},
+                        arguments={"page": len(self.calls)},
                     )
                 ],
             )

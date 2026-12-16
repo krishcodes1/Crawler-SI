@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt
+from pydantic import BaseModel, StrictBool, StrictFloat, StrictInt, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes._deps import installation_service, require_admin
@@ -69,9 +69,10 @@ class CapabilitiesPatch(BaseModel):
 
 
 class CapabilitySettingsPatch(BaseModel):
-    # Strict: a spending cap is a number, never "25", true or null. The
-    # service checks the names and the range.
-    settings: dict[str, StrictInt | StrictFloat]
+    # Strict: a spending cap is a number, never "25", true or null; a model
+    # name (agent_team) is the one text setting. The service checks the
+    # names, the range and the model-name characters.
+    settings: dict[str, StrictInt | StrictFloat | StrictStr]
 
 
 def _system_toolkit(request: Request) -> SystemToolkit:

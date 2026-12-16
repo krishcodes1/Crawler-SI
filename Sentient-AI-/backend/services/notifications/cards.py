@@ -311,12 +311,13 @@ def card_arguments(tool_name: Any, arguments: Any) -> dict[str, Any]:
     """A call's arguments as its approval card shows them: whole, except
     that a desktop.act card leaves out the reserved keys starting with "_"
     (the screen the runtime stored, ``services.tools.computer.CARD_KEY``),
-    and a VirusTotal upload card its ``_upload`` (the file the runtime
-    holds, security S10), which the model can never set. Nothing the owner
-    approves is hidden."""
+    a VirusTotal upload card its ``_upload`` (the file the runtime holds,
+    security S10), and a memory card its ``_read_from`` (where the memory
+    was proposed after reading, which the card's note says in words); the
+    model can never set them. Nothing the owner approves is hidden."""
     if not isinstance(arguments, dict):
         return {}
-    if tool_name not in {"desktop.act", "security.upload_to_virustotal"}:
+    if tool_name not in {"desktop.act", "security.upload_to_virustotal", "memory.remember"}:
         return arguments
     return {k: v for k, v in arguments.items() if not str(k).startswith("_")}
 
@@ -376,8 +377,15 @@ def fit_note_lines(
 
 def usage_line(outcome: dict[str, Any]) -> str | None:
     """The per-reply usage footer for an outcome that reports its turn's
-    usage, else None (see services.usage.format_turn_usage_line)."""
-    if not isinstance(outcome.get("usage"), dict):
+    usage, else None (see services.usage.format_turn_usage_line); None too
+    when no model ran (no model named and no tokens: a turn the daily spend
+    cap refused), which would read "0 tokens · cost unknown"."""
+    usage = outcome.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    if not outcome.get("model") and not any(
+        isinstance(usage.get(key), int) and usage[key] > 0 for key in ("input_tokens", "output_tokens")
+    ):
         return None
     from services.usage import format_turn_usage_line
 
@@ -386,6 +394,7 @@ def usage_line(outcome: dict[str, Any]) -> str | None:
         outcome.get("provider"),
         outcome.get("model"),
         outcome.get("served_model"),
+        outcome.get("cost_usd"),
     )
 
 

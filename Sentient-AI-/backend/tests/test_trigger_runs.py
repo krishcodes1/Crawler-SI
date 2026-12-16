@@ -29,6 +29,7 @@ from core.config import settings
 from services.agent.approvals import DbApprovalStore
 from services.agent.providers import LLMResponse, ProviderNotConfigured, ToolCall
 from services.agent.runtime import AgentRuntime, PromptGuard
+from services.agent.team.tiers import CHEAP_DEFAULTS
 from services.agent.tool_registry import ConnectorSpec, RuntimePermissionAdapter, build_tools
 from services.agent.unattended import UNATTENDED_FENCE_POLICY
 from services.automation.turns import UnattendedTurnRunner
@@ -182,6 +183,9 @@ async def setup(session_factory, provider, *, runtime_cls=Recorded):
     )
     if provider is not None:
         use_provider(runtime, provider)
+        # A trigger run asks the provider's cheap model (backlog B6).
+        cheap = (settings.LLM_PROVIDER, CHEAP_DEFAULTS[settings.LLM_PROVIDER])
+        use_provider(runtime, provider, pair=cheap)
 
     async def build_context(user_row, db, conversation):
         # Everything a chat turn could offer this user; the runner fences it.

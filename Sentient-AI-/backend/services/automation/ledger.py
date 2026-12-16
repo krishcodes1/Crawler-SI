@@ -32,6 +32,7 @@ SKIPPED_STATUSES = frozenset(
     {
         "skipped_late",
         "skipped_budget",
+        "skipped_daily_budget",
         "skipped_busy",
         "skipped_gate",
         "skipped_inactive",

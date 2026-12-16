@@ -65,6 +65,7 @@ async def _add_turn(
     role="assistant",
     cache_read_tokens=None,
     cache_write_tokens=None,
+    cost_usd=None,
 ):
     from models.conversation import Message, MessageRole
 
@@ -80,6 +81,7 @@ async def _add_turn(
                 cache_write_tokens=cache_write_tokens,
                 llm_provider=provider,
                 llm_model=model,
+                cost_usd=cost_usd,
                 created_at=at.astimezone(timezone.utc),
             )
         )
@@ -555,10 +557,11 @@ class UsageRuntime:
     pinned provider/model, else the install default. The routes persist
     that report — never the account row."""
 
-    def __init__(self, usage=None, content="ok"):
+    def __init__(self, usage=None, content="ok", cost_usd=None):
         self.calls = []
         self._usage = usage or {"input_tokens": 321, "output_tokens": 12}
         self._content = content
+        self._cost = cost_usd
 
     @staticmethod
     def _ran_on(kwargs):
@@ -572,7 +575,8 @@ class UsageRuntime:
         self.calls.append(kwargs)
         provider, model = self._ran_on(kwargs)
         return AgentResponse(
-            content=self._content, usage=dict(self._usage), provider=provider, model=model
+            content=self._content, usage=dict(self._usage), provider=provider, model=model,
+            cost_usd=self._cost,
         )
 
     async def stream_chat(self, messages, tools, user_id, conversation_id=None, **kwargs):
@@ -589,6 +593,7 @@ class UsageRuntime:
                 "tool_calls": [],
                 "pending_approvals": [],
                 "blocked_actions": [],
+                "cost_usd": self._cost,
             },
         }
 
@@ -683,6 +688,22 @@ async def test_detached_persistence_records_usage_and_model(session_factory, mon
     assert (row.input_tokens, row.output_tokens) == (77, 8)
     assert (row.cache_read_tokens, row.cache_write_tokens) == (64, 0)
     assert (row.llm_provider, row.llm_model) == ("groq", "llama-3.3-70b-versatile")
+
+
+@pytest.mark.asyncio
+async def test_detached_persistence_keeps_the_team_and_the_exact_cost(session_factory, monkeypatch):
+    from api.routes import agent as agent_routes
+
+    monkeypatch.setattr(agent_routes, "_detached_session_factory", session_factory)
+    user, _ = await make_user(session_factory, "detached-team@example.com")
+    conv = await _conversation_for(session_factory, user.id)
+    team = {"task_id": "t1", "status": "verified", "cost_usd": 0.02, "subtasks": []}
+    await agent_routes._persist_assistant_detached(
+        conv, "late reply", None, {"input_tokens": 7, "output_tokens": 1}, "anthropic", "claude-haiku-4-5",
+        team=team, cost_usd=0.0042,
+    )
+    [row] = await _assistant_rows(session_factory, conv)
+    assert row.team == team and row.cost_usd == pytest.approx(0.0042)
 
 
 @pytest.mark.asyncio
@@ -930,3 +951,90 @@ def test_migration_0007_tolerates_columns_that_already_exist(tmp_path):
     command.stamp(config, "0006_message_usage")
     command.upgrade(config, "head")
     assert MODEL_COLUMNS <= _message_columns(db_path)
+
+
+# ---------------------------------------------------------------------------
+# A turn's exact cost (a failover or a team ran it on more than one model)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_its_exact_cost_counts_at_that_cost(session_factory):
+    from services.usage.pricing import estimate_cost_usd
+
+    user, _ = await make_user(session_factory, "exact-cost@example.com")
+    conv = await _conversation_for(session_factory, user.id)
+    at = NOW - timedelta(hours=1)
+    await _add_turn(session_factory, conv, at=at, input_tokens=1_000_000, output_tokens=0, cost_usd=0.25)
+    await _add_turn(session_factory, conv, at=at, input_tokens=1_000_000, output_tokens=0)
+    summary = await _summary(session_factory, user.id)
+    priced = estimate_cost_usd("anthropic", "claude-sonnet-4-20250514", 1_000_000, 0)
+    today = summary["windows"]["today"]
+    assert today["estimated_cost_usd"] == pytest.approx(0.25 + priced)
+    assert (today["turns"], today["input_tokens"]) == (2, 2_000_000)
+    [model] = summary["by_model"]
+    assert (model["turns"], model["input_tokens"]) == (2, 2_000_000)
+    assert model["estimated_cost_usd"] == pytest.approx(0.25 + priced)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["messages", "messages/stream"])
+async def test_http_send_paths_store_the_turns_exact_cost(client, session_factory, path):
+    from api.routes import agent as agent_routes
+    from main import app
+
+    user, token = await make_user(session_factory, f"exact-{path.count('/')}@example.com")
+    app.dependency_overrides[agent_routes.get_runtime] = lambda: UsageRuntime(cost_usd=0.0042)
+    try:
+        conv_id = (
+            await client.post("/api/agent/conversations", json={"title": "t"}, headers=auth_headers(token))
+        ).json()["id"]
+        resp = await client.post(
+            f"/api/agent/conversations/{conv_id}/{path}", json={"content": "hello"}, headers=auth_headers(token)
+        )
+        assert resp.status_code in (200, 201)
+    finally:
+        app.dependency_overrides.pop(agent_routes.get_runtime, None)
+    [row] = await _assistant_rows(session_factory, conv_id)
+    assert row.cost_usd == pytest.approx(0.0042)
+
+
+@pytest.mark.asyncio
+async def test_the_chat_applier_stores_and_reports_the_exact_cost(session_factory):
+    from api.routes.agent import build_chat_applier
+    from main import app
+
+    user, _ = await make_user(session_factory, "tg-exact@example.com")
+    saved = getattr(app.state, "agent_runtime", None)
+    app.state.agent_runtime = UsageRuntime(cost_usd=0.0042)
+    try:
+        result = await build_chat_applier(app, session_factory=session_factory)(str(user.id), "hi")
+    finally:
+        app.state.agent_runtime = saved
+    assert result["cost_usd"] == pytest.approx(0.0042)
+    [row] = await _assistant_rows(session_factory, result["conversation_id"])
+    assert row.cost_usd == pytest.approx(0.0042)
+
+
+def test_the_reply_footer_shows_the_exact_cost_when_the_turn_has_one():
+    from services.notifications import cards
+    from services.notifications.telegram import _usage_line
+
+    outcome = {
+        "usage": {"input_tokens": 1_000_000, "output_tokens": 0},
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-20250514",
+        "cost_usd": 0.0123,
+    }
+    assert cards.usage_line(outcome) == _usage_line(outcome) == "1.0M tokens · about $0.012"
+    del outcome["cost_usd"]
+    assert cards.usage_line(outcome) != "1.0M tokens · about $0.012"
+
+
+def test_no_footer_when_no_model_ran():
+    # A turn the daily cap refused before any model call.
+    from services.notifications import cards
+    from services.notifications.telegram import _usage_line
+
+    outcome = {"usage": {}, "provider": None, "model": None}
+    assert cards.usage_line(outcome) is None and _usage_line(outcome) is None

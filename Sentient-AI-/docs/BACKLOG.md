@@ -36,11 +36,11 @@ Still open: a Telegram `/stop` writes no audit row of its own (the web stop's `s
 | ID | Item | Where | Done when | Size |
 |---|---|---|---|---|
 | B1 | **Cost footer on every reply** ("5.3k in · 0.2k out · 2 calls · ≈$0.002"; "cached reply · $0") on Telegram and web | `agent.py`, `services/usage/pricing.py`, `TokenUsage.tsx` | every reply shows it | S |
-| B2 | **Daily budget per user** ($1 default, set in the wizard/Settings): warn at 80 %, stop at 100 % | `services/usage/`, `installation.py`, Settings | a capped user gets a clear message, audited | S |
+| B2 | **Shipped 2026-12.** **Daily budget per user** (capability `daily_spend_cap`, $5 default, set in Settings → Permissions): warn at 80 %, stop at 100 %, `/budget` on the web chat, Telegram and Slack | `services/usage/budget.py`, `runtime.py`, `CapabilitySettings.tsx` | done: a capped user gets a clear message, audited (`daily_budget_reached`). Not set in the wizard; costs outside chat turns (scam checks, mail reviews, embeddings) are not counted, as `/usage` does not count them | S |
 | B3 | Pricing table: Gemini 2.5-flash-lite, 3.x flash ids, price changes by date; usage shows "unpriced" never blank | `services/usage/pricing.py` | `/usage` prices every model in `Settings.tsx` | S |
 | B4 | Replay cache key includes the model (today a model switch can return the old model's answer within 2 min) | `services/agent/context_manager.py` | test proves it | S |
-| B5 | Loop detector on by default (hash of tool+args, 3 repeats → refuse) — coordinate with Krish, the browser work adds per-task caps | `runtime.py` | test | S |
-| B6 | Route tool-selection rounds to Flash-Lite, escalate to Flash for vision and the final answer | `runtime.py`, `providers.py` | measured token drop on the flight task | M |
+| B5 | **Shipped 2026-12** (b8128e69). Loop detector on by default (the same tool and arguments a third time in a turn is refused, the fifth ends the tool rounds; browser, desktop and screen calls not counted) | `runtime.py` | done: `test_tool_repeat_runtime.py` | S |
+| B6 | **Shipped 2026-12 as the background model** (81f55880): scheduled and trigger runs use the provider's cheap model (or the owner's `background_model`), falling back once to the chat model. Per-round routing inside a chat turn is not built | `services/automation/turns.py` | done: `test_background_model.py`; the flight-task token measurement is still open | M |
 
 ## Track C — Connectors and skills (what makes it "do anything")
 | ID | Item | Where | Done when | Size |

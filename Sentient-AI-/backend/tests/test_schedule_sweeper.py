@@ -287,6 +287,34 @@ async def test_over_budget_runs_are_skipped_with_one_notice_a_day(session_factor
 
 
 @pytest.mark.asyncio
+async def test_runs_over_the_persons_daily_ai_budget_get_their_own_notice_once(session_factory):
+    # The person's daily AI budget (daily_spend_cap), not the tasks' own
+    # rolling budget: the notice says which, in the runner's words.
+    notice = (
+        "Skipped: today's AI budget of $5.00 is used up. It resets at midnight your time; "
+        "the owner can raise it in Settings → Permissions."
+    )
+
+    class DailyCapped(FakeRunner):
+        async def run(self, request):
+            self.requests.append(request)
+            return UnattendedOutcome(status="skipped_daily_budget", reply=notice, run_id=request.run_id)
+
+    user, _ = await make_user(session_factory, "daily-cap@example.com")
+    first = await add_task(session_factory, user)
+    await add_task(session_factory, user, next_run_at=T0 + timedelta(hours=1))
+    clock, outbox = Clock(), Outbox()
+    svc = service(session_factory, DailyCapped(), outbox, clock)
+    await sweep(svc)
+    clock.now = T0 + timedelta(hours=1, minutes=1)
+    await sweep(svc)
+    assert [r.status for r in await runs(session_factory)] == ["skipped_daily_budget"] * 2
+    assert [t for _c, _u, t in outbox.sent] == [f"⏸ {notice}"]
+    row = await task_row(session_factory, first)
+    assert row.last_status == "skipped_daily_budget" and row.consecutive_errors == 0
+
+
+@pytest.mark.asyncio
 async def test_a_run_with_no_free_runner_slot_is_skipped_not_failed(session_factory):
     user, _ = await make_user(session_factory, "busy@example.com")
     task_id = await add_task(session_factory, user, label="Morning summary")

@@ -7,6 +7,9 @@
  */
 
 import type {
+  TeamSubtask,
+  TeamSummary,
+  TeamTier,
   AuthResponse,
   LoginCredentials,
   RegisterData,
@@ -454,6 +457,11 @@ export interface StreamHandlers {
   onToolCall?: (name: string, phrase?: string) => void;
   onToolResult?: (name: string) => void;
   onPendingApproval?: (approval: PendingApproval) => void;
+  /** The agent team's plan: one entry per sub-task. */
+  onTeamPlan?: (data: { task_id: string; subtasks: { id: string; goal: string; tier: TeamTier }[] }) => void;
+  /** One sub-task's progress; `attempt` and `model` are absent for checking/skipped. */
+  onTeamSubtask?: (data: { id: string; status: TeamSubtask["status"]; attempt?: number; model?: string }) => void;
+  onTeamDone?: (team: TeamSummary) => void;
   onBlocked?: (blocked: BlockedAction) => void;
   onDone?: (data: {
     content: string;
@@ -463,6 +471,8 @@ export interface StreamHandlers {
     blocked_actions?: BlockedAction[];
     /** This turn's screenshots, sent once and never saved. */
     images?: TurnImage[];
+    /** The agent team's final summary, when one ran. */
+    team?: TeamSummary | null;
   }) => void;
   onSaved?: (assistant: Message | null) => void;
   /** `reason` is ready to show (a provider failure's fix pointer already
@@ -551,6 +561,15 @@ export async function streamMessage(
         break;
       case "pending_approval":
         handlers.onPendingApproval?.(data as unknown as PendingApproval);
+        break;
+      case "team_plan":
+        handlers.onTeamPlan?.(data as unknown as Parameters<NonNullable<StreamHandlers["onTeamPlan"]>>[0]);
+        break;
+      case "team_subtask":
+        handlers.onTeamSubtask?.(data as unknown as Parameters<NonNullable<StreamHandlers["onTeamSubtask"]>>[0]);
+        break;
+      case "team_done":
+        handlers.onTeamDone?.(data as unknown as TeamSummary);
         break;
       case "blocked":
         // The streamed event carries the tool name as `tool`; the persisted
@@ -900,7 +919,7 @@ export async function installCapability(
  */
 export async function updateCapabilitySettings(
   key: string,
-  patch: Record<string, number>,
+  patch: Record<string, number | string>,
 ): Promise<CapabilityStatus[]> {
   const data = await request<{ capabilities: CapabilityStatus[] }>(
     `/capabilities/${key}/settings`,

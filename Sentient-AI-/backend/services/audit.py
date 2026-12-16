@@ -522,6 +522,22 @@ _EVENT_STATUS: dict[str, AuditStatus] = {
     "trigger_resumed": AuditStatus.approved,
     "trigger_deleted": AuditStatus.approved,
 
+    # The agent team started and finished a task (services/agent/team):
+    # ids, counts, statuses and cost only.
+    "team_task_started": AuditStatus.approved,
+    "team_task_finished": AuditStatus.approved,
+    # One proposal a team worker made: the tool, its arguments (redacted as
+    # any call's), the checker's mark and what came of it. A write it led to
+    # has its own tool_* rows. One that was not applied (the checker refused
+    # it, its part failed, a stop or a policy refusal, a duplicate) is
+    # team_proposal_refused (orchestrator._APPLIED_STATES).
+    "team_proposal": AuditStatus.approved,
+    "team_proposal_refused": AuditStatus.blocked,
+
+    # A person's turn was refused before any model call: today's AI spend
+    # reached the owner's daily_spend_cap (services/usage/budget.py).
+    "daily_budget_reached": AuditStatus.blocked,
+
     # top10:permission_tiers
     # A 7-day low-risk grant was made from a card or taken back, and a
     # connection's or the account's permission tier changed
@@ -677,6 +693,8 @@ class RuntimeAuditLogger:
         # carries (never a note's text); "origin" is the job that parked a
         # card outside a turn (security wave, services/security/call_checks.py).
         # "outcome" is "failed" on a call that ran and failed (connector health).
+        # "team_task_id", "subtask_id" and "applied" place a team_proposal(_refused) row
+        # in its task and say what came of the proposal (services/agent/team).
         for key in (
             "reason",
             "policy",
@@ -697,6 +715,9 @@ class RuntimeAuditLogger:
             "note_kinds",
             "origin",
             "outcome",
+            "team_task_id",
+            "subtask_id",
+            "applied",
         ):
             if entry.get(key) is not None:
                 reasoning[key] = entry[key]

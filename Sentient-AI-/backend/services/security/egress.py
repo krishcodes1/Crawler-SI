@@ -64,10 +64,17 @@ TEXT_BLOCK = "text"
 _WITHHELD_LABEL = "text Crawler could not check"
 
 
-def is_local_provider(provider: str, ollama_base_url: str) -> bool:
+# Ollama runs these models on ollama.com, whatever its base URL says.
+OLLAMA_CLOUD_SUFFIXES = ("-cloud", ":cloud")
+
+
+def is_local_provider(provider: str, ollama_base_url: str, *, model: str = "") -> bool:
     """True only for "ollama" on a loopback address, a *.localhost name or
-    host.docker.internal."""
+    host.docker.internal, and never for one of Ollama's cloud models
+    (*model* ending in -cloud or :cloud)."""
     if (provider or "").strip().lower() != "ollama":
+        return False
+    if (model or "").strip().lower().endswith(OLLAMA_CLOUD_SUFFIXES):
         return False
     try:
         host = (urlsplit(ollama_base_url or "").hostname or "").lower().rstrip(".")
@@ -85,12 +92,12 @@ def is_local_provider(provider: str, ollama_base_url: str) -> bool:
 
 
 async def hide_personal_for(
-    gate: Optional[Callable[[], Awaitable[bool]]], provider: str, ollama_base_url: str
+    gate: Optional[Callable[[], Awaitable[bool]]], provider: str, ollama_base_url: str, *, model: str = ""
 ) -> bool:
     """Whether this turn hides contact details: the owner's switch is on
     (*gate*; unwired reads as off, a gate error as on) and the provider is
-    not a local Ollama."""
-    if gate is None or is_local_provider(provider, ollama_base_url):
+    not a local Ollama (an Ollama cloud *model* is not local)."""
+    if gate is None or is_local_provider(provider, ollama_base_url, model=model):
         return False
     try:
         return bool(await gate())

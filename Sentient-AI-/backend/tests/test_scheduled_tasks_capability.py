@@ -43,6 +43,7 @@ def test_the_capability():
         "run_cap_cents": 5,
         "day_cap_cents": 25,
         "runs_per_day": 24,
+        "background_model": "",
     }
     for name in ("schedule.create", "schedule.briefing", "schedule.list", "schedule.pause", "schedule.delete"):
         assert registry.capability_for_tool(name) is cap
@@ -118,7 +119,7 @@ async def test_out_of_bounds_settings_are_worded_per_capability(session_factory)
     with pytest.raises(ValueError, match=r"Caps must be between \$1 and \$10,000."):
         await service.set_capability_settings("purchases", {"per_day_cap_usd": 0}, actor_id=owner.id)
     saved = await service.set_capability_settings("scheduled_tasks", {"runs_per_day": 6}, actor_id=owner.id)
-    assert saved == {"run_cap_cents": 5, "day_cap_cents": 25, "runs_per_day": 6}
+    assert saved == {"run_cap_cents": 5, "day_cap_cents": 25, "runs_per_day": 6, "background_model": ""}
 
 
 def test_the_install_default_zone_reads_crawler_timezone(monkeypatch):

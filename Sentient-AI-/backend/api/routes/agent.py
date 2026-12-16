@@ -78,6 +78,7 @@ from services.scam_check.web import answer_web_scam_command, parse_scam_command 
 from services.scheduler.timezones import TIMEZONE_HEADER, remember_zone
 from services.tutor import service as tutor_service
 from services.tutor.commands import parse_tutor_command
+from services.usage.budget import budget_text, daily_budget
 from services.tutor.state import TutorTurn
 
 logger = structlog.get_logger(__name__)
@@ -396,6 +397,7 @@ class MessageResponse(BaseModel):
     role: MessageRole
     content: str
     tool_calls: Optional[Union[Dict, List]] = None
+    team: Optional[Dict] = None
     attachments: Optional[List] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
@@ -1335,6 +1337,17 @@ async def send_message(
             assistant_message=MessageResponse.model_validate(tutor_reply_row),
         )
 
+    # /budget: today's AI spend against the daily cap (services/usage/budget.py),
+    # answered with fixed text like /tutor: no model call.
+    if _is_budget_command(body):
+        budget_user_row, budget_reply_row = await _record_budget_command(
+            db, current_user, conversation, getattr(request.app.state, "installation", None)
+        )
+        return AgentTurnResponse(
+            user_message=MessageResponse.model_validate(budget_user_row),
+            assistant_message=MessageResponse.model_validate(budget_reply_row),
+        )
+
     # Security wave (S3): "/scam <message>" (with any screenshots or files) is
     # checked out of turn (services/scam_check): no chat turn and no PromptGuard
     # input block on the pasted message, which is stored fenced as someone
@@ -1443,6 +1456,8 @@ async def send_message(
         content=agent_response.content,
         # Image data is delivered, never stored (spec §9): the row keeps the placeholder the model saw.
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+        team=agent_response.team,
+        cost_usd=agent_response.cost_usd,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -1504,6 +1519,9 @@ async def _persist_assistant_detached(
     llm_model: Optional[str] = None,
     loaded_tools: Optional[LoadedTools] = None,
     tutor: Optional[TutorTurn] = None,
+    *,
+    team: Optional[Dict[str, Any]] = None,
+    cost_usd: Optional[float] = None,
 ) -> None:
     """Persist an assistant turn outside any request session.
 
@@ -1521,6 +1539,10 @@ async def _persist_assistant_detached(
                     role=MessageRole.assistant,
                     content=content,
                     tool_calls=_stored_tool_calls(tool_calls) or None,
+                    # The team's summary and the turn's exact cost, as the
+                    # request's own save would store them.
+                    team=team,
+                    cost_usd=cost_usd,
                     **_usage_columns(usage, llm_provider, llm_model),
                 )
             )
@@ -1609,6 +1631,18 @@ async def stream_message(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
         )
 
+    # /budget: answered over the same frames a /tutor command uses (see send_message).
+    if _is_budget_command(body):
+        budget_user_row, budget_reply_row = await _record_budget_command(
+            db, current_user, conversation, getattr(request.app.state, "installation", None)
+        )
+        await db.commit()
+        return StreamingResponse(
+            _tutor_command_frames(budget_user_row, budget_reply_row),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
+
     # Security wave (S3): /scam is checked out of turn (see send_message) and
     # answered over the same frames a /tutor command uses.
     scam_text = parse_scam_command(body.content)
@@ -1682,6 +1716,8 @@ async def stream_message(
             response.model,
             loaded_tools,
             tutor,
+            team=response.team,
+            cost_usd=response.cost_usd,
         )
 
     async def event_stream():
@@ -1690,6 +1726,10 @@ async def stream_message(
         final_content = ""
         tool_calls_payload: list[dict[str, Any]] = []
         usage_payload: dict[str, Any] = {}
+        # The team's summary and the turn's exact cost, when the done frame
+        # has them.
+        team_payload: Optional[dict[str, Any]] = None
+        cost_payload: Optional[float] = None
         # The pair the turn actually ran on, from the done frame.
         turn_provider: Optional[str] = None
         turn_model: Optional[str] = None
@@ -1758,6 +1798,13 @@ async def stream_message(
                     if etype == "done":
                         final_content = data.get("content", "")
                         tool_calls_payload = data.get("tool_calls", []) or []
+                        team_payload = data.get("team") or None
+                        cost = data.get("cost_usd")
+                        cost_payload = (
+                            float(cost)
+                            if isinstance(cost, (int, float)) and not isinstance(cost, bool)
+                            else None
+                        )
                         usage_payload = data.get("usage", {}) or {}
                         turn_provider = data.get("provider") or None
                         turn_model = data.get("model") or None
@@ -1797,6 +1844,8 @@ async def stream_message(
                     role=MessageRole.assistant,
                     content=final_content,
                     tool_calls=_stored_tool_calls(tool_calls_payload) or None,
+                    team=team_payload,
+                    cost_usd=cost_payload,
                     **_usage_columns(usage_payload, turn_provider, turn_model),
                 )
                 db.add(assistant)
@@ -1843,6 +1892,8 @@ async def stream_message(
                         turn_model,
                         loaded_tools,
                         tutor,
+                        team=team_payload,
+                        cost_usd=cost_payload,
                     )
                 )
 
@@ -1902,6 +1953,30 @@ async def _record_tutor_command(
     reply_row = Message(
         conversation_id=conversation.id, role=MessageRole.assistant, content=outcome.reply
     )
+    db.add(reply_row)
+    conversation.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    await db.refresh(user_row)
+    await db.refresh(reply_row)
+    return user_row, reply_row
+
+
+def _is_budget_command(body: Any) -> bool:
+    """A whole message of "/budget" with nothing attached."""
+    return not body.images and not body.file_ids and body.content.strip().lower() == "/budget"
+
+
+async def _record_budget_command(
+    db: AsyncSession, user: User, conversation: Conversation, installation: Any
+) -> tuple[Message, Message]:
+    """Answer /budget and write both rows: the person's message and the fixed
+    reply (no provider, model or token columns: no model was called). The
+    caller commits."""
+    user_row = Message(conversation_id=conversation.id, role=MessageRole.user, content="/budget")
+    db.add(user_row)
+    await db.flush()
+    reply = budget_text(await daily_budget(db, installation, str(user.id)))
+    reply_row = Message(conversation_id=conversation.id, role=MessageRole.assistant, content=reply)
     db.add(reply_row)
     conversation.updated_at = datetime.now(timezone.utc)
     await db.flush()
@@ -2060,6 +2135,8 @@ class ApprovedCall:
     tool_name: str
     result: Any
     row_id: Any
+    # What the paused turn had read before the card (ApprovedStep.read_places).
+    read_places: tuple[str, ...] = ()
 
 
 @dataclass
@@ -2222,6 +2299,7 @@ async def _resume_after_approval(
             approved.tool_name,
             approved.result,
             image_delivered=_channel_image(approved.tool_name, approved.result) is not None,
+            read_places=approved.read_places,
         )
     else:
         history = _history_from_rows(rows)
@@ -2287,6 +2365,8 @@ async def _resume_after_approval(
         role=MessageRole.assistant,
         content=agent_response.content,
         tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+        team=agent_response.team,
+        cost_usd=agent_response.cost_usd,
         **_usage_columns(
             agent_response.usage, agent_response.provider, agent_response.model
         ),
@@ -2439,6 +2519,7 @@ async def _apply_decision(
     )
     # For the resumed turn only; never shown to the user.
     resume_stop_mark = result.pop("resume_stop_mark", None)
+    read_places = tuple(result.pop("read_places", None) or ())
     if approved and "error" not in result and result.get("origin"):
         # A card an unattended run parked: its one call ran and is recorded;
         # no model turn resumes (services.agent.unattended).
@@ -2466,7 +2547,7 @@ async def _apply_decision(
     # swallowed failure left Telegram with a line that said nothing.
     turn = TurnUsage()
     approved_call = (
-        ApprovedCall(str(result.get("tool", "")), result.get("result"), recorded.id)
+        ApprovedCall(str(result.get("tool", "")), result.get("result"), recorded.id, read_places)
         if recorded is not None
         else None
     )
@@ -2919,12 +3000,20 @@ def build_unattended_runner(app: Any, session_factory: Any = async_session):
             return {}
         return await installation.capability_settings("scheduled_tasks")
 
+    # The owner's agent_team cheap_model names a background run's cheap model
+    # too, whether or not the team itself is on.
+    async def team_settings_source() -> dict[str, Any]:
+        if installation is None:
+            return {}
+        return await installation.capability_settings("agent_team")
+
     return UnattendedTurnRunner(
         runtime=lambda: getattr(app.state, "agent_runtime", None),
         session_factory=session_factory,
         build_context=build_context,
         usage_columns=_usage_columns,
         settings=settings_source,
+        team_settings=team_settings_source,
     )
 
 
@@ -3376,6 +3465,8 @@ def build_chat_applier(
                     role=MessageRole.assistant,
                     content=agent_response.content,
                     tool_calls=_stored_tool_calls(agent_response.tool_calls) or None,
+                    team=agent_response.team,
+                    cost_usd=agent_response.cost_usd,
                     **_usage_columns(
                         # top10:voice_notes: a replay-cache hit answers no
                         # usage, but a seeded turn still spent its seed.
@@ -3426,6 +3517,9 @@ def build_chat_applier(
             "provider": agent_response.provider,
             "model": agent_response.model,
             "served_model": agent_response.served_model,
+            # Its exact cost when it ran on more than one model (a
+            # failover, a team), which the cost line shows instead.
+            "cost_usd": agent_response.cost_usd,
         }
 
     # top10:file_extraction: a channel asks this before it downloads a file,

@@ -94,6 +94,39 @@ the chat gets what ran and why it stopped, in plain words
 - `context_manager.py` — token estimation, per-model context windows, message summarization/compression, offered-tool-set selection, turn-replay cache. The offered array holds up to `MAX_OFFERED_TOOLS` = 64 tools (24 for a model whose window is under 64k tokens, `offered_tool_cap`); a tool is chosen together with its `UNDO_COMPANIONS` (create with list and delete) and its `LADDER_COMPANIONS` (`browser.read` with `browser.act` and `browser.checkout`, the tools its own refusals name), or not at all.
 - `audit_facts.py` — `keep_facts`/`FactRules`: what a `tool_executed` audit row keeps of a result by allowlist (numbers, flags, named ids and Crawler's own words; any other list counted). `runtime.result_for_audit` uses it with each skill's rules for `schedule.*`, `study.*` and `triggers.*` results.
 
+## Agent team (`backend/services/agent/team/`)
+
+Spec: `docs/superpowers/specs/2026-12-08-agent-team-design.md`. Entered from `AgentRuntime.chat()`
+(`_team_settings_for`) when the `agent_team` capability is on, except for a team member's or apply
+turn, a resumed approval, an errand or a tutor-mode turn.
+
+- `orchestrator.py` — `run_team` / `TeamCall`: triage on the cheap tier ("direct" falls back to
+  the single agent), a plan on the strong tier, workers in dependency waves (at most three at once)
+  as `chat(team_member=True)` turns under a `WorkerFence`, a read-only checker per part with up to
+  two reworks one tier up, one scripted apply turn per distinct checked proposal (shared
+  `StandingConsent`, taint seeded from everything the task read, `_Task.read`), then the reply and
+  its final check. Events `team_plan` / `team_subtask` / `team_done`; audit rows
+  `team_task_started`, `team_task_finished`, `team_proposal`, `team_proposal_refused`. Statuses
+  verified, unverified, partial, stopped, budget.
+- `plan.py` — `parse_triage`, `parse_plan` (1–5 parts, only the turn's own tools, writes classified
+  by `fence.classify_tool`), `order` (waves), `first_object`, `PlanError`.
+- `tiers.py` — `Tiers`: cheap / standard / strong model on the chat's own provider (`CHEAP_DEFAULTS`,
+  owner overrides), `mark_failed` falls back to the chat model, `bump` for reworks.
+- `budget.py` — `TeamBudget`: the task's USD pool (live 25¢, background min(15¢, the run's
+  limit)), a quarter held back for checking and the reply, even shares for workers.
+- `fence.py` — `WorkerFence` (extends `UnattendedRun`): reads run, writes become proposals
+  (`PROPOSED_RESULT`), anything else is refused; the checker's variant allows reads only.
+- `scripted.py` — `ScriptedProvider`: the apply turn's stand-in model, asking for exactly one
+  checked call, so every gate of a normal turn decides it.
+- `prompts.py` — every fixed team prompt (triage, plan, worker and checker blocks, final check,
+  reply instruction).
+- Capability `agent_team` (`services/capabilities/agent_team.py`): limits and tier overrides,
+  string settings checked against `installation._MODEL_RE`. Persistence: `messages.team`
+  (migration `0038_message_team`). Frontend: `components/TeamCard.tsx`, live state in
+  `pages/Chat.tsx`, the `agent_team` group in `CapabilitySettings.tsx`; Telegram/Slack progress
+  lines in `services/notifications/progress.phrase_for`.
+- Tests: `tests/test_team_*.py`, `TeamCard.test.tsx`.
+
 ## Built-in tools (`backend/services/tools/`)
 
 - `desktop.py` — `desktop.screenshot` (mss capture, downscale, capability-gated).
@@ -101,7 +134,7 @@ the chat gets what ran and why it stopped, in plain words
 - `html_text.py` — readable-text extraction and search-result parsing helpers used by `web.py`.
 - `net.py` — egress guard (SSRF-checked HTTP client) shared by the web tools.
 - `reminders.py` — `reminders.now`/`create`/`list`/`cancel` (the model's clock + scheduling).
-- `memory.py` — `memory.remember`: saves one fact the user stated about themselves, only through its approval card (refuses secrets, duplicates, memory switched off or full).
+- `memory.py` — `memory.remember`: saves one fact the user stated about themselves, only through its approval card (refuses secrets, duplicates, memory switched off or full); stores `origin` "agent", or "untrusted" with the card's runtime-set `_read_from`.
 - `watch.py` — `watch.create`/`list`/`delete`: the owner's page watches (create and delete behind the approval card; the URL is checked against the network policy).
 - `system.py` — capability report tool + `system.install_capability` (fixed argv allowlist installer, e.g. hidden browser).
 - `browser/` — Crawler's own browser (one per user, `session.py`; egress guard `guard.py`; sign-in/2FA handoff `handoff.py`; ARIA outline `snapshot.py`). `actions.py` is `browser.read` (READ; its click, which has no card, only follows a plain link to no order path (an order history aside) or clicks a control outside any form on a page with no total, payment method on file or wallet, `markers.read_click_allowed`, and the guard never lets it, or a handoff the model asked for, open an order step or send anything to an order address; while it clicks, no page script sends anything but a GET), `act.py` is `browser.act` (WRITE, one card per call unless `bind_async` judged it an errand step on the live page (`_errand`: a key that only moves, typing into search, quantity, zip or promo fields, a site search by GET, a plain link, a click or choice whose English words read as no outcome, cart words for a POST button), stored as `_page.errand` with the target's words and the fields' kinds; tied to the page by `_page` (origin, address and outline, for every act, a key press included); `bind_async` puts a masked picture of the page with the target outlined in red on every card, kept in memory and served by `approval_image`, and a money warning from the page's facts; never into a password or card field, never on `http://`, never a click, submit or Enter that pays — the control that would send the form is judged (`markers.pays`): a purchase-worded button, a form holding a card, a POST to an order path, or a button on a page showing an order total next to a payment method on file is `use_checkout`), `checkout/` is `browser.checkout` (FINANCIAL, one card per purchase: `markers.py` is the one classifier of card fields, buttons that pay and pages where an order is placed, shared by the facts, the outline, the screenshot mask and `browser.act`; `facts.py` reads the origin, the on-screen total nearest the card form, items, card fields and the order button's target off the page, `merchant.py` refuses the wrong or a look-alike host, `amounts.py` parses money, `ledger.py` writes the `purchases` audit rows and sums the last 24 h over every submitted card (a decline excepted), `toolkit.py` runs precheck → begin (the card's facts and an in-memory screenshot) → run (decrypts the card at fill time only, submits, reads the confirmation)). `pagememory.py` is the page the last read observed, which act and checkout are checked against; `egress_proxy.py` is the forward proxy Chrome is launched with (every connection to an address the guard judged; a listed site's walled page is loaded by Chrome through it); `_shared.py` holds the helpers the three toolkits share (the outline, the masked screenshot, the handoff and its window: `hand_over` when a toolkit hands the page to the person, `take_back` on the agent's next action; `settle`, which after the load also waits for the DOM to stop mutating, 250 ms idle within a 2.5 s cap, so the outline's positional refs do not go stale under lazy content (`test_browser_settle.py`); a bot wall, like an HTTP-refused page in `actions.py`, carries `finish_link`, the address the person opens to finish there themselves).
@@ -162,7 +195,7 @@ the chat gets what ran and why it stopped, in plain words
 
 ## Notifications (`backend/services/notifications/`)
 
-- `telegram.py` — long-polling `TelegramService` (the getUpdates offset written to `telegram_offset.json` in the app's data folder once each batch is handled, so a restart does not replay it; `test_telegram_offset.py`): link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
+- `telegram.py` — long-polling `TelegramService` (the getUpdates offset written to `telegram_offset.json` in the app's data folder once each batch is handled, so a restart does not replay it; `test_telegram_offset.py`): link-code linking, `/stop`/`/new`/`/pending`/`/usage`/`/budget`/`/help`, message + callback (approve/deny) handling as per-chat tracked tasks, the per-reply cost line, `NotifyingApprovalStore`.
 - `telegram_manager.py` — starts/restarts/stops the poller at runtime as settings change; serializes concurrent apply calls.
 - `progress.py` — `TurnProgress`: turns a running turn's tool_call events into short fact-only lines ("Opening canvas.nyit.edu…") and paces them. On Telegram and Slack (given `edit` and `delete`): one message per turn after a 2 s grace, edited in place at most every 1.5 s (newest 8 lines of at most 120 characters, a repeat shown as "×2"), deleted once the reply may go, or edited to "Done." when it cannot be (`test_progress_edits.py`). Elsewhere separate lines (2 s grace, one per 4 s, no repeats, 6 per turn). Either way the reply comes at least 1 s after the last send or edit.
 - `reminders.py` — `ReminderService`: delivers due reminders (Telegram when linked).
@@ -172,18 +205,19 @@ the chat gets what ran and why it stopped, in plain words
 
 - `pricing.py` — list-price table and `estimate_cost_usd` per model.
 - `summary.py` — aggregates one account's usage across today/7d/30d/all-time windows, per-model breakdown, timezone-aware bucketing.
+- `budget.py` — the daily spend cap: today's spend (the `/usage` figure in the person's zone) against `daily_spend_cap`'s limit, and the words of its refusal, 80% line and `/budget`.
 
 ## Other services
 
 - `backend/services/audit.py` — `RuntimeAuditLogger` + `append_audit_log`/`append_auth_event`: HMAC hash-chained, per-user tamper-evident log.
 - `backend/services/auth.py` — registration, authentication, account lockout tracking.
-- `backend/services/memory.py` — renders saved per-user memories into the system prompt; injection screening on write.
+- `backend/services/memory.py` — renders saved per-user memories into the system prompt (an "untrusted" one prefixed "(from <place>)"); injection screening on write.
 - `backend/scripts/verify_audit_log.py` — standalone CLI to verify the audit chain's integrity end to end.
 - `backend/scripts/checkout_facts_probe.py` — read-only probe: runs the checkout detector (`collect_checkout_facts` / `classify_facts`) against a live page in Crawler's own browser profile, never submitting anything.
 
 ## Models & migrations
 
-Models (`backend/models/`): `user.py` (User, telegram link fields), `conversation.py` (Conversation/Message/MessageRole), `audit.py` (AuditLog/AuditStatus, hash chain columns), `connector.py` (ConnectorConfig + enums), `installation.py` (single-row Installation), `memory.py` (Memory/MemoryCategory/MemorySource), `pending_action.py` (PendingAction — persisted approvals), `reminder.py` (Reminder/ReminderSource/ReminderStatus), `page_watch.py` (PageWatch/PageWatchStatus), `vault_item.py` (VaultItem — the owner's sealed card: kind, label, masked, AES-GCM blob; never plaintext).
+Models (`backend/models/`): `user.py` (User, telegram link fields), `conversation.py` (Conversation/Message/MessageRole), `audit.py` (AuditLog/AuditStatus, hash chain columns), `connector.py` (ConnectorConfig + enums), `installation.py` (single-row Installation), `memory.py` (Memory/MemoryCategory/MemorySource/MemoryOrigin), `pending_action.py` (PendingAction — persisted approvals), `reminder.py` (Reminder/ReminderSource/ReminderStatus), `page_watch.py` (PageWatch/PageWatchStatus), `vault_item.py` (VaultItem — the owner's sealed card: kind, label, masked, AES-GCM blob; never plaintext).
 
 Migrations (`backend/alembic/versions/`), oldest first:
 - `0001_baseline_schema.py` — baseline schema (everything `create_all()` used to build); stamped, never run, on pre-Alembic DBs.
@@ -227,7 +261,7 @@ Top10 wave 1 integration (`test_top10_wave1_integration.py`): where the merged s
 - `Connectors.tsx` — connector list, create/edit/health.
 - `Dashboard.tsx` — home: approvals, connector health, usage snapshot.
 - `Login.tsx` — login/register ("Create one" only while registration is open; otherwise a plain hint. A register attempt that gets 403 asks the setup status again and shows the matching hint).
-- `Memory.tsx` — memory list/create/edit/search.
+- `Memory.tsx` — memory list/create/edit/search, with a tag saying where each memory's words came from (`origin`).
 - `Settings.tsx` — profile, password, Permissions (capabilities), owner Server section, account export/delete.
 - `Automations.tsx` — `/automations`: scheduled tasks (create with the reads from `GET /api/schedules/tools`, run now, pause, delete, webhook on/new token/off with the token shown once on its row), reminders and app triggers. The task form also makes a heartbeat (freq `interval`, quiet, hourly by default, overnight windows allowed; its runs a day are shown against `scheduled_tasks`' `runs_per_day` from `GET /capabilities`, with a warning past it) or a webhook-only task (freq `event`), and the `crawler.started` / `task.finished:<id>` hooks.
 - `Setup.tsx` — first-run wizard: owner account → provider → Telegram → permissions → summary.
@@ -241,7 +275,7 @@ Top10 wave 1 integration (`test_top10_wave1_integration.py`): where the merged s
 
 - `Brand.tsx` — logo/wordmark variants.
 - `CapabilityList.tsx` — renders capability switches (on/blocked-with-fix/blocked-until-installed/off) for Setup and Settings; with an `onSettingsChange` handler (Settings only) it renders `CapabilitySettings` under a switch.
-- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents) and runs per 24 hours, `video_transcripts`' minutes per request and per day and days kept, and `knowledge_base`'s per-person limits.
+- `CapabilitySettings.tsx` — the settings under a switch, saved on blur or Enter through `PUT /capabilities/{key}/settings` within the server's bounds (whole numbers 1 to 10,000): `purchases`' "Per purchase (USD)" / "Per day (USD)", `scheduled_tasks`' per-run and per-24-hours budgets (entered in dollars, stored in cents), runs per 24 hours and background model, `video_transcripts`' minutes per request and per day and days kept, `knowledge_base`'s per-person limits, `agent_team`'s limits and model names, and `model_failover`'s backup provider and model (text fields).
 - `ChatComposer.tsx` — message input: text, image attach/paste/drag.
 - `ConfirmDialog.tsx` — branded async `window.confirm()` replacement, focus-trapped.
 - `ErrorBoundary.tsx` — top-level React error boundary.
@@ -705,3 +739,105 @@ tool_rule_builtins (0031)`.
 - Intake hooks: `services/files/intake.py` calls `screen` for every inbound file and `annotate`
   for attachment entries; `services/files/prompting.py` appends `attachment_check_line`.
 - Backend tests: `backend/tests/file_reputation/` and `backend/tests/connectors/test_attachment_hash.py`.
+
+### Runtime guardrails (2026-12, from the OpenClaw comparison)
+
+- Repeat-call guard (backlog B5): `backend/services/agent/runtime.py` — `repeat_key`, the
+  `REPEAT_*` constants and the check at the top of each call in `_run_turn`. The same call (tool name
+  as called, so each account counts apart; arguments as sorted-key JSON) a third time in one turn is
+  not run and the model reads `REPEAT_NOTE` (`tool_repeat`, audited, in the web's refused list); the
+  fifth ends the tool rounds (`tool_repeat_limit`; the rest of its round gets `tool_blocked` rows) and
+  the turn closes like the round cap, with a no-tools wrap-up led by `REPEAT_STOP_REPLY`. A counted
+  call that ran and that the tool registry files as a write, delete, run or payment (`_reads_only`)
+  clears the reads' counts, so checking a write landed is no repeat; writes keep counting, and an
+  MCP tool resets nothing. `browser.*` and `desktop.*` neither count nor reset. Tests:
+  `test_tool_repeat_runtime.py`.
+- Model failover (capability `model_failover`, on, low risk; settings `fallback_provider` and
+  `fallback_model`, both blank = off): `backend/services/agent/failover.py` (`provider_trouble`:
+  only an unreachable provider (`ProviderError.unreachable`; not a misconfigured base URL), a refused
+  key (`key_refused`: HTTP 401-403, or a 400 whose structured error says so, Gemini's
+  `API_KEY_INVALID` or Anthropic's credit balance, `providers._key_refused`), HTTP 404, 408, 429 or
+  5xx rests a pair or moves a turn; any other 400, a 413/422, a context or output limit, a safety
+  block or a blank reply surfaces as before; `backup_pair`: both settings, a different pair, never a cloud provider or an
+  Ollama `-cloud`/`:cloud` model for an Ollama turn; `Cooldowns`: a pair rests exactly
+  `retry_after` (every provider reads Retry-After on a 429), 600 s after a refused key, else
+  60 s, then 300 s on a failure within 300 s once that rest is over (failures during a rest leave
+  it as it is); a success clears it, and `invalidate_providers` (a key or default changed) clears
+  them all). `runtime.py`: `use_failover_settings` (wired in `main.py`), `_backup_for`, `_builds`,
+  `_fail_over` (skips, unrested, a backup that cannot take the turn's pictures or sound); `chat`
+  sends a turn whose pair is resting straight to the backup when it can take the turn's pictures
+  and sound (that turn has no failover of its own:
+  a failing backup does not send it back to the resting primary), and `_run_turn` asks a failed
+  model call again on the backup once (lease held on the turn's `AsyncExitStack`), then runs the
+  rest of the turn there; a Stop during the backup's call rests nothing. The response names the
+  pair that ran last and carries `cost_usd` after a failover: each call at its own pair's list
+  price, None once a call's model has none (the turn's meter, which charges such a call at the
+  highest listed rates, is for the spend caps only);
+  the `sensitive_data_hidden` row names both providers. Team member and apply turns, unattended
+  runs (their runner retries on the chat model) and `complete_once` never fail over. Frontend: the
+  `model_failover` group in `CapabilitySettings.tsx`. Tests: `test_model_failover.py`,
+  `test_providers.py`, `CapabilitySettings.test.tsx`.
+- A reply's exact cost: `messages.cost_usd` (migration `0040_message_cost`, null = priced from
+  tokens), stored from `AgentResponse.cost_usd` / the done frame's `cost_usd` (a failover, or a
+  team: `_Ledger.priced_usd`, None once a call is unpriced, while the team's limit and a background
+  run's budget count `team["cost_usd"]`, the high estimate) by the `api/routes/agent.py` save sites,
+  `_persist_assistant_detached` (with `team`) and `automation/turns.py`; preferred by
+  `usage/summary.py` (and so `/usage` and the daily spend cap's "today") and by
+  `format_turn_usage_line` (the Telegram and Slack reply footer, via the outcome's `cost_usd`;
+  `cards.usage_line` shows none when no model ran). Tests: `test_usage.py`,
+  `test_daily_spend_cap.py`, `test_background_model.py`, `test_team_tiers_budget.py`.
+- Cheap model for background runs (backlog B6): `backend/services/automation/turns.py`
+  (`UnattendedTurnRunner._background_model`, `team_settings`, wired with the agent_team settings in
+  `api/routes/agent.build_unattended_runner`). A scheduled or trigger run asks the scheduled_tasks
+  `background_model` when set, else `Tiers(...).model("cheap")` (agent_team `cheap_model`
+  honoured; Ollama keeps its model), resolved inside the run's error handling (no provider = a
+  `not_configured` run); a provider failure (unreachable, 404, 408, 429, 5xx; not a refused key,
+  nor an error raised after billing) before any tool call was recorded or token billed retries the
+  turn once on the chat model. Unattended runs never use model failover. Errands keep the chat
+  model. Setting default in
+  `SCHEDULE_SETTINGS_DEFAULTS`; "Background model" field in `CapabilitySettings.tsx`. Tests:
+  `test_background_model.py`.
+- Daily spend cap (backlog B2; capability `daily_spend_cap`, on, low risk; setting
+  `daily_limit_cents`, default 500 = $5 per person per day): `backend/services/usage/budget.py`
+  (`daily_budget` = the `/usage` "today" figure from midnight in `users.timezone`, else UTC, and
+  the limit, or None while the switch is off; `budget_text`, `refusal_text`, `warning_text`,
+  `warn_now` with its in-memory once-a-day record, `budget_replier` for the chat channels).
+  `runtime.py`: `use_daily_budget` (wired in `main.py`), and `chat` refuses a turn at or over the
+  limit before any model call (not a team member's or apply turn) with the fixed sentence and one
+  `daily_budget_reached` row (blocked), `unattended_stop="daily_budget"`. A turn resumed after an
+  approval is checked too: the approved call has run, and over the limit the follow-up is "Done:
+  <action>. You've reached today's AI budget …, so I've stopped there." (`stopped_there_text`).
+  `_with_budget_warning` adds the 80% line once a day. Background runs:
+  `UnattendedTurnRunner._run` asks `runtime.daily_budget_reached` before it writes the run's
+  conversation and returns `skipped_daily_budget` with `skip_text` as its reply, which the
+  schedule (`_budget_notice`, once per 24 h), trigger (`_suppress`, note `daily_budget`) and errand
+  sweepers send as their notice; the turn's own check is the backstop and maps to the same status.
+  `/budget` in the web chat (`api/routes/agent._record_budget_command`), Telegram
+  (`_handle_budget`) and Slack (the "budget" keyword); Telegram's `/usage` counts today in the same
+  zone (`budget.person_zone`). Not capped: spend outside chat turns, which `/usage` does not count
+  either: the `complete_once` callers (`/scam` checks, mail-scan reviews, the briefing overview,
+  voice-note transcription, the errand finder). Frontend: the `daily_spend_cap` group in
+  `CapabilitySettings.tsx`. Tests: `test_daily_spend_cap.py`, and the daily-budget tests in
+  `test_schedule_sweeper.py`, `test_trigger_service.py`, `test_errand_runs.py`.
+- Memory provenance: `memories.origin` (owner, agent, untrusted, system; migration
+  `0039_memory_origin` maps old rows from `source`) and `origin_detail`.
+  `services/agent/taint.py` `read_place` names where an untrusted result came from (the `url`'s
+  host, IDNA-encoded and only `[a-z0-9.-]`, else "a web page"; else the app; none for the owner's
+  own records, `_OWN_FAMILIES`, or a failed result holding only Crawler's error words) and
+  `TaintTracker` keeps every place once, in read order (`read_label`: "a and b", "a and 2 other
+  places", at most 120 characters), so a page cannot hide behind a later trusted read. A card's
+  places ride to the turn resumed after its approval (`AgentRuntime._card_places`, in memory;
+  `ApprovedStep.read_places`). The label is best effort within that turn chain: words carried
+  through the owner's own stores (say `study.save` then `study.review`) are not traced. The
+  runtime adds the label to a `memory.remember` card as `_read_from` after the bind (never from
+  the model: the toolkit refuses the key), and `_card_risk_note` gives the fixed "Proposed after
+  reading …" note; `plain_place` strips control and format characters wherever a place is shown
+  (the note, the memory block). The Memory routes write
+  "owner" (an edit of the words too); any other writer gets "system". The key is hidden on every
+  card (`cards.card_arguments`, Telegram's `_RESERVED_KEY_TOOLS`, `approvalArguments.ts`).
+  Tests: `test_memory_origin.py`, `Memory.test.tsx`.
+- Team proposal audit: `services/agent/team/orchestrator._apply` writes `team_proposal`
+  (approved) for a proposal that ran, waits on its card or whose apply turn broke
+  (`_APPLIED_STATES`), and `team_proposal_refused` (blocked, `services/audit._EVENT_STATUS`)
+  for one the checker refused, a stop or a policy skipped, or a duplicate. Tests:
+  `test_team_orchestrator.py`.

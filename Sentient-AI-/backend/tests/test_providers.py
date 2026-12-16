@@ -1538,3 +1538,93 @@ def test_audio_helpers_and_who_hears_audio():
     for name in ("anthropic", "openai", "ollama", "grok", "deepseek", "groq", "mistral", "", None, "nope"):
         assert providers.provider_hears_audio(name) is False
     assert LLMProvider.supports_audio is False and GeminiProvider.supports_audio is True
+
+
+# ---------------------------------------------------------------------------
+# What model failover reads off an error (services/agent/failover.py)
+# ---------------------------------------------------------------------------
+
+
+def _rate_limited(error_for, wait: str) -> Exception:
+    exc = error_for(429, "slow down")
+    exc.response.headers["retry-after"] = wait
+    return exc
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limit_carries_its_retry_after_on_the_sdk_providers(fake_anthropic, fake_openai):
+    anthropic_provider = AnthropicProvider(api_key="k")
+    anthropic_provider._client.error = _rate_limited(_anthropic_error, "12")
+    grok = GrokProvider(api_key="k")
+    grok._client.error = _rate_limited(_openai_error, "3")
+    for provider, wait in ((anthropic_provider, 12.0), (grok, 3.0)):
+        with pytest.raises(ProviderError) as excinfo:
+            await provider.complete([{"role": "user", "content": "hi"}])
+        assert (excinfo.value.retry_after, excinfo.value.unreachable) == (wait, False)
+
+
+@pytest.mark.asyncio
+async def test_an_sdk_connection_error_is_unreachable(fake_anthropic):
+    import anthropic
+
+    provider = AnthropicProvider(api_key="k")
+    provider._client.error = anthropic.APIConnectionError(
+        request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    )
+    with pytest.raises(ProviderError) as excinfo:
+        await provider.complete([{"role": "user", "content": "hi"}])
+    assert (excinfo.value.status_code, excinfo.value.unreachable) == (None, True)
+
+
+def test_an_http_rate_limit_and_a_transport_error_say_so():
+    request = httpx.Request("POST", "http://localhost:11434/api/chat")
+    response = httpx.Response(429, request=request, text="busy", headers={"retry-after": "4"})
+    with pytest.raises(ProviderError) as excinfo:
+        providers._raise_provider_error("ollama", httpx.HTTPStatusError("x", request=request, response=response))
+    assert (excinfo.value.status_code, excinfo.value.retry_after) == (429, 4.0)
+    with pytest.raises(ProviderError) as excinfo:
+        providers._raise_transport_error("ollama", httpx.ConnectError("refused", request=request))
+    assert excinfo.value.unreachable is True
+
+
+def _gemini_400(reason: str) -> httpx.Response:
+    body = {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
+                      "status": "INVALID_ARGUMENT",
+                      "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": reason}]}}
+    return httpx.Response(400, json=body, request=httpx.Request("POST", "https://generativelanguage.googleapis.com/x"))
+
+
+def test_a_bad_key_gemini_answers_with_a_400_is_a_refused_key():
+    for reason, refused in (("API_KEY_INVALID", True), ("FIELD_INVALID", False)):
+        response = _gemini_400(reason)
+        with pytest.raises(ProviderError) as excinfo:
+            providers._raise_provider_error(
+                "gemini", httpx.HTTPStatusError("x", request=response.request, response=response)
+            )
+        assert (excinfo.value.status_code, excinfo.value.key_refused) == (400, refused)
+
+
+@pytest.mark.asyncio
+async def test_an_anthropic_credit_balance_400_is_a_refused_key(fake_anthropic):
+    provider = AnthropicProvider(api_key="k")
+    for message, refused in (
+        ("Your credit balance is too low to access the Anthropic API.", True),
+        ("prompt is too long: 250000 tokens > 200000 maximum", False),
+    ):
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+        provider._client.error = _anthropic_error(400, body)
+        with pytest.raises(ProviderError) as excinfo:
+            await provider.complete([{"role": "user", "content": "hi"}])
+        assert excinfo.value.key_refused is refused
+
+
+def test_a_misconfigured_base_url_is_not_unreachable():
+    request = httpx.Request("POST", "http://localhost:11434/api/chat")
+    for exc, unreachable in (
+        (httpx.UnsupportedProtocol("ftp", request=request), False),
+        (httpx.LocalProtocolError("bad header", request=request), False),
+        (httpx.ConnectTimeout("slow", request=request), True),
+    ):
+        with pytest.raises(ProviderError) as excinfo:
+            providers._raise_transport_error("ollama", exc)
+        assert excinfo.value.unreachable is unreachable, type(exc).__name__

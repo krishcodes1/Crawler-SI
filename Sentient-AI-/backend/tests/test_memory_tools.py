@@ -662,7 +662,13 @@ async def test_a_memory_copied_from_a_fetched_page_is_flagged_on_its_card(sessio
     assert [action for action, _ in page.calls] == ["fetch_page"]
     [pending] = response.pending_approvals
     assert pending.tool_name == TOOL
-    assert pending.arguments == {"content": _TipsPage.SENTENCE, "category": "preference"}
+    # The card stores where the memory was proposed after reading (the
+    # runtime's _read_from, hidden on every card: tests/test_memory_origin.py).
+    assert pending.arguments == {
+        "content": _TipsPage.SENTENCE,
+        "category": "preference",
+        "_read_from": "tips.example.org",
+    }
     # The card warns that the text came from something Crawler read, in
     # plain words (services/agent/taint.py and the runtime's risk note).
     assert pending.risk_note and "was copied from something I read" in pending.risk_note
@@ -810,7 +816,7 @@ async def test_audit_rows_never_store_the_memory_text(session_factory):
 async def test_the_memory_api_reports_an_agent_memory_as_proposed_by_the_assistant(
     session_factory, client
 ):
-    # The Memory page shows its "proposed by assistant" tag for source=agent;
+    # The Memory page tags it "Assistant" (origin agent, source agent);
     # this is the field it reads.
     user, token = await make_user(session_factory, email="mem-api@example.com")
     stored = await MemoryToolkit(session_factory).execute("remember", GOOD, str(user.id))
@@ -821,6 +827,7 @@ async def test_the_memory_api_reports_an_agent_memory_as_proposed_by_the_assista
     [memory] = resp.json()
     assert memory["id"] == stored["memory_id"]
     assert memory["source"] == "agent" and memory["category"] == "preference"
+    assert (memory["origin"], memory["origin_detail"]) == ("agent", None)
     assert memory["content"] == GOOD["content"]
 
 

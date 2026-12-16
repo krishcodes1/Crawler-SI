@@ -814,6 +814,21 @@ class StandingConsent:
                 logger.info("standing_consent_suspended", user_id=self.user_id)
         self._scanned = len(results)
 
+    def next_turn(self) -> None:
+        """Start the tripwire's scan over for a new turn's results list.
+        ``_watch`` keeps its position in the list it was last given; a
+        consent shared across turns (the agent team's apply turns) is given
+        a new, shorter list each turn, and without this reset the first
+        results of that list would be skipped whenever results were recorded
+        before the turn's first decision."""
+        self._scanned = 0
+
+    @property
+    def ran_count(self) -> int:
+        """How many low-risk changes ran without a card so far (the reply's
+        note names each one)."""
+        return len(self._runs)
+
     def saw(self, result: Any) -> None:
         """Count a result the turn starts from (the approved call's, in a turn
         resumed after an approval) for the tripwire, as ``_watch`` does for

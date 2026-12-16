@@ -146,6 +146,12 @@ def test_settings_defaults_are_the_purchase_caps_and_nothing_else():
         # Background errands' budgets and the calendar finder's day cap.
         "errand_runs",
         "calendar_errands",
+        # The agent team's budgets and model overrides.
+        "agent_team",
+        # The model failover's backup provider and model.
+        "model_failover",
+        # The daily spend cap's limit per person.
+        "daily_spend_cap",
     }
     for key in registry.keys():
         if key not in with_settings:

@@ -14,9 +14,10 @@ the prompt shows.
 
 Built-in memory tool: memory.remember.
 
-The Memory page already lists agent-proposed memories with a "proposed by
-assistant" tag (``MemorySource.agent``); this is the one writer of that
-source. Four constraints shape the module:
+The Memory page tags agent-proposed memories "Assistant", or "After reading
+<place>" when the runtime saw an untrusted read first (``origin``, see
+``READ_FROM_KEY``); this is the one writer of ``MemorySource.agent``. Four
+constraints shape the module:
 
 - **Ownership.** ``user_id`` is the caller's identity as the executor knows
   it, never a tool argument; a ``user_id`` the model sends is dropped.
@@ -50,7 +51,7 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from models.memory import Memory, MemoryCategory, MemorySource
+from models.memory import Memory, MemoryCategory, MemoryOrigin, MemorySource
 from models.user import User
 from services.memory import (
     MAX_MEMORIES_IN_PROMPT,
@@ -67,6 +68,13 @@ logger = structlog.get_logger(__name__)
 CATEGORIES: tuple[str, ...] = tuple(c.value for c in MemoryCategory)
 
 _ARGUMENTS = frozenset({"content", "category"})
+
+# The card key the runtime adds when the memory was proposed after reading
+# someone else's words this turn: where (services.agent.taint.read_place).
+# Only the runtime writes it, after the bind: a call that brings it is
+# refused like any unexpected argument, and the card's bind drops it. The
+# approved call stores the memory as "untrusted" with it.
+READ_FROM_KEY = "_read_from"
 
 # The approval card, as every channel shows it. The runtime keeps at least
 # this much of the card's sentence (AgentRuntime._APPROVAL_REASON_CHARS must
@@ -234,7 +242,11 @@ class MemoryToolkit:
         owner approved the card (its ``confirm`` set)."""
         if action != "remember":
             return _error(f"Unknown memory action '{action}'.", "invalid_arguments")
-        return await self._remember(params or {}, user_id, write=True)
+        params = dict(params or {})
+        read_from = params.pop(READ_FROM_KEY, None)
+        return await self._remember(
+            params, user_id, write=True, read_from=read_from if isinstance(read_from, str) else None
+        )
 
     async def precheck(
         self, action: str, params: Mapping[str, Any], user_id: str
@@ -260,7 +272,7 @@ class MemoryToolkit:
     def describe(self, params: Mapping[str, Any]) -> Optional[str]:
         """The approval card's sentence, from the text that will be stored,
         or None when the arguments are not a valid memory."""
-        proposal, _ = _proposal(params)
+        proposal, _ = _proposal({k: v for k, v in params.items() if k != READ_FROM_KEY})
         if proposal is None:
             return None
         quoted = _quoted_sentence(proposal.content, proposal.category)
@@ -279,7 +291,7 @@ class MemoryToolkit:
             return None
 
     async def _remember(
-        self, params: Mapping[str, Any], user_id: str, *, write: bool
+        self, params: Mapping[str, Any], user_id: str, *, write: bool, read_from: Optional[str] = None
     ) -> dict[str, Any]:
         factory = self._session_factory
         if factory is None:
@@ -291,7 +303,7 @@ class MemoryToolkit:
         if proposal is None:
             return refusal or _error("Invalid arguments for memory.remember.", "invalid_arguments")
         try:
-            return await self._store(factory, owner, proposal, write=write)
+            return await self._store(factory, owner, proposal, write=write, read_from=read_from)
         except SQLAlchemyError as exc:
             logger.error("memory_tool_db_error", error_type=type(exc).__name__)
             return _error("Memory storage is unavailable; try again shortly.", "unavailable")
@@ -306,6 +318,7 @@ class MemoryToolkit:
         proposal: _Proposal,
         *,
         write: bool,
+        read_from: Optional[str] = None,
     ) -> dict[str, Any]:
         async with factory() as session:
             user = await session.get(User, owner)
@@ -349,6 +362,8 @@ class MemoryToolkit:
                 content=proposal.content,
                 category=proposal.category,
                 source=MemorySource.agent,
+                origin=(MemoryOrigin.untrusted if read_from else MemoryOrigin.agent).value,
+                origin_detail=read_from[:120] if read_from else None,
             )
             session.add(memory)
             await session.commit()
@@ -361,9 +376,9 @@ class MemoryToolkit:
             "characters": len(proposal.content),
             "saved": (
                 "Saved to the user's memories, where the Memory page shows it as "
-                "proposed by assistant; it is used from the next message on."
+                "proposed by the assistant; it is used from the next message on."
             ),
         }
 
 
-__all__ = ["CATEGORIES", "MemoryToolkit", "looks_like_secret"]
+__all__ = ["CATEGORIES", "READ_FROM_KEY", "MemoryToolkit", "looks_like_secret"]

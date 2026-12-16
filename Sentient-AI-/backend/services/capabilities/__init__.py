@@ -84,6 +84,15 @@ from services.capabilities import calendar_errands
 # User skills: playbooks from the Skills page.
 from services.capabilities import skills
 
+# Agent team: a checked master, workers and checker for bigger requests.
+from services.capabilities import agent_team
+
+# Model failover: a backup provider and model when the turn's model fails.
+from services.capabilities import model_failover
+
+# Daily spend cap: what each person may spend on AI in one day.
+from services.capabilities import daily_spend_cap
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -154,6 +163,12 @@ REGISTRY: tuple[Capability, ...] = (
     calendar_errands.CAPABILITY,
     # User skills (on; skills.read and the prompt's list of skills).
     skills.CAPABILITY,
+    # Agent team (on; a policy switch with budgets and model overrides).
+    agent_team.CAPABILITY,
+    # Model failover (on; a policy switch whose backup pair starts blank).
+    model_failover.CAPABILITY,
+    # Daily spend cap (on; $5 per person per day).
+    daily_spend_cap.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -197,6 +212,12 @@ _SETTINGS_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
     errand_runs.KEY: errand_runs.ERRAND_SETTINGS_DEFAULTS,
     # Calendar errands: what the AI reads of calendar notes may cost a day.
     calendar_errands.KEY: calendar_errands.CALENDAR_ERRANDS_SETTINGS_DEFAULTS,
+    # Agent team: budgets in cents and the three optional model names.
+    agent_team.KEY: agent_team.TEAM_SETTINGS_DEFAULTS,
+    # Model failover: the backup provider and model ("" = no failover).
+    model_failover.KEY: model_failover.FAILOVER_SETTINGS_DEFAULTS,
+    # Daily spend cap: whole cents per person per day.
+    daily_spend_cap.KEY: daily_spend_cap.DAILY_SPEND_SETTINGS_DEFAULTS,
 }
 
 

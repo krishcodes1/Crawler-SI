@@ -136,10 +136,10 @@ async def choose_provider(
     local only when that is an Ollama on this computer. Raises what the
     runtime raises."""
     model = (local_model or "").strip()
-    if model and is_local_provider("ollama", ollama_base_url):
+    if model and is_local_provider("ollama", ollama_base_url, model=model):
         return "ollama", model, True
     provider, chosen = await runtime.resolve_turn_provider(user_provider, user_model)
-    return provider, chosen, is_local_provider(provider, ollama_base_url)
+    return provider, chosen, is_local_provider(provider, ollama_base_url, model=chosen)
 
 
 def _map(value: Any) -> Mapping[str, Any]:

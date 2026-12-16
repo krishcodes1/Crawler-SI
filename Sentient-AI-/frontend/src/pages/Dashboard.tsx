@@ -49,12 +49,7 @@ import {
 } from "@/services/api";
 import ApprovalPicture from "@/components/ApprovalPicture";
 import PurchaseApproval from "@/components/PurchaseApproval";
-import {
-  ApprovalAsk,
-  ApprovalCheckCode,
-  ApprovalDetailList,
-  ApprovalTechnicalDetails,
-} from "@/components/ApprovalDetails";
+import { ApprovalAsk, ApprovalDetailList, ApprovalMoreOptions } from "@/components/ApprovalDetails";
 import SecurityNotes from "@/components/SecurityNotes";
 import WeeklyAppButton, {
   HourlySiteButton,
@@ -219,28 +214,28 @@ function ApprovalRow({
           </button>
         </div>
       </div>
-      <WeeklyAppButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "week")}
-      />
-      <HourlySiteButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "site")}
-      />
-      <LowRiskGrantButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "low_risk")}
-      />
       {error && (
         <p role="alert" className="text-xs mt-2" style={{ color: "var(--accent-danger)" }}>
           {error}
         </p>
       )}
-      <ApprovalCheckCode approval={approval} className="mt-3" />
-      <ApprovalTechnicalDetails approval={approval} showArguments={isDetailsCard(approval)} className="mt-2" />
+      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="mt-2">
+        <WeeklyAppButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "week")}
+        />
+        <HourlySiteButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "site")}
+        />
+        <LowRiskGrantButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "low_risk")}
+        />
+      </ApprovalMoreOptions>
     </div>
   );
 }
@@ -464,8 +459,8 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
-          <div className="eyebrow mb-2">Control center</div>
-          <h1 style={{ color: "var(--text-primary)" }}>Gateway &amp; workspace</h1>
+          <div className="eyebrow mb-2">Activity</div>
+          <h1 style={{ color: "var(--text-primary)" }}>What Crawler has been doing</h1>
           <p
             className="text-sm mt-1.5 max-w-2xl"
             style={{ color: "var(--text-secondary)" }}
@@ -593,8 +588,8 @@ export default function Dashboard() {
       {/* Stat cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <StatCard
-          eyebrow="Connectors"
-          label="Active"
+          eyebrow="Apps"
+          label="Connected"
           value={loading ? "…" : activeConnectors}
           icon={Plug}
           tone="success"
@@ -650,7 +645,7 @@ export default function Dashboard() {
             boxShadow: "var(--shadow-card)",
           }}
         >
-          <div className="eyebrow mb-1">Policy timeline</div>
+          <div className="eyebrow mb-1">Safety checks</div>
           <h2 className="mb-4">Security events · last {timelineDays} days</h2>
           <ResponsiveContainer width="100%" height={260}>
             <AreaChart data={timeline}>
@@ -716,7 +711,7 @@ export default function Dashboard() {
             boxShadow: "var(--shadow-card)",
           }}
         >
-          <div className="eyebrow mb-1">Live feed</div>
+          <div className="eyebrow mb-1">Latest</div>
           <h2 className="mb-4">Recent activity</h2>
           <div className="space-y-3">
             {loading && (
@@ -780,11 +775,11 @@ export default function Dashboard() {
           boxShadow: "var(--shadow-card)",
         }}
       >
-        <div className="eyebrow mb-1">Integrations</div>
-        <h2 className="mb-4">Connector health</h2>
+        <div className="eyebrow mb-1">Apps</div>
+        <h2 className="mb-4">Connected apps</h2>
         {!loading && health.length === 0 && (
           <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-            No connectors configured. Add one from the Connectors page.
+            No apps connected yet. Connect one from the Apps page.
           </p>
         )}
         {loading && (

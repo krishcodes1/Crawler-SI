@@ -167,7 +167,7 @@ export default function Login() {
         <div className="flex flex-col items-center gap-2 mt-1 text-center">
           <Wordmark height={60} />
           <div className="eyebrow" style={{ letterSpacing: "0.18em" }}>
-            Self-hosted · control UI
+            Your personal assistant
           </div>
         </div>
 
@@ -180,11 +180,8 @@ export default function Login() {
             boxShadow: "var(--shadow-card)",
           }}
         >
-          <div className="flex items-baseline justify-between mb-[18px]">
+          <div className="mb-[18px]">
             <h1 className="h3 m-0">{registering ? "Create account" : "Sign in"}</h1>
-            <span className="eyebrow" style={{ letterSpacing: "0.14em" }}>
-              local only
-            </span>
           </div>
 
           {error && (
@@ -231,7 +228,7 @@ export default function Login() {
                     border: "1px solid var(--claw-border)",
                     color: "var(--text-primary)",
                   }}
-                  placeholder="Krish Shroff"
+                  placeholder="Your name"
                   required
                 />
               </div>

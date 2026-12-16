@@ -1,6 +1,7 @@
 /**
- * TeamCard: the compact panel under a reply the agent team produced — how it was checked, what
- * it cost, and one row per sub-task with its model, status and retries.
+ * TeamCard: the compact panel under a reply the agent team produced — how it was checked, and
+ * one row per sub-task with its status and retries. Cost and model ids are left to the usage
+ * views (Settings, Activity); a chat reply is not a meter.
  *
  * Why it exists: A team reply is only as trustworthy as its checks, so the reader sees whether
  * they passed. Goals are written by a model, so they render as plain text only.
@@ -22,7 +23,6 @@ export default function TeamCard({ team }: { team: TeamSummary }) {
   // null until the reader toggles: open while the turn runs, the header alone once done.
   const [open, setOpen] = useState<boolean | null>(null);
   const expanded = open ?? team.status === "running";
-  const cost = typeof team.cost_usd === "number" ? ` · $${team.cost_usd.toFixed(3)}` : "";
   return (
     <div
       className="mb-2 rounded-[10px] text-xs"
@@ -39,7 +39,6 @@ export default function TeamCard({ team }: { team: TeamSummary }) {
         </span>
         <span className="mono-tag" style={{ color: "var(--text-muted)" }}>
           {team.subtasks.length} {team.subtasks.length === 1 ? "step" : "steps"}
-          {cost}
         </span>
       </button>
       {expanded && (
@@ -55,11 +54,6 @@ export default function TeamCard({ team }: { team: TeamSummary }) {
               >
                 {t.goal}
               </span>
-              {t.model && (
-                <span className="mono-tag shrink-0" style={{ color: "var(--text-muted)" }}>
-                  {t.model}
-                </span>
-              )}
               {t.attempts && t.attempts > 1 ? (
                 <span className="mono-tag shrink-0" style={{ color: "var(--text-muted)" }}>
                   attempt {t.attempts}

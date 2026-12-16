@@ -108,8 +108,11 @@ export default function App() {
               </ProtectedRoute>
             }
           >
-            <Route path="/" element={<Dashboard />} />
+            {/* The assistant is the home page; /chat stays for Quick Ask (/chat?compact=1). */}
+            <Route path="/" element={<Chat />} />
             <Route path="/chat" element={<Chat />} />
+            <Route path="/activity" element={<Dashboard />} />
+            <Route path="/dashboard" element={<Navigate to="/activity" replace />} />
             <Route path="/memory" element={<MemoryPage />} />
             <Route path="/skills" element={<SkillsPage />} />
             <Route path="/automations" element={<AutomationsPage />} />

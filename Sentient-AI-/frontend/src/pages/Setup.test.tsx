@@ -368,6 +368,9 @@ describe("Setup wizard", () => {
     const allow = screen.getByRole("checkbox", { name: /allow other people to create accounts/i });
     expect(allow).not.toBeChecked();
     expect(screen.getByText(/crawler never/i)).toBeInTheDocument();
+    // A "Buy things for me" switch exists, so the promise is how it pays, never "never buys".
+    expect(screen.getByText("pay without showing you the checkout and getting your OK")).toBeInTheDocument();
+    expect(screen.queryByText(/buy anything/i)).not.toBeInTheDocument();
 
     vi.stubGlobal("location", { ...window.location, pathname: "/setup", assign });
     await user.click(screen.getByRole("button", { name: "Finish" }));

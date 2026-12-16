@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 import type {
+  CapabilityStatus,
   Conversation,
   FileAttachment,
   Message,
@@ -42,11 +43,13 @@ import {
   decideApproval,
   deleteConversation,
   getConversation,
+  getCapabilities,
   getConversations,
   getMe,
   getPendingApprovals,
   stopAgent,
   streamMessage,
+  updateCapabilities,
   updateConversation,
 } from "@/services/api";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -56,12 +59,7 @@ import ToolScreenshot from "@/components/ToolScreenshot";
 import { hasDroppedScreenshot } from "@/components/toolScreenshots";
 import ApprovalPicture from "@/components/ApprovalPicture";
 import PurchaseApproval from "@/components/PurchaseApproval";
-import {
-  ApprovalAsk,
-  ApprovalCheckCode,
-  ApprovalDetailList,
-  ApprovalTechnicalDetails,
-} from "@/components/ApprovalDetails";
+import { ApprovalAsk, ApprovalDetailList, ApprovalMoreOptions } from "@/components/ApprovalDetails";
 import SecurityNotes from "@/components/SecurityNotes";
 import WeeklyAppButton, {
   HourlySiteButton,
@@ -77,7 +75,6 @@ import ChatComposer from "@/components/ChatComposer";
 import QuickAskChips from "@/components/QuickAskChips";
 import { fileChipLabel } from "@/components/fileChips";
 import TeamCard from "@/components/TeamCard";
-import { ConversationTokenTotal, MessageTokenCaption } from "@/components/TokenUsage";
 import { DESKTOP_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 
@@ -226,6 +223,45 @@ function ToolCallBadge({
   );
 }
 
+/** A reply's tool steps. A run of plain steps folds into one closed "Did N steps" line, so a long
+ *  task is not a wall of identical chips; a step with a screenshot stays in view with its picture. */
+function ToolSteps({ msg }: { msg: Message }) {
+  const calls = msg.tool_calls ?? [];
+  const shotFor = (i: number) => msg.screenshots?.find((s) => s.index === i);
+  // Indexes into `calls`, in runs: each screenshot step alone, consecutive plain steps together.
+  const runs: { shot: boolean; items: number[] }[] = [];
+  calls.forEach((tc, i) => {
+    const shot = shotFor(i) !== undefined || hasDroppedScreenshot(tc.result);
+    const last = runs[runs.length - 1];
+    if (!shot && last && !last.shot) last.items.push(i);
+    else runs.push({ shot, items: [i] });
+  });
+  const badge = (i: number) => (
+    <ToolCallBadge
+      key={`${calls[i].tool_call_id ?? calls[i].name}-${i}`}
+      tc={calls[i]}
+      screenshot={shotFor(i)}
+      turnImages={msg.screenshots}
+    />
+  );
+  return (
+    <div className="mt-2 space-y-1">
+      {runs.map((run) =>
+        run.items.length > 1 ? (
+          <details key={`run-${run.items[0]}`} className="text-xs">
+            <summary className="cursor-pointer select-none w-fit py-1" style={{ color: "var(--text-muted)" }}>
+              Did {run.items.length} steps
+            </summary>
+            <div className="mt-1 space-y-1">{run.items.map(badge)}</div>
+          </details>
+        ) : (
+          badge(run.items[0])
+        ),
+      )}
+    </div>
+  );
+}
+
 function BlockedActionBadge({ ba }: { ba: BlockedAction }) {
   // "I didn't send an email." plus the reason in plain words; the tool id
   // never shows. A server too old to send the phrase gets a plain stand-in.
@@ -247,6 +283,111 @@ function BlockedActionBadge({ ba }: { ba: BlockedAction }) {
         {reason && ` ${reason}`}
       </span>
     </div>
+  );
+}
+
+// What an empty thread offers instead of a blank box: one tap sends it, and together they show
+// the kinds of thing Crawler does (book, check classes, schedule, compare).
+const EXAMPLE_TASKS = [
+  "Find a highly rated Italian place near me and book a table for 2 tomorrow at 7",
+  "What's due this week in my classes?",
+  "Remind me every weekday at 8am to check my email",
+  "Compare prices for AirPods Pro on Amazon and Best Buy",
+];
+
+function ExampleTasks({ disabled, onPick }: { disabled: boolean; onPick: (text: string) => void }) {
+  return (
+    <div className="flex flex-col items-center justify-center h-full gap-3 text-center">
+      <p className="text-base font-medium" style={{ color: "var(--text-primary)" }}>
+        Tell Crawler what you want done
+      </p>
+      <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+        Type below, or start with one of these:
+      </p>
+      <ul className="grid gap-2 sm:grid-cols-2 w-full max-w-2xl mt-1">
+        {EXAMPLE_TASKS.map((task) => (
+          <li key={task}>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => onPick(task)}
+              className="w-full h-full text-left text-sm px-4 py-3 rounded-[10px] disabled:opacity-50"
+              style={{
+                minHeight: 44,
+                background: "var(--claw-surface)",
+                border: "1px solid var(--claw-border)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              {task}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The switched-off capability a reply says is off. Matched on the first sentence of that
+ *  capability's own when_denied line ("Browser control is turned off."), which is what the model
+ *  is given to say and what a capability_off step carries as its reason. */
+function offCapabilityIn(msg: Message, off: CapabilityStatus[]): CapabilityStatus | undefined {
+  if (msg.role !== "assistant" || msg.error) return undefined;
+  const text = [msg.content, ...(msg.blocked_actions ?? []).map((ba) => ba.reason)]
+    .join(" ")
+    .toLowerCase();
+  return off.find((cap) => {
+    const lead = (cap.when_denied ?? "").split(".")[0].trim().toLowerCase();
+    return lead.length > 10 && text.includes(lead);
+  });
+}
+
+/** Under that reply, the owner's way to turn the switch on there and then, and to resend the
+ *  request. Its key, label and description come from the server's capability report, never from
+ *  the reply, and the switch only flips after the owner confirms with the description in view. */
+function TurnOnOffer({ cap, onRetry }: { cap: CapabilityStatus; onRetry: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [on, setOn] = useState(false);
+  const button = {
+    minHeight: 36,
+    border: "1px solid var(--border-accent)",
+    color: "var(--accent-primary)",
+  };
+  if (on) {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span role="status" className="text-xs" style={{ color: "var(--accent-success)" }}>
+          {cap.label} is on.
+        </span>
+        <button type="button" onClick={onRetry} className="px-3 py-2 rounded-[8px] text-xs font-semibold" style={button}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAsking(true)}
+        className="mt-2 px-3 py-2 rounded-[8px] text-xs font-semibold"
+        style={button}
+      >
+        Turn on {cap.label}
+      </button>
+      <ConfirmDialog
+        open={asking}
+        title={`Turn on “${cap.label}”?`}
+        message={cap.description}
+        confirmLabel="Turn on"
+        onCancel={() => setAsking(false)}
+        onConfirm={async () => {
+          await updateCapabilities({ [cap.key]: true });
+          setAsking(false);
+          setOn(true);
+        }}
+      />
+    </>
   );
 }
 
@@ -379,27 +520,23 @@ function ApprovalCard({
           Deny
         </button>
       </div>
-      <WeeklyAppButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "week")}
-      />
-      <HourlySiteButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "site")}
-      />
-      <LowRiskGrantButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "low_risk")}
-      />
-      <ApprovalCheckCode approval={approval} className="mt-3" />
-      <ApprovalTechnicalDetails
-        approval={approval}
-        showArguments={isDetailsCard(approval)}
-        className="mt-2"
-      />
+      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="mt-2">
+        <WeeklyAppButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "week")}
+        />
+        <HourlySiteButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "site")}
+        />
+        <LowRiskGrantButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "low_risk")}
+        />
+      </ApprovalMoreOptions>
     </div>
   );
 }
@@ -452,6 +589,8 @@ export default function Chat() {
   const startedFresh = useRef(false);
   const [me, setMe] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  // The owner's switched-off capabilities, so a reply that says one is off can offer to turn it on.
+  const [offCaps, setOffCaps] = useState<CapabilityStatus[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   // searchInput is what the user is typing; searchTerm is the debounced
   // value the query actually runs on.
@@ -468,6 +607,9 @@ export default function Chat() {
   const convError = convFailure?.query === convQuery ? convFailure.message : null;
   const [hasMoreConvs, setHasMoreConvs] = useState(false);
   const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
+  // The list has answered once: until then an empty thread may only be the latest one on its way,
+  // so the example tasks wait rather than flash.
+  const [listLoaded, setListLoaded] = useState(false);
   const [activeConv, setActiveConv] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [messagesError, setMessagesError] = useState<string | null>(null);
@@ -520,6 +662,10 @@ export default function Chat() {
   const abortRef = useRef<AbortController | null>(null);
   // The stream Stop was already pressed for, so a second press sends nothing.
   const stopSentFor = useRef<AbortController | null>(null);
+  // A conversation sendContent just created for its own first turn. It is empty and that turn is
+  // already streaming into it, so the thread loader must neither fetch it (blanking the bubbles)
+  // nor abort the stream.
+  const skipLoadFor = useRef<string | null>(null);
 
   const closeList = useCallback(() => setListOpen(false), []);
   useFocusTrap(listOpen && !isDesktop, listRef, closeList);
@@ -539,6 +685,22 @@ export default function Chat() {
     };
   }, []);
 
+  // Only the owner may flip a switch, so only the owner's page asks which are off.
+  useEffect(() => {
+    if (!me?.is_admin) return;
+    let cancelled = false;
+    getCapabilities()
+      .then((caps) => {
+        if (!cancelled) setOffCaps(caps.filter((c) => !c.enabled));
+      })
+      .catch(() => {
+        /* no offer, the reply's own words still say where the switch is */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [me]);
+
   // Debounce the search box so typing does not fire a query per keystroke.
   useEffect(() => {
     const timer = setTimeout(() => setSearchTerm(searchInput), 250);
@@ -553,6 +715,7 @@ export default function Chat() {
     getConversations({ limit: CONV_PAGE_SIZE, offset: 0, q: searchTerm })
       .then((convs) => {
         if (cancelled) return;
+        setListLoaded(true);
         setConversations(convs);
         setHasMoreConvs(convs.length === CONV_PAGE_SIZE);
         if (compact && !startedFresh.current) {
@@ -576,7 +739,9 @@ export default function Chat() {
         }
       })
       .catch((err: Error) => {
-        if (!cancelled) setConvFailure({ query: convQuery, message: err.message });
+        if (cancelled) return;
+        setListLoaded(true);
+        setConvFailure({ query: convQuery, message: err.message });
       });
     return () => {
       cancelled = true;
@@ -610,6 +775,12 @@ export default function Chat() {
   // them here means Approve/Deny cards survive page reloads instead of
   // living only in the transient send-message response.
   useEffect(() => {
+    if (activeConv && activeConv === skipLoadFor.current) {
+      skipLoadFor.current = null;
+      serverSeenApprovals.current = new Set();
+      decidedApprovals.current = new Set();
+      return;
+    }
     // A turn still streaming into the thread we are leaving would write its
     // tokens into the new one's state.
     abortRef.current?.abort();
@@ -663,8 +834,11 @@ export default function Chat() {
   // and stream-delivered approvals the list endpoint has never returned are
   // kept. Only cards the server once listed and has since resolved (decided
   // elsewhere, expired and swept) or that this tab decided are dropped.
+  // Reads the open thread from the ref, not this render: a first send creates its conversation
+  // mid-turn, and its closing refresh must reach that thread's cards.
   const refreshApprovals = useCallback(async () => {
-    if (!activeConv) return;
+    const conv = activeConvRef.current;
+    if (!conv) return;
     let pending: PendingApproval[];
     try {
       pending = await getPendingApprovals();
@@ -673,13 +847,13 @@ export default function Chat() {
     }
     // The user may have switched threads while this was in flight; the
     // scoping below would then be wrong for what is on screen.
-    if (activeConvRef.current !== activeConv) return;
+    if (activeConvRef.current !== conv) return;
     const scoped = pending.filter(
       (pa) =>
         // Already resolved from this tab — never re-show it, even if this
         // response was in flight when the decision landed.
         !decidedApprovals.current.has(pa.action_id) &&
-        (!pa.conversation_id || pa.conversation_id === activeConv),
+        (!pa.conversation_id || pa.conversation_id === conv),
     );
     for (const pa of pending) serverSeenApprovals.current.add(pa.action_id);
     setApprovals((prev) => {
@@ -692,7 +866,7 @@ export default function Chat() {
       );
       return [...scoped, ...streamOnly];
     });
-  }, [activeConv]);
+  }, []);
 
   // Keep the queue live so an approval raised on another device/tab shows up
   // here without a reload, well inside the server-side TTL.
@@ -806,8 +980,7 @@ export default function Chat() {
   // After the first user message, give the conversation a real title so the
   // sidebar is not a wall of identical "New Conversation" rows. Cosmetic —
   // failures are ignored and the default title simply stays.
-  const maybeAutoTitle = (conversationId: string, content: string) => {
-    const conv = conversations.find((c) => c.id === conversationId);
+  const maybeAutoTitle = (conv: Conversation | undefined, content: string) => {
     if (!conv || conv.title !== DEFAULT_TITLE) return;
     const compact = content.replace(/\s+/g, " ").trim();
     if (!compact) return;
@@ -815,7 +988,7 @@ export default function Chat() {
       compact.length > AUTO_TITLE_MAX
         ? `${compact.slice(0, AUTO_TITLE_MAX).trimEnd()}…`
         : compact;
-    updateConversation(conversationId, { title })
+    updateConversation(conv.id, { title })
       .then((updated) => {
         setConversations((prev) =>
           prev.map((c) => (c.id === updated.id ? updated : c)),
@@ -861,9 +1034,11 @@ export default function Chat() {
     images: string[],
     files: FileAttachment[] = [],
   ) => {
-    if (!activeConv || !me || sending) return;
+    if (!me || sending) return;
     if (!content && images.length === 0 && files.length === 0) return;
-    const conv = activeConv;
+    // No thread open yet: the box is never a dead end, so this turn opens one itself (below).
+    let conv = activeConv ?? "";
+    let created: Conversation | null = null;
 
     // Optimistically render the user message + an empty assistant bubble
     // that fills in as content_delta events arrive.
@@ -910,6 +1085,17 @@ export default function Chat() {
     let errored = false;
 
     try {
+      if (!conv) {
+        // The same call as New Chat. The thread is marked as already shown, so switching to it
+        // keeps these bubbles and this stream rather than loading it from the server.
+        created = await createConversation(DEFAULT_TITLE);
+        const fresh = created;
+        conv = fresh.id;
+        skipLoadFor.current = conv;
+        setConversations((prev) => [fresh, ...prev]);
+        setThreadShown({ conv, retry: messagesRetryKey });
+        setActiveConv(conv);
+      }
       await streamMessage(
         conv,
         content,
@@ -1054,7 +1240,7 @@ export default function Chat() {
         images.length > 0 ? images : undefined,
         files.length > 0 ? files.map((f) => f.file_id) : undefined,
       );
-      maybeAutoTitle(conv, content);
+      maybeAutoTitle(created ?? conversations.find((c) => c.id === conv), content);
       // Any approval raised during this turn arrived over SSE with only
       // {tool, action_id, expires_at, risk_note}. Pull the full rows now so
       // the card shows the actual arguments immediately, rather than after
@@ -1144,6 +1330,16 @@ export default function Chat() {
 
   const activeTitle =
     conversations.find((c) => c.id === activeConv)?.title || "Conversation";
+
+  // Only the thread's last reply offers to turn a switch on: Try again resends the request
+  // just before it.
+  const lastMsg = messages[messages.length - 1];
+  const offer = lastMsg && !sending ? offCapabilityIn(lastMsg, offCaps) : undefined;
+  const retryAfterTurnOn = (key: string) => {
+    const asked = [...messages].reverse().find((m) => m.role === "user");
+    setOffCaps((prev) => prev.filter((c) => c.key !== key));
+    if (asked) void sendContent(asked.content, asked.images ?? []);
+  };
 
   return (
     <div
@@ -1281,7 +1477,7 @@ export default function Chat() {
             >
               {searchTerm
                 ? `No conversations match “${searchTerm}”.`
-                : "No conversations yet. Click New Chat to start one."}
+                : "No conversations yet."}
             </p>
           )}
           {conversations.map((conv) => {
@@ -1415,7 +1611,7 @@ export default function Chat() {
       <div className="flex-1 flex flex-col min-w-0">
         {/* The list is off-canvas below 1024px, so the thread carries its own
             way back to it there. The header itself stays at every width: it
-            is where the thread's running token total lives. */}
+            names the open thread. Token usage lives in Settings and Activity. */}
         <div
           className="flex items-center gap-2 px-3 py-2 lg:px-4 min-h-[56px]"
           style={{ borderBottom: "1px solid var(--claw-border)" }}
@@ -1435,11 +1631,8 @@ export default function Chat() {
             className="text-sm font-medium truncate flex-1 min-w-0"
             style={{ color: "var(--text-primary)" }}
           >
-            {activeConv ? activeTitle : "No conversation"}
+            {activeConv ? activeTitle : "New chat"}
           </span>
-          {activeConv && !loadingMessages && !messagesError && (
-            <ConversationTokenTotal messages={messages} />
-          )}
         </div>
 
         {/* Messages */}
@@ -1448,13 +1641,18 @@ export default function Chat() {
           onScroll={handleScroll}
           className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-4"
         >
-          {!activeConv && !loadingMessages && (
-            <div className="flex items-center justify-center h-full">
-              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-                Select a conversation or start a new one.
-              </p>
-            </div>
-          )}
+          {/* Quick Ask has its own next-step chips above the input instead. */}
+          {!compact &&
+            !loadingMessages &&
+            !messagesError &&
+            messages.length === 0 &&
+            approvals.length === 0 &&
+            (activeConv || listLoaded) && (
+              <ExampleTasks
+                disabled={!me || sending}
+                onPick={(text) => void sendContent(text, [])}
+              />
+            )}
           {loadingMessages && (
             <div
               role="status"
@@ -1495,17 +1693,6 @@ export default function Chat() {
                   Retry
                 </button>
               </div>
-            </div>
-          )}
-          {!loadingMessages &&
-            activeConv &&
-            !messagesError &&
-            messages.length === 0 &&
-            approvals.length === 0 && (
-            <div className="flex items-center justify-center h-full">
-              <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-                No messages yet. Say hello.
-              </p>
             </div>
           )}
           {!messagesError && messages.map((msg) => (
@@ -1617,18 +1804,7 @@ export default function Chat() {
                     </p>
                   )
                 )}
-                {msg.tool_calls && msg.tool_calls.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    {msg.tool_calls.map((tc, i) => (
-                      <ToolCallBadge
-                        key={`${tc.tool_call_id ?? tc.name}-${i}`}
-                        tc={tc}
-                        screenshot={msg.screenshots?.find((s) => s.index === i)}
-                        turnImages={msg.screenshots}
-                      />
-                    ))}
-                  </div>
-                )}
+                {msg.tool_calls && msg.tool_calls.length > 0 && <ToolSteps msg={msg} />}
                 {msg.blocked_actions && msg.blocked_actions.length > 0 && (
                   <div className="mt-2 space-y-1">
                     {msg.blocked_actions.map((ba, i) => (
@@ -1636,8 +1812,10 @@ export default function Chat() {
                     ))}
                   </div>
                 )}
+                {offer && msg === lastMsg && (
+                  <TurnOnOffer key={offer.key} cap={offer} onRetry={() => retryAfterTurnOn(offer.key)} />
+                )}
                 <MessageTime iso={msg.created_at} onAccent={msg.role === "user"} />
-                <MessageTokenCaption message={msg} />
               </div>
               {msg.role === "user" && (
                 <div
@@ -1776,12 +1954,13 @@ export default function Chat() {
         <ChatComposer
           autoFocus={compact}
           // Not while the thread loads: its arrival replaces the message list,
-          // so a turn sent before it would vanish from view mid-stream.
-          disabled={!activeConv || loadingMessages}
+          // so a turn sent before it would vanish from view mid-stream. Nor
+          // before the list answers, which may still pick the latest thread.
+          // With no thread open, sending opens one — except in Quick Ask,
+          // which is already opening its own fresh thread.
+          disabled={!listLoaded || loadingMessages || (compact && !activeConv)}
           sending={sending}
-          placeholder={
-            activeConv ? "Ask Crawler AI anything..." : "Start a conversation first"
-          }
+          placeholder="What should I do?"
           onSend={(content, images, files) => void sendContent(content, images, files)}
           onStop={handleStop}
         />

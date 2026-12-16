@@ -7,7 +7,7 @@
  * page behind it or focus is lost on close.
  */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,8 +59,9 @@ async function renderApp(initialPath = "/") {
       <MemoryRouter initialEntries={[initialPath]}>
         <Routes>
           <Route element={<Layout />}>
-            <Route path="/" element={<h1>Gateway page</h1>} />
-            <Route path="/chat" element={<h1>Chat page</h1>} />
+            <Route path="/" element={<h1>Chat page</h1>} />
+            <Route path="/automations" element={<h1>Automations page</h1>} />
+            <Route path="/activity" element={<h1>Activity page</h1>} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -142,9 +143,9 @@ describe("Layout on a phone", () => {
     await renderApp();
 
     await user.click(openButton());
-    await user.click(screen.getByRole("link", { name: "Chat" }));
+    await user.click(screen.getByRole("link", { name: "Automations" }));
 
-    expect(await screen.findByText("Chat page")).toBeInTheDocument();
+    expect(await screen.findByText("Automations page")).toBeInTheDocument();
     expect(drawer()).toHaveAttribute("data-open", "false");
   });
 });
@@ -165,17 +166,36 @@ describe("Layout on a desktop", () => {
   it("keeps every navigation link reachable", async () => {
     await renderApp();
 
-    for (const label of [
-      "Gateway",
-      "Chat",
-      "Memory",
-      "Connectors",
-      "Security",
-      "Audit logs",
-      "Settings",
-    ]) {
+    for (const label of ["Chat", "Automations", "Apps", "Memory", "Skills", "Settings"]) {
       expect(screen.getByRole("link", { name: label })).toBeInTheDocument();
     }
+  });
+
+  it("starts with Chat and folds the monitoring pages under a collapsed Advanced group", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getAllByRole("link")[0]).toHaveAccessibleName("Chat");
+    expect(screen.queryByText("Control UI")).not.toBeInTheDocument();
+
+    const advanced = screen.getByText("Advanced").closest("details")!;
+    expect(advanced).not.toHaveAttribute("open");
+    for (const label of ["Activity", "Security", "Audit logs"]) {
+      expect(within(advanced).getByRole("link", { name: label, hidden: true })).toBeInTheDocument();
+    }
+
+    await user.click(screen.getByText("Advanced"));
+    expect(advanced).toHaveAttribute("open");
+    await user.click(within(advanced).getByRole("link", { name: "Activity" }));
+    expect(await screen.findByText("Activity page")).toBeInTheDocument();
+  });
+
+  it("opens the Advanced group when the page on screen lives in it", async () => {
+    await renderApp("/activity");
+
+    expect(screen.getByText("Advanced").closest("details")).toHaveAttribute("open");
+    expect(screen.getByRole("link", { name: "Activity" })).toHaveAttribute("aria-current", "page");
   });
 });
 

@@ -27,7 +27,8 @@ describe("TeamCard", () => {
     render(<TeamCard team={DONE} />);
     const toggle = screen.getByRole("button", { name: /Checked by the team/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle).toHaveTextContent("$0.012");
+    // No cost or model ids in a chat reply.
+    expect(toggle).not.toHaveTextContent("$");
     expect(screen.queryByText("Find the file")).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -35,6 +36,7 @@ describe("TeamCard", () => {
     expect(screen.getByText("failed")).toBeInTheDocument();
     expect(screen.getByText("skipped")).toBeInTheDocument();
     expect(screen.getByText("attempt 3")).toBeInTheDocument();
+    expect(screen.queryByText("claude-haiku-4-5")).toBeNull();
     expect(screen.queryByText("attempt 1")).toBeNull();
     fireEvent.click(toggle);
     expect(screen.queryByText("Find the file")).toBeNull();

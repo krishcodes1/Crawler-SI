@@ -154,6 +154,26 @@ describe("Screenshots in the chat", () => {
     expect(document.body.textContent).toContain('"results": []');
   });
 
+  it("folds a run of plain steps into one closed line and keeps a screenshot step in view", async () => {
+    const turn = await startTurn();
+    const plain = (id: string): ToolCall => ({ name: "web.search", result: { ok: true, results: [] }, tool_call_id: id });
+
+    await act(async () => {
+      turn.onContentDelta?.(REPLY);
+      turn.onDone?.({
+        content: REPLY,
+        tool_calls: [plain("p1"), plain("p2"), plain("p3"), SAVED_CALLS[1]],
+        images: [{ tool: "web.screenshot", source: "www.google.com", index: 3, data_url: SHOT }],
+      });
+    });
+
+    const steps = (await screen.findByText("Did 3 steps")).closest("details")!;
+    expect(steps).not.toHaveAttribute("open");
+    expect(steps.querySelectorAll("summary")).toHaveLength(4); // its own, and each step's details
+    const image = screen.getByRole("img", { name: ALT });
+    expect(steps).not.toContainElement(image);
+  });
+
   it("shows the note, not the JSON, when a reloaded thread only has the placeholder", async () => {
     vi.mocked(getConversation).mockResolvedValue({
       ...CONV,

@@ -147,18 +147,18 @@ import McpReviewBadge from "@/pages/security/McpReviewBadge";
 // ---------------------------------------------------------------------------
 
 const tierLabels: Record<string, { label: string; color: string }> = {
-  auto_approve: { label: "Auto Approve", color: "var(--accent-success)" },
-  low_risk: { label: "Allow low-risk changes", color: "var(--accent-success)" },
-  user_confirm: { label: "User Confirm", color: "var(--accent-warning)" },
-  admin_only: { label: "Admin Only", color: "var(--accent-primary)" },
-  hard_blocked: { label: "Hard Blocked", color: "var(--accent-danger)" },
+  auto_approve: { label: "Just do it", color: "var(--accent-success)" },
+  low_risk: { label: "Small changes OK", color: "var(--accent-success)" },
+  user_confirm: { label: "Ask me first", color: "var(--accent-warning)" },
+  admin_only: { label: "Only me", color: "var(--accent-primary)" },
+  hard_blocked: { label: "Never", color: "var(--accent-danger)" },
 };
 
 const TIER_OPTIONS: { value: PermissionTier; label: string }[] = [
-  { value: "user_confirm", label: "User Confirm (recommended)" },
-  { value: "low_risk", label: "Allow low-risk changes" },
-  { value: "auto_approve", label: "Auto Approve" },
-  { value: "admin_only", label: "Admin Only" },
+  { value: "user_confirm", label: "Ask me first (recommended)" },
+  { value: "low_risk", label: "Small changes OK" },
+  { value: "auto_approve", label: "Just do it" },
+  { value: "admin_only", label: "Only me" },
 ];
 
 const labelCls = "block mb-1.5 text-sm text-[var(--text-secondary)]";

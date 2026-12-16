@@ -41,6 +41,7 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from services.imessage.autopilot import IMESSAGE, stop_runs
 from services.scheduler.recurrence import every_words
 from services.triggers import RUNS_CAPABILITY, TRIGGER_RULE_POLICY
 from services.triggers import facts as shape
@@ -937,6 +938,14 @@ class TriggerToolkit:
         row = await self._owned(owner, params.get("trigger_id"))
         if row is None:
             return None, _not_found()
+        if action == "update" and row.source == IMESSAGE and set(params) - {"trigger_id", "paused"}:
+            # Its people, task and "Book without asking" are the owner's to
+            # change, on the Automations page only (services.imessage).
+            return None, _error(
+                "An iMessage trigger can only be paused or resumed here; change it on the "
+                "Automations page.",
+                rule="imessage_owner_only",
+            )
         if action == "update":
             _values, refusal = await self._update_values(row, params)
             if refusal is not None:
@@ -1037,6 +1046,7 @@ class TriggerToolkit:
         now = self._clock()
         if params.get("paused") is True:
             values["status"] = "paused"
+            stop_runs(row.id)
         elif params.get("paused") is False:
             values.update(_resumed(row.source, now))
         values["updated_at"] = now
@@ -1087,6 +1097,7 @@ class TriggerToolkit:
                 return _not_found()
             if paused:
                 current.status = "paused"
+                stop_runs(current.id)  # a text autopilot run stops at once
             else:
                 for key, value in _resumed(current.source, now).items():
                     setattr(current, key, value)
@@ -1114,6 +1125,7 @@ class TriggerToolkit:
             label = current.label
             await session.delete(current)
             await session.commit()
+        stop_runs(row.id)
         return {"ok": True, "trigger_id": str(row.id), "label": label, "deleted": True}
 
 
@@ -1171,6 +1183,8 @@ def trigger_row(row: Any, account_label: str, *, today: Any = None) -> dict[str,
         item["allow_writes"] = bool(row.allow_writes)
         item["runs_today"] = runs_today or 0
         item["max_runs_per_day"] = row.max_runs_per_day
+    if row.source == IMESSAGE:
+        item["autopilot"] = bool(row.autopilot)
     if row.consecutive_errors:
         item["consecutive_errors"] = row.consecutive_errors
     if row.last_error:

@@ -1455,6 +1455,19 @@ export interface TriggerItem {
   status: "active" | "paused" | "error";
   last_fired_at: string | null;
   last_error?: string;
+  filters?: { senders?: string[] };
+  prompt?: string;
+  /** imessage.received only: the owner's "Book without asking". */
+  autopilot?: boolean;
+}
+
+/** One run of an iMessage trigger (GET /triggers/{id}/runs). */
+export interface TriggerRun {
+  id: string;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  cost_usd: number;
 }
 
 // Skills page (/skills): playbooks the user writes for Crawler.

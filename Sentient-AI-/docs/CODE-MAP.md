@@ -422,6 +422,14 @@ One sandboxed reader for every document source: web-chat uploads, Telegram docum
 - `backend/services/capabilities/event_triggers.py`, `trigger_runs.py` — the two switches; `backend/api/routes/triggers.py` — `/api/triggers` (list, pause/resume, delete).
 - Tests: `backend/tests/test_trigger_*.py`, `test_event_triggers_capability.py`, `tests/connectors/test_canvas_activity.py`.
 
+### Text autopilot (iMessage triggers, `text_autopilot`)
+
+- `backend/services/imessage/chatdb.py` — Messages' `chat.db`, read-only (`file:...?mode=ro`): new incoming one-to-one texts, a chat's last lines, the `attributedBody` decoder, handle normalizing. Needs Full Disk Access.
+- `backend/services/imessage/poller.py` — `IMessagePoller` (every 3 s while `text_autopilot` and `event_triggers` are on): queues one `trigger_events` row per text from a listed sender (sender, chat, ROWID; never the text), cursor `{"rowid"}` per trigger (none: starts at the newest), `ACCESS` for the probe.
+- `backend/services/imessage/autopilot.py` — the run (origin `errand:autopilot:<trigger>`, errand runner twin, $1, 30 rounds), `claim` (one quiet burst per sender), `uncarded` (what runs with no card while "Book without asking" is on: a click on a free page of `RESERVATION_SITES`, `imessage.reply`), the owner's summary and `autopilot_*` audit rows, and the REST-only `create_trigger` / `set_autopilot` / `recent_runs`.
+- `backend/services/tools/imessage.py` — `imessage.reply`: recipient pinned to the run's sender (`_reply`), fixed AppleScript through `create_subprocess_exec` with argv only. `browser.act`'s bind adds `_page.booking` (payment, unread, words) on reservation sites (`markers.PAYMENT_*`).
+- Hooks: `runtime.py` (after the errand lookup), `unattended.py` (`AUTOPILOT_ORIGIN_PREFIX`: prompt, card note, card refusal, sites), `event_triggers.py` (`act_now`, claim and run for `imessage.received`). Routes: `POST /api/triggers/imessage`, `PUT /api/triggers/{id}/autopilot`, `GET /api/triggers/{id}/runs`. Migration `0041_trigger_autopilot`. Tests: `backend/tests/test_text_autopilot.py`.
+
 <!-- top10:permission_tiers -->
 ### Risk grades, the low-risk tier and grants (top10 `permission_tiers`)
 

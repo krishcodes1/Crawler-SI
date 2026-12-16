@@ -446,6 +446,9 @@ def item_line(
         return f"{FOLDER} New file in {name}: {file_name}"
     if source == "page.changed":
         return f"{BELL} {name} changed"
+    if source == "imessage.received":
+        who = defang(clean_line(facts.get("sender"), NAME_CHARS)) or "someone"
+        return f"💬 {name}: new text from {who}"
     return f"{BELL} {name} has something new"
 
 

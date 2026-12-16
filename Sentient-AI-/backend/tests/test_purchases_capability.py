@@ -152,6 +152,8 @@ def test_settings_defaults_are_the_purchase_caps_and_nothing_else():
         "model_failover",
         # The daily spend cap's limit per person.
         "daily_spend_cap",
+        # The text autopilot's own run and day budgets.
+        "text_autopilot",
     }
     for key in registry.keys():
         if key not in with_settings:

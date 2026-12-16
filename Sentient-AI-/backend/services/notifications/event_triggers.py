@@ -55,6 +55,7 @@ from sqlalchemy.exc import IntegrityError
 from services.agent.unattended import SeedResult
 from services.automation.ledger import AutomationLedger
 from services.automation.runner import FAILED_STATUSES, UnattendedOutcome, UnattendedRequest
+from services.imessage import autopilot
 from services.notifications.sweeper import SweepLoop, backoff_minutes, gate_open
 from services.notifications.telegram_format import TelegramMarkdown
 from services.triggers import CAPABILITY, RUNS_CAPABILITY
@@ -168,6 +169,8 @@ class _Trigger:
     allow_writes: bool
     max_runs_per_day: int
     conversation_id: Optional[uuid.UUID]
+    # imessage.received: the owner's "Book without asking" (services.imessage).
+    autopilot: bool = False
 
     @property
     def origin(self) -> str:
@@ -583,6 +586,19 @@ class TriggerService:
             except Exception as exc:
                 logger.warning("trigger_act_failed", trigger_id=str(trigger_id), error_type=type(exc).__name__)
 
+    async def act_now(self, trigger_ids: list[Any]) -> None:
+        """Phase B for these triggers now, not at the next sweep (the
+        iMessage poller: a text should not wait a minute)."""
+        for trigger_id in trigger_ids:
+            if not await self._on():
+                return
+            try:
+                await self._act_on(trigger_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("trigger_act_failed", trigger_id=str(trigger_id), error_type=type(exc).__name__)
+
     async def _load_trigger(self, trigger_id: uuid.UUID) -> tuple[Optional[_Trigger], str, bool]:
         """(the trigger, its status, whether its user is active)."""
         from models.event_trigger import EventTrigger
@@ -605,6 +621,7 @@ class TriggerService:
                 allow_writes=bool(row.allow_writes),
                 max_runs_per_day=int(row.max_runs_per_day or 1),
                 conversation_id=row.conversation_id,
+                autopilot=bool(getattr(row, "autopilot", False)),
             )
             return trig, row.status, bool(user is not None and user.is_active)
 
@@ -619,7 +636,8 @@ class TriggerService:
             return
         if trig.mode == "run_task" and sum(1 for t in self._running if not t.done()) >= self._max_runs:
             return  # left queued for the next sweep
-        events = await self._claim_events(trig.id)
+        # An iMessage trigger runs one sender's quiet burst at a time.
+        events = await (autopilot.claim(self, trig) if trig.source == autopilot.IMESSAGE else self._claim_events(trig.id))
         if not events:
             return
         if trig.mode != "run_task":
@@ -946,6 +964,10 @@ class TriggerService:
         if self.runner is None:
             await self._notify(trig, events, extra=(shape.RUNNER_MISSING_LINE,), note="no_runner")
             return
+        if trig.source == autopilot.IMESSAGE:
+            # The text autopilot's own run, runner and budget.
+            await autopilot.run(self, trig, events)
+            return
         capped = await self._over_cap(trig)
         if capped is not None:
             await self._suppress(trig, events, *capped)
@@ -1004,6 +1026,7 @@ class TriggerService:
         outcome: UnattendedOutcome,
         run_id: Optional[str],
         connector_type: str,
+        extra_notes: tuple[str, ...] = (),
     ) -> None:
         delivered: tuple[str, ...] = ()
         if outcome.status == "skipped_busy":
@@ -1046,7 +1069,7 @@ class TriggerService:
             text = shape.run_text(
                 trig.label,
                 outcome.reply,
-                notes=self._run_notes(outcome),
+                notes=[*extra_notes, *self._run_notes(outcome)],
                 usage_line=self._usage(outcome),
                 allowed=shape.allowed_hosts(connector_type, [e.facts for e in events]),
                 web_title=f"Trigger: {trig.label}",

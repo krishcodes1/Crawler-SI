@@ -96,6 +96,9 @@ from services.capabilities import daily_spend_cap
 # Apple Shortcuts: the owner's own Shortcuts, macOS only.
 from services.capabilities import shortcuts
 
+# Text autopilot (off; macOS; needs the trigger switches and browser_act).
+from services.capabilities import text_autopilot
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -174,6 +177,8 @@ REGISTRY: tuple[Capability, ...] = (
     daily_spend_cap.CAPABILITY,
     # Apple Shortcuts (off by default, high risk; macOS only).
     shortcuts.CAPABILITY,
+    # Text autopilot (off by default, high risk, macOS only).
+    text_autopilot.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -223,6 +228,8 @@ _SETTINGS_DEFAULTS: Mapping[str, Mapping[str, Any]] = {
     model_failover.KEY: model_failover.FAILOVER_SETTINGS_DEFAULTS,
     # Daily spend cap: whole cents per person per day.
     daily_spend_cap.KEY: daily_spend_cap.DAILY_SPEND_SETTINGS_DEFAULTS,
+    # Text autopilot: what one run and a day of runs may cost, runs a day.
+    text_autopilot.KEY: text_autopilot.AUTOPILOT_SETTINGS_DEFAULTS,
 }
 
 

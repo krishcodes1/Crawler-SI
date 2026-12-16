@@ -67,6 +67,10 @@ PROTECTED_ROUTES = [
     ("GET", "/api/triggers"),
     ("PATCH", f"/api/triggers/{SOME_ID}"),
     ("DELETE", f"/api/triggers/{SOME_ID}"),
+    # Text autopilot: creating an iMessage trigger and "Book without asking".
+    ("POST", "/api/triggers/imessage"),
+    ("PUT", f"/api/triggers/{SOME_ID}/autopilot"),
+    ("GET", f"/api/triggers/{SOME_ID}/runs"),
     # Security wave (security10): the Security page's routes, one group per
     # module (WAVE 0 mounts every one, stubs answer 501 behind their auth).
     # S4: link-check status and the owner's service keys.

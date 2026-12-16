@@ -97,6 +97,12 @@ class EventTrigger(Base):
     allow_writes: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # imessage.received only: "Book without asking". Set by the owner from
+    # the web UI / REST route alone (services.imessage.autopilot); no tool
+    # can write it.
+    autopilot: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     max_runs_per_day: Mapped[int] = mapped_column(
         Integer, nullable=False, default=6, server_default="6"

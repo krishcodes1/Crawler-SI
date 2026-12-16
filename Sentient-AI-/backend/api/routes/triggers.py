@@ -36,6 +36,16 @@ class TriggerPatch(BaseModel):
     paused: bool
 
 
+class IMessageTriggerIn(BaseModel):
+    label: str
+    senders: list[str]
+    prompt: str
+
+
+class AutopilotIn(BaseModel):
+    on: bool
+
+
 def _toolkit(request: Request) -> Any:
     toolkit = getattr(request.app.state, "trigger_toolkit", None)
     if toolkit is None:
@@ -46,7 +56,9 @@ def _toolkit(request: Request) -> Any:
     return toolkit
 
 
-async def _audit(db: AsyncSession, user: User, action: str, endpoint: str, trigger_id: str) -> None:
+async def _audit(
+    db: AsyncSession, user: User, action: str, endpoint: str, trigger_id: str, **extra: Any
+) -> None:
     await append_audit_log(
         db,
         user_id=user.id,
@@ -55,7 +67,7 @@ async def _audit(db: AsyncSession, user: User, action: str, endpoint: str, trigg
         endpoint=endpoint,
         scope_used="event_triggers",
         status=AuditStatus.approved,
-        request_data={"trigger_id": trigger_id, "source": "web"},
+        request_data={"trigger_id": trigger_id, "source": "web", **extra},
     )
 
 
@@ -116,3 +128,73 @@ async def delete_trigger(
         raise _refusal(result)
     await _audit(db, current_user, "trigger_deleted", "/api/triggers/{id}", str(result["trigger_id"]))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# -- Text autopilot (services/imessage/autopilot.py) ------------------------------
+# The owner's own routes: an iMessage trigger is created, and its "Book without
+# asking" switched, only here (no tool takes either), by the signed-in owner.
+
+
+@router.post("/imessage", status_code=status.HTTP_201_CREATED)
+async def create_imessage_trigger(
+    body: IMessageTriggerIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, Any]:
+    """Listen for texts from these people and do the task for each."""
+    from sqlalchemy.exc import IntegrityError
+
+    from services.imessage import autopilot
+    from services.tools.triggers import _clean_prompt, clean_label
+
+    label, err = clean_label(body.label)
+    senders, senders_err = autopilot.parse_senders(body.senders)
+    prompt, prompt_err, _rule = _clean_prompt(body.prompt)
+    problem = err or senders_err or prompt_err
+    if problem or label is None or senders is None or prompt is None:
+        raise HTTPException(status_code=422, detail=problem or "Invalid trigger.")
+    try:
+        trigger_id = await autopilot.create_trigger(db, current_user.id, label, senders, prompt)
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="You already have this exact trigger.") from None
+    await _audit(db, current_user, "trigger_created", "/api/triggers/imessage", trigger_id, senders=len(senders))
+    return {"trigger_id": trigger_id, "label": label, "status": "active", "autopilot": False}
+
+
+@router.put("/{trigger_id}/autopilot")
+async def put_autopilot(
+    trigger_id: str,
+    body: AutopilotIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, Any]:
+    """Turn "Book without asking" on or off for an iMessage trigger."""
+    from services.imessage import autopilot
+
+    result = await autopilot.set_autopilot(db, current_user.id, trigger_id, body.on)
+    if result is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such iMessage trigger.")
+    await _audit(
+        db,
+        current_user,
+        "autopilot_turned_on" if body.on else "autopilot_turned_off",
+        "/api/triggers/{id}/autopilot",
+        result["trigger_id"],
+    )
+    return result
+
+
+@router.get("/{trigger_id}/runs")
+async def get_runs(
+    trigger_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, Any]:
+    """An iMessage trigger's latest runs."""
+    from services.imessage import autopilot
+
+    runs = await autopilot.recent_runs(db, current_user.id, trigger_id)
+    if runs is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such iMessage trigger.")
+    return {"runs": runs}

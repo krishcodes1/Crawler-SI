@@ -726,11 +726,6 @@ async def _go(
     await _audit_report(service, trig, report, run_id)
 
 
-def owner_notes(report: Report, lines: list[Any]) -> tuple[str, ...]:
-    """``notes`` for a text run, from its chat lines."""
-    return notes(report, next((line.text for line in reversed(lines) if not line.from_me), ""))
-
-
 def notes(report: Report, asked: str) -> tuple[str, ...]:
     """The lines the owner's message adds to the run's answer: what was
     asked (a text, or an email's subject) and what autopilot did on its

@@ -923,7 +923,7 @@ async def mac_permission_action(
     body: MacActionBody,
     request: Request,
     admin: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, Any]:
     """``request``: macOS's own prompt (it shows once per app; a permission
     without one opens its pane instead). ``show``: open System Settings on
@@ -951,7 +951,7 @@ async def mac_permission_action(
 async def restart_crawler(
     request: Request,
     admin: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, bool]:
     """A Screen Recording grant reaches a process only once it starts again.
     Under the Mac app this backend exits on its own, after answering, and
@@ -989,7 +989,7 @@ async def open_sign_in(
     body: SignInBody,
     request: Request,
     admin: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, Any]:
     """Open each site in Crawler's own browser and hand the window to the
     owner, who signs in by hand (Crawler never types a password). The

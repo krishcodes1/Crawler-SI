@@ -9,11 +9,12 @@
  */
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Bell, CalendarClock, Loader2, Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
-import type { Reminder, ScheduleFreq, ScheduledTask, ScheduleTool, TriggerItem } from "@/types";
+import { Bell, CalendarClock, History, Loader2, MessageSquare, Pause, Play, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import type { Reminder, ScheduleFreq, ScheduledTask, ScheduleTool, TriggerItem, TriggerRun } from "@/types";
 import {
   browserTimeZone,
   cancelReminder,
+  createIMessageTrigger,
   createReminder,
   createSchedule,
   deleteSchedule,
@@ -21,9 +22,11 @@ import {
   listReminders,
   listScheduleTools,
   listSchedules,
+  listTriggerRuns,
   listTriggers,
   runScheduleNow,
   setSchedulePaused,
+  setTriggerAutopilot,
   setTriggerPaused,
 } from "@/services/api";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -346,6 +349,87 @@ function NewTaskForm({ onDone }: { onDone: () => void }) {
   );
 }
 
+const IMESSAGE = "imessage.received";
+const AUTOPILOT_TASK = "When they ask for a restaurant table, book it and text them the restaurant, time, party size and confirmation.";
+
+function NewIMessageTriggerForm({ onDone }: { onDone: () => void }) {
+  const [label, setLabel] = useState("Dinner bookings");
+  const [people, setPeople] = useState("");
+  const [prompt, setPrompt] = useState(AUTOPILOT_TASK);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const senders = people.split(/[,\n]/).map((p) => p.trim()).filter(Boolean);
+      await createIMessageTrigger({ label: label.trim(), senders, prompt: prompt.trim() });
+      onDone();
+    } catch (err) {
+      setError(errorText(err, "The trigger was not saved."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4 mb-5 rounded-[10px] p-4" style={{ border: "1px solid var(--claw-border)" }}>
+      {error && <ErrorAlert>{error}</ErrorAlert>}
+      <div>
+        <label htmlFor="imessage-label" className={labelCls}>
+          Name
+        </label>
+        <input id="imessage-label" required maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} className={inputCls} style={inputStyle} />
+      </div>
+      <div>
+        <label htmlFor="imessage-people" className={labelCls}>
+          Who to listen to (phone numbers or emails, comma separated)
+        </label>
+        <input id="imessage-people" required value={people} onChange={(e) => setPeople(e.target.value)} placeholder="+1 555 123 4567, friend@example.com" className={inputCls} style={inputStyle} />
+      </div>
+      <div>
+        <label htmlFor="imessage-prompt" className={labelCls}>
+          What should Crawler do when they text you?
+        </label>
+        <textarea id="imessage-prompt" required maxLength={2000} rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} className={`${inputCls} resize-y`} style={inputStyle} />
+      </div>
+      <div className="flex gap-2">
+        <button type="submit" disabled={busy} className={primaryCls} style={primaryStyle}>
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+          Save trigger
+        </button>
+        <button type="button" onClick={onDone} className={secondaryCls} style={secondaryStyle}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function RecentRuns({ id }: { id: string }) {
+  const [runs, setRuns] = useState<TriggerRun[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    listTriggerRuns(id)
+      .then(setRuns)
+      .catch((err) => setError(errorText(err, "Could not load its runs.")));
+  }, [id]);
+  if (error) return <p className="text-xs mt-2" style={{ color: "var(--accent-danger)" }}>{error}</p>;
+  if (runs === null) return <Loading />;
+  if (runs.length === 0) return <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>No runs yet.</p>;
+  return (
+    <ul className="text-xs mt-2 space-y-0.5" style={{ color: "var(--text-secondary)" }}>
+      {runs.map((run) => (
+        <li key={run.id}>
+          {run.started_at ? new Date(run.started_at).toLocaleString() : "?"}: {words(run.status)} (${run.cost_usd.toFixed(2)})
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function NewReminderForm({ onDone }: { onDone: () => void }) {
   const [title, setTitle] = useState("");
   const [when, setWhen] = useState("");
@@ -401,6 +485,8 @@ export default function AutomationsPage() {
   const [loadError, setLoadError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [creating, setCreating] = useState(false);
+  const [creatingText, setCreatingText] = useState(false);
+  const [runsOf, setRunsOf] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
@@ -563,12 +649,84 @@ export default function AutomationsPage() {
             )}
           </Section>
 
+          <Section
+            icon={<MessageSquare className="w-5 h-5" aria-hidden />}
+            title="Text autopilot"
+            action={
+              !creatingText && (
+                <button type="button" onClick={() => setCreatingText(true)} className={secondaryCls} style={secondaryStyle}>
+                  <Plus className="w-4 h-4" /> New iMessage trigger
+                </button>
+              )
+            }
+          >
+            {creatingText && (
+              <NewIMessageTriggerForm
+                onDone={() => {
+                  setCreatingText(false);
+                  reload();
+                }}
+              />
+            )}
+            {data.triggers.filter((t) => t.source === IMESSAGE).length === 0 ? (
+              <Empty>When someone you list texts you, Crawler does your task for it, like booking a table. Needs the Text autopilot switch in Settings.</Empty>
+            ) : (
+              <ul className="space-y-2">
+                {data.triggers
+                  .filter((t) => t.source === IMESSAGE)
+                  .map((trigger) => (
+                    <Row
+                      key={trigger.id}
+                      title={trigger.label}
+                      status={trigger.status}
+                      lines={[
+                        `When ${(trigger.filters?.senders ?? []).join(", ") || "someone you listed"} texts you: ${trigger.prompt ?? "runs a task"}`,
+                        trigger.last_fired_at && `Last ran: ${new Date(trigger.last_fired_at).toLocaleString()}`,
+                        trigger.last_error && `Problem: ${trigger.last_error}`,
+                      ]}
+                      actions={
+                        <>
+                          <label className="flex items-center gap-1.5 text-xs mr-2" style={{ color: "var(--text-secondary)" }} title="Crawler books a free table and texts them back without asking you. Anything that needs a card or deposit still waits for your approval.">
+                            <input
+                              type="checkbox"
+                              checked={trigger.autopilot === true}
+                              disabled={busyId === trigger.id}
+                              onChange={(e) => void act(trigger.id, () => setTriggerAutopilot(trigger.id, e.target.checked))}
+                            />
+                            Book without asking
+                          </label>
+                          <IconButton label={`Recent runs of ${trigger.label}`} onClick={() => setRunsOf(runsOf === trigger.id ? null : trigger.id)}>
+                            <History className="w-3.5 h-3.5" />
+                          </IconButton>
+                          <IconButton
+                            label={trigger.status === "paused" ? `Resume ${trigger.label}` : `Pause ${trigger.label}`}
+                            disabled={busyId === trigger.id}
+                            onClick={() => void act(trigger.id, () => setTriggerPaused(trigger.id, trigger.status !== "paused"))}
+                          >
+                            {trigger.status === "paused" ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                          </IconButton>
+                          <IconButton label={`Delete ${trigger.label}`} danger onClick={() => setTarget({ kind: "trigger", id: trigger.id, label: trigger.label })}>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </IconButton>
+                        </>
+                      }
+                    />
+                  ))}
+              </ul>
+            )}
+            <p className="text-xs mt-3" style={{ color: "var(--text-muted)" }}>
+              Book without asking: Crawler books a free table on OpenTable, Resy, Tock or SevenRooms and texts them
+              back on its own; a card, deposit or fee still waits for your approval.
+            </p>
+            {runsOf && <RecentRuns id={runsOf} />}
+          </Section>
+
           <Section icon={<Zap className="w-5 h-5" aria-hidden />} title="App triggers">
-            {data.triggers.length === 0 ? (
+            {data.triggers.filter((t) => t.source !== IMESSAGE).length === 0 ? (
               <Empty>No triggers yet. Ask Crawler in chat, for example: "Tell me when a new Canvas grade is posted."</Empty>
             ) : (
               <ul className="space-y-2">
-                {data.triggers.map((trigger) => (
+                {data.triggers.filter((t) => t.source !== IMESSAGE).map((trigger) => (
                   <Row
                     key={trigger.id}
                     title={trigger.label}

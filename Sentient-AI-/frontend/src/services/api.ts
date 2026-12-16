@@ -1658,7 +1658,7 @@ export async function forgetFileCheck(checkId: string): Promise<void> {
 
 // Automations page: scheduled tasks, reminders and triggers. A refusal (the switch is off, a
 // rule, a taken label) arrives as an ApiError whose message says why.
-import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem } from "@/types";
+import type { Reminder, ScheduleCreate, ScheduleList, ScheduleTool, Skill, TriggerItem, TriggerRun } from "@/types";
 
 export async function listSchedules(): Promise<ScheduleList> {
   return request<ScheduleList>("/schedules");
@@ -1708,6 +1708,19 @@ export async function setTriggerPaused(id: string, paused: boolean): Promise<voi
 
 export async function deleteTrigger(id: string): Promise<void> {
   return request<void>(`/triggers/${id}`, { method: "DELETE" });
+}
+
+// Text autopilot: iMessage triggers are made and switched here only (no chat tool can).
+export async function createIMessageTrigger(body: { label: string; senders: string[]; prompt: string }): Promise<void> {
+  await request("/triggers/imessage", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function setTriggerAutopilot(id: string, on: boolean): Promise<void> {
+  await request(`/triggers/${id}/autopilot`, { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+export async function listTriggerRuns(id: string): Promise<TriggerRun[]> {
+  return (await request<{ runs: TriggerRun[] }>(`/triggers/${id}/runs`)).runs;
 }
 
 // Skills page.

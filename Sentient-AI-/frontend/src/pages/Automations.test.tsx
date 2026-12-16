@@ -24,6 +24,9 @@ vi.mock("@/services/api", () => ({
   runScheduleNow: vi.fn(),
   setSchedulePaused: vi.fn(),
   setTriggerPaused: vi.fn(),
+  createIMessageTrigger: vi.fn(),
+  setTriggerAutopilot: vi.fn(),
+  listTriggerRuns: vi.fn(),
 }));
 
 import Automations from "@/pages/Automations";
@@ -64,6 +67,19 @@ beforeEach(() => {
       mode: "notify",
       status: "active",
       last_fired_at: null,
+    },
+    {
+      id: "m1",
+      label: "Dinner bookings",
+      source: "imessage.received",
+      when: "someone you listed texts you",
+      account: null,
+      mode: "run_task",
+      status: "active",
+      last_fired_at: null,
+      filters: { senders: ["+15551234567"] },
+      prompt: "Book the table they ask for.",
+      autopilot: false,
     },
   ]);
   mocked.listScheduleTools.mockResolvedValue([
@@ -116,6 +132,32 @@ describe("Automations page", () => {
         tools: ["canvas.get_upcoming"],
         timezone: "America/New_York",
       }),
+    );
+  });
+
+  it("turns Book without asking on for an iMessage trigger and shows its runs", async () => {
+    mocked.setTriggerAutopilot.mockResolvedValue();
+    mocked.listTriggerRuns.mockResolvedValue([
+      { id: "run1", status: "ok", started_at: "2026-12-16T18:00:00Z", finished_at: null, cost_usd: 0.42 },
+    ]);
+    render(<Automations />);
+    expect(await screen.findByText("When +15551234567 texts you: Book the table they ask for.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Book without asking/ }));
+    await waitFor(() => expect(mocked.setTriggerAutopilot).toHaveBeenCalledWith("m1", true));
+    fireEvent.click(screen.getByRole("button", { name: "Recent runs of Dinner bookings" }));
+    expect(await screen.findByText(/ok \(\$0\.42\)/)).toBeTruthy();
+  });
+
+  it("creates an iMessage trigger with the people listed", async () => {
+    mocked.createIMessageTrigger.mockResolvedValue();
+    render(<Automations />);
+    fireEvent.click(await screen.findByRole("button", { name: /New iMessage trigger/ }));
+    fireEvent.change(screen.getByLabelText(/Who to listen to/), { target: { value: "+1 555 123 4567, pal@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save trigger/ }));
+    await waitFor(() =>
+      expect(mocked.createIMessageTrigger).toHaveBeenCalledWith(
+        expect.objectContaining({ label: "Dinner bookings", senders: ["+1 555 123 4567", "pal@example.com"] }),
+      ),
     );
   });
 });

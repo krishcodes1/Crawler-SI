@@ -1104,6 +1104,16 @@ class MacBackend:
         ax.AXUIElementSetAttributeValue(window, "AXMain", True)
         self._activate(target)
 
+    def pointer(self) -> Optional[tuple[int, int]]:
+        """The mouse pointer from a blank event's location (global display
+        points, top left origin, as clicks are posted). Needs no grant."""
+        quartz = self.api.quartz
+        event = quartz.CGEventCreate(None)
+        if event is None:
+            return None
+        location = quartz.CGEventGetLocation(event)
+        return round(location.x), round(location.y)
+
     # -- AX plumbing ------------------------------------------------------------
 
     def _copy(self, element: Any, attribute: str) -> tuple[int, Any]:

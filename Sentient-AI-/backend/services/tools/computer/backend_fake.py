@@ -87,6 +87,9 @@ class FakeBackend:
         # App name → its menu bar nodes (menu_bar), as macOS keeps them
         # outside the window.
         self.menus: dict[str, list[Node]] = {}
+        # Where the mouse pointer is (pointer); a point click moves it there,
+        # and a test moves it to play the owner taking over.
+        self.pointer_at: Optional[tuple[int, int]] = (0, 0)
 
     # ── helpers ──────────────────────────────────────────────────────────
 
@@ -220,6 +223,7 @@ class FakeBackend:
                 raise ElementGoneError(str(target.handle))
         else:
             self._event("click", tuple(target), double)
+            self.pointer_at = (int(target[0]), int(target[1]))
 
     def type_text(self, text: str, target: Optional[Node]) -> None:
         handle = target.handle if target is not None else self.focused_handle
@@ -242,6 +246,10 @@ class FakeBackend:
                 raise AppNotFoundError(name)
             self.apps[name] = FakeApp(name, 1000 + len(self.apps), [FakeWindow(name)])
         self.front = name
+
+    def pointer(self) -> Optional[tuple[int, int]]:
+        self._read("pointer")
+        return self.pointer_at
 
     def focus_window(self, app: str, index: int) -> None:
         self._event("focus_window", app, index)

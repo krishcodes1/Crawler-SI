@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import clsx from "clsx";
 import type {
+  CapabilityStatus,
   Conversation,
   FileAttachment,
   Message,
@@ -42,11 +43,13 @@ import {
   decideApproval,
   deleteConversation,
   getConversation,
+  getCapabilities,
   getConversations,
   getMe,
   getPendingApprovals,
   stopAgent,
   streamMessage,
+  updateCapabilities,
   updateConversation,
 } from "@/services/api";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -325,6 +328,69 @@ function ExampleTasks({ disabled, onPick }: { disabled: boolean; onPick: (text: 
   );
 }
 
+/** The switched-off capability a reply says is off. Matched on the first sentence of that
+ *  capability's own when_denied line ("Browser control is turned off."), which is what the model
+ *  is given to say and what a capability_off step carries as its reason. */
+function offCapabilityIn(msg: Message, off: CapabilityStatus[]): CapabilityStatus | undefined {
+  if (msg.role !== "assistant" || msg.error) return undefined;
+  const text = [msg.content, ...(msg.blocked_actions ?? []).map((ba) => ba.reason)]
+    .join(" ")
+    .toLowerCase();
+  return off.find((cap) => {
+    const lead = (cap.when_denied ?? "").split(".")[0].trim().toLowerCase();
+    return lead.length > 10 && text.includes(lead);
+  });
+}
+
+/** Under that reply, the owner's way to turn the switch on there and then, and to resend the
+ *  request. Its key, label and description come from the server's capability report, never from
+ *  the reply, and the switch only flips after the owner confirms with the description in view. */
+function TurnOnOffer({ cap, onRetry }: { cap: CapabilityStatus; onRetry: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const [on, setOn] = useState(false);
+  const button = {
+    minHeight: 36,
+    border: "1px solid var(--border-accent)",
+    color: "var(--accent-primary)",
+  };
+  if (on) {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <span role="status" className="text-xs" style={{ color: "var(--accent-success)" }}>
+          {cap.label} is on.
+        </span>
+        <button type="button" onClick={onRetry} className="px-3 py-2 rounded-[8px] text-xs font-semibold" style={button}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setAsking(true)}
+        className="mt-2 px-3 py-2 rounded-[8px] text-xs font-semibold"
+        style={button}
+      >
+        Turn on {cap.label}
+      </button>
+      <ConfirmDialog
+        open={asking}
+        title={`Turn on “${cap.label}”?`}
+        message={cap.description}
+        confirmLabel="Turn on"
+        onCancel={() => setAsking(false)}
+        onConfirm={async () => {
+          await updateCapabilities({ [cap.key]: true });
+          setAsking(false);
+          setOn(true);
+        }}
+      />
+    </>
+  );
+}
+
 function ApprovalCard({
   approval,
   onDecide,
@@ -523,6 +589,8 @@ export default function Chat() {
   const startedFresh = useRef(false);
   const [me, setMe] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  // The owner's switched-off capabilities, so a reply that says one is off can offer to turn it on.
+  const [offCaps, setOffCaps] = useState<CapabilityStatus[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   // searchInput is what the user is typing; searchTerm is the debounced
   // value the query actually runs on.
@@ -616,6 +684,22 @@ export default function Chat() {
       cancelled = true;
     };
   }, []);
+
+  // Only the owner may flip a switch, so only the owner's page asks which are off.
+  useEffect(() => {
+    if (!me?.is_admin) return;
+    let cancelled = false;
+    getCapabilities()
+      .then((caps) => {
+        if (!cancelled) setOffCaps(caps.filter((c) => !c.enabled));
+      })
+      .catch(() => {
+        /* no offer, the reply's own words still say where the switch is */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [me]);
 
   // Debounce the search box so typing does not fire a query per keystroke.
   useEffect(() => {
@@ -1247,6 +1331,16 @@ export default function Chat() {
   const activeTitle =
     conversations.find((c) => c.id === activeConv)?.title || "Conversation";
 
+  // Only the thread's last reply offers to turn a switch on: Try again resends the request
+  // just before it.
+  const lastMsg = messages[messages.length - 1];
+  const offer = lastMsg && !sending ? offCapabilityIn(lastMsg, offCaps) : undefined;
+  const retryAfterTurnOn = (key: string) => {
+    const asked = [...messages].reverse().find((m) => m.role === "user");
+    setOffCaps((prev) => prev.filter((c) => c.key !== key));
+    if (asked) void sendContent(asked.content, asked.images ?? []);
+  };
+
   return (
     <div
       className="relative flex chat-shell rounded-[14px] overflow-hidden"
@@ -1717,6 +1811,9 @@ export default function Chat() {
                       <BlockedActionBadge key={`${ba.tool_name}-${i}`} ba={ba} />
                     ))}
                   </div>
+                )}
+                {offer && msg === lastMsg && (
+                  <TurnOnOffer key={offer.key} cap={offer} onRetry={() => retryAfterTurnOn(offer.key)} />
                 )}
                 <MessageTime iso={msg.created_at} onAccent={msg.role === "user"} />
               </div>

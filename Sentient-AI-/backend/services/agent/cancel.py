@@ -159,6 +159,13 @@ def is_cancelled(user_id: str) -> bool:
         return stop is not None and stop.seq > _last_mark.get(uid, 0)
 
 
+def running_mark(user_id: str) -> Optional[int]:
+    """The mark of *user_id*'s work this code runs as (``watching``), or None
+    outside it. The computer toolkit keys "the same turn" on it."""
+    running = _running.get()
+    return running[1] if running is not None and running[0] == str(user_id) else None
+
+
 def current_work_stopped() -> bool:
     """Whether the work this code runs as (``watching``) was stopped; False
     outside ``watching``. For code that has no user id at hand, such as a

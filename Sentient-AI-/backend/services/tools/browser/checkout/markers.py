@@ -777,6 +777,31 @@ el => {{
   return {_JUDGE_FN}(control, control.form || control.closest('form'));
 }}
 """
+# ``frame.evaluate_handle(AT_POINT_JS, [x, y])``: the element at a point of
+# the frame's viewport (CSS pixels), followed into open shadow roots; null
+# where nothing there can be judged (no element, a closed shadow tree).
+AT_POINT_JS = f"""
+([x, y]) => {{
+  const closed = {_CLOSED_HOST_FN};
+  let hit = document.elementFromPoint(x, y);
+  while (hit && hit.shadowRoot) {{
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }}
+  return hit && !closed(hit) ? hit : null;
+}}
+"""
+# ``element.evaluate(POINT_TARGET_JS)`` on the element ``AT_POINT_JS`` found:
+# what a click at that point does, judged like ``PURCHASE_TARGET_JS`` by the
+# control the click reaches, but from the point itself (no scrolling, no
+# centre of a box: the click lands where it was asked to).
+POINT_TARGET_JS = f"""
+el => {{
+  const control = {_ACTIVATED_FN}(el);
+  return {_JUDGE_FN}(control, control.form || control.closest('form'));
+}}
+"""
 # ``locator.evaluate(SUBMIT_TARGET_JS)``: what ``browser.act submit`` on
 # the element does. A submit control sends its form as itself; anything
 # else (a field) sends its form through the form's default button, or

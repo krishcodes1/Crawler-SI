@@ -214,6 +214,11 @@ class ComputerBackend(Protocol):
 
     def focus_window(self, app: str, index: int) -> None: ...
 
+    def pointer(self) -> Optional[Point]:
+        """Where the mouse pointer is now, in the same screen points a click
+        takes, or None when it cannot be read. Reads only."""
+        ...
+
 
 class UnavailableBackend:
     """Stands in where no backend can run: reports why, and refuses
@@ -247,6 +252,7 @@ class UnavailableBackend:
     scroll = _refuse
     open_app = _refuse
     focus_window = _refuse
+    pointer = _refuse
 
 
 # Accepts the names services.platform uses ("mac", "windows") and the

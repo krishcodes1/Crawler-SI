@@ -116,7 +116,7 @@ from services.tools.browser.guard import (
     wait_for_quiet,
 )
 from services.tools.browser.pagememory import PageMemory, page_address
-from services.tools.browser.session import BrowserSession, BrowserSessionManager, Mode
+from services.tools.browser.session import VIEWPORT, BrowserSession, BrowserSessionManager, Mode
 
 logger = structlog.get_logger(__name__)
 
@@ -142,6 +142,9 @@ LOOP_REPEATS = 3
 NOTES_CHAR_BUDGET = 2000
 TEXT_CHAR_LIMIT = 8000
 MAX_WAIT_MS = 10_000
+# The model's copy of an element screenshot. A page screenshot's copy is
+# the viewport at one pixel per CSS pixel instead: the grid browser.act's
+# click by point (x, y) uses.
 MODEL_IMAGE_EDGE_PX = 768
 _SCROLL_DELTA = {"up": -640, "down": 640, "top": -1_000_000, "bottom": 1_000_000}
 _SUMMARY_LABEL_CHARS = 40
@@ -324,6 +327,13 @@ def mode_for(user_id: str) -> Mode:
     the owner made by hand, and the private-data rules must apply. Phase 2
     derives this per origin from site_credentials."""
     return "account"
+
+
+def _viewport(page: Any) -> tuple[int, int]:
+    """The page's viewport in CSS pixels (the session's own when the page
+    cannot say)."""
+    size = getattr(page, "viewport_size", None) or VIEWPORT
+    return int(size["width"]), int(size["height"])
 
 
 class BrowserReadToolkit:
@@ -1267,14 +1277,15 @@ class BrowserReadToolkit:
         return await self._observe(session, "wait", {"text": text, "ms": ms})
 
     @staticmethod
-    def _shrink(data_url: str, edge: int) -> str:
-        """A copy small enough for the model (≤ *edge* px on the long side).
+    def _shrink(data_url: str, edge: int, height: Optional[int] = None) -> str:
+        """A copy small enough for the model (≤ *edge* px on the long side,
+        or within *edge* x *height* when a height is given).
         Runs in a worker thread: Pillow decode/resize/encode is CPU work."""
         from PIL import Image
 
         raw = base64.b64decode(data_url.split(",", 1)[1])
         image = Image.open(io.BytesIO(raw))
-        image.thumbnail((edge, edge))
+        image.thumbnail((edge, height or edge))
         buf = io.BytesIO()
         image.convert("RGB").save(buf, format="JPEG", quality=JPEG_QUALITY, optimize=True)
         return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1284,7 +1295,9 @@ class BrowserReadToolkit:
     ) -> dict[str, Any]:
         """A masked picture for the person (``user_image``, delivered by the
         channel, never shown to the model); ``for_model`` adds a ≤768 px
-        ``image`` the model may look at. Secret fields are blacked out."""
+        ``image`` the model may look at: of the page, the viewport at one
+        pixel per CSS pixel (the grid of browser.act's click by x, y); of an
+        element, ≤768 px. Secret fields are blacked out."""
         if ref is not None and not _valid_ref(ref):
             return _error(
                 "screenshot takes a ref from the outline, e.g. e7, or nothing for the page."
@@ -1303,7 +1316,8 @@ class BrowserReadToolkit:
             return _stale() if ref else _error("The screenshot failed.")
         extra: dict[str, Any] = {"user_image": user_image}
         if for_model:
-            extra["image"] = await asyncio.to_thread(self._shrink, user_image, MODEL_IMAGE_EDGE_PX)
+            size = (MODEL_IMAGE_EDGE_PX, MODEL_IMAGE_EDGE_PX) if ref else _viewport(page)
+            extra["image"] = await asyncio.to_thread(self._shrink, user_image, *size)
         return await self._observe(
             session, "screenshot", {"ref": ref, "for_model": for_model}, extra=extra
         )

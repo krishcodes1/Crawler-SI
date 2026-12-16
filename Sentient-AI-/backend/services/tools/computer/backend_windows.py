@@ -1551,6 +1551,10 @@ class WindowsBackend:
         inputs += [self._vk_input(m, up=True) for m in reversed(modifiers)]
         self._send(inputs)
 
+    def pointer(self) -> Point | None:
+        """The mouse pointer (GetCursorPos, in the pixels SendInput uses)."""
+        return self._w32.cursor_pos()
+
     def scroll(self, direction: str, amount: int) -> None:
         if direction not in ("up", "down", "left", "right"):
             raise ValueError("direction must be up, down, left or right.")

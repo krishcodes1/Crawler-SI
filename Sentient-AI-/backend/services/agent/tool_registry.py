@@ -467,7 +467,8 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
             "mention text together with their row; text(ref?) returns visible text; "
             "scroll(direction); back; tabs and switch(index); wait(text or ms); "
             "screenshot(ref?, for_model?) sends the person a picture (for_model=true "
-            "also returns a small copy you can look at); note(text) keeps a fact for "
+            "also returns a copy you can look at; a page copy is the viewport at one "
+            "pixel per CSS pixel, the grid of browser.act click x, y); note(text) keeps a fact for "
             "later steps; handoff(reason) asks the person to take over (sign-in, "
             "CAPTCHA). Every result carries the fresh outline of the visible part of "
             "the page, so do not snapshot right after open or click unless the page "
@@ -506,7 +507,12 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
             "fill(ref, text) types into a field; fill_form(fields) fills up to "
             f"{BROWSER_MAX_FORM_FIELDS} fields at once; select(ref, value) picks an "
             "option; check(ref) ticks a box; click(ref) presses a button or link, "
-            "including one that submits, sends or signs up; press(key) presses one "
+            "including one that submits, sends or signs up; click(x, y) clicks a point "
+            "on the page instead, for what the outline gives no ref (a seat on a drawn "
+            "seat map, a map pin, a custom widget): x and y are CSS pixels of the page's "
+            "viewport, i.e. pixels on the latest browser.read screenshot(for_model=true) "
+            "of the page (top left 0, 0), so take one first and use refs whenever the "
+            "outline has the target; press(key) presses one "
             "key; submit(ref) submits the form the ref is in. Refused on http:// "
             "pages and into password, one-time-code and card fields (nothing "
             "typed from chat goes into those; a sign-in is the person's: "
@@ -521,6 +527,8 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
                     "required": True,
                 },
                 ref={"type": "string", "description": "fill, select, check, click, submit: an element ref from the latest outline, e.g. e7"},
+                x={"type": "number", "description": "click without a ref: CSS pixels from the left of the latest page screenshot"},
+                y={"type": "number", "description": "click without a ref: CSS pixels from the top of the latest page screenshot"},
                 text={
                     "type": "string",
                     "description": f"fill: the text to type (at most {BROWSER_MAX_FIELD_CHARS} characters)",

@@ -27,7 +27,7 @@ from services.tools.browser.actions import (
 )
 from services.tools.browser.checkout import markers
 from services.tools.browser.pagememory import PageMemory
-from services.tools.browser.session import BrowserSessionManager, TaskState
+from services.tools.browser.session import VIEWPORT, BrowserSessionManager, TaskState
 from services.tools.system import browser_installed
 from tests.fakesite.pages import DELAYS, PAGES, SAVED_CARD_LEAD, _page
 
@@ -605,11 +605,13 @@ async def test_screenshot_goes_to_the_person_not_the_model(kit, fakesite):
 
 
 @pytest.mark.asyncio
-async def test_screenshot_for_model_adds_a_small_copy(kit, fakesite):
+async def test_screenshot_for_model_adds_a_copy_in_css_pixels(kit, fakesite):
+    """The model's copy of a page is the viewport at one pixel per CSS
+    pixel: the grid browser.act's click by x, y uses."""
     await run(kit, "open", url=fakesite.url("/flights"))
     result = await run(kit, "screenshot", for_model=True)
     small, big = decode(result["image"]), decode(result["user_image"])
-    assert max(small.size) <= 768 < max(big.size)
+    assert small.size == (VIEWPORT["width"], VIEWPORT["height"]) and max(small.size) <= max(big.size)
 
 
 @pytest.mark.asyncio

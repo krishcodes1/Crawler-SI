@@ -14,6 +14,15 @@ that opens a new tab (a ``target=_blank`` link, a script's
 result says ``new_tab``; a new tab that shows no page is closed and the
 result says so.
 
+A click names its target by ref, or, for what the outline has no ref for (a
+seat on a drawn seat map, a map pin, a custom widget), by a point: ``x`` and
+``y`` in CSS pixels of the page's viewport, which is the pixel grid of the
+page screenshot the model is shown (browser.read screenshot). The element at
+that point (followed into open shadow roots and frames, ``_point_element``)
+is judged exactly as a ref click on it would be, and the card's picture marks
+the point with a small box. A point where nothing can be judged gets a card,
+never an unasked run, and its approved click runs with the write window shut.
+
 Hard rules, checked before the card (``precheck`` on the page memory,
 with no browser call, then ``bind_async`` on the live page when the card
 would be made) and again when the approved act runs:
@@ -246,7 +255,7 @@ from services.tools.browser.pagememory import (
     page_address,
     page_origin,
 )
-from services.tools.browser.session import BrowserSession, BrowserSessionManager
+from services.tools.browser.session import VIEWPORT, BrowserSession, BrowserSessionManager
 
 logger = structlog.get_logger(__name__)
 
@@ -294,9 +303,7 @@ MAY_ORDER_NOTE = (
 # on top of the page (never a change to the element itself), removed
 # again right after the capture.
 _OUTLINE_ATTRIBUTE = "data-crawler-outline"
-_OUTLINE_FN = f"""(el => {{
-  const r = el.getBoundingClientRect();
-  const doc = el.ownerDocument || document;
+_BOX_FN = f"""((r, doc) => {{
   const box = doc.createElement('div');
   box.setAttribute('{_OUTLINE_ATTRIBUTE}', '');
   box.setAttribute('aria-hidden', 'true');
@@ -310,7 +317,26 @@ _OUTLINE_FN = f"""(el => {{
   (doc.body || doc.documentElement).appendChild(box);
   return true;
 }})"""
+_OUTLINE_FN = f"(el => {_BOX_FN}(el.getBoundingClientRect(), el.ownerDocument || document))"
 _OUTLINE_JS = f"el => {_OUTLINE_FN}(el)"
+# A click by point: a small box centred on the point.
+_POINT_BOX_PX = 24
+
+
+def _outline_point_js(x: float, y: float) -> str:
+    half = _POINT_BOX_PX / 2
+    return (
+        f"() => {_BOX_FN}({{left: {x - half}, top: {y - half}, "
+        f"width: {_POINT_BOX_PX}, height: {_POINT_BOX_PX}}}, document)"
+    )
+
+
+# Where a frame's own viewport starts, in its parent's viewport (CSS px).
+_FRAME_OFFSET_JS = """el => {
+  const r = el.getBoundingClientRect(), s = getComputedStyle(el);
+  return [r.left + el.clientLeft + (parseFloat(s.paddingLeft) || 0),
+          r.top + el.clientTop + (parseFloat(s.paddingTop) || 0)];
+}"""
 # Enter has no ref: the box goes around what has the focus.
 _OUTLINE_FOCUS_JS = f"""() => {{
   const el = ({markers.FOCUSED_JS})();
@@ -326,7 +352,7 @@ _ACT_PARAMS: dict[str, frozenset[str]] = {
     "fill_form": frozenset({"fields"}),
     "select": frozenset({"ref", "value"}),
     "check": frozenset({"ref"}),
-    "click": frozenset({"ref"}),
+    "click": frozenset({"ref", "x", "y"}),
     "press": frozenset({"key"}),
     "submit": frozenset({"ref"}),
 }
@@ -582,6 +608,8 @@ _ERRAND_WORDS_JS = f"""(el, [action, value]) => {{
       const hit = {markers._HIT_FN}(el);
       if (!hit) return null;
       control = {markers._ACTIVATED_FN}(hit);
+    }} else if (action === 'point') {{
+      control = {markers._ACTIVATED_FN}(el);
     }} else if (action === 'submit') {{
       const form = el.form || el.closest('form');
       const tag = el.tagName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
@@ -665,6 +693,8 @@ class _Request:
     fields: tuple[tuple[str, str], ...] = ()
     value: Optional[str] = None
     key: Optional[str] = None
+    # A click by point: x, y in CSS pixels of the page's viewport.
+    point: Optional[tuple[float, float]] = None
 
     @property
     def refs(self) -> tuple[str, ...]:
@@ -736,6 +766,22 @@ def _ref_arg(value: Any) -> str:
     return str(value)
 
 
+def _point_arg(x: Any, y: Any) -> tuple[float, float]:
+    """A point on the page's viewport in CSS pixels: the pixels of the page
+    screenshot the model is shown, top left 0, 0."""
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y)):
+        raise _invalid(
+            "A click by point needs both x and y: CSS pixels on the latest page screenshot."
+        )
+    width, height = VIEWPORT["width"], VIEWPORT["height"]
+    if not (0 <= x < width and 0 <= y < height):
+        raise _invalid(
+            f"({x}, {y}) is outside the page's viewport ({width}x{height} CSS pixels, "
+            "top left 0, 0). Use a point on the latest page screenshot."
+        )
+    return float(x), float(y)
+
+
 def _parse(params: Mapping[str, Any]) -> _Request:
     """Validate a browser.act call's arguments. Touches nothing; refuses
     an argument the action does not take, the reserved card key included."""
@@ -778,6 +824,10 @@ def _parse(params: Mapping[str, Any]) -> _Request:
         if key not in PRESS_KEYS:
             raise _invalid(f"key must be one of: {', '.join(PRESS_KEYS)}.")
         return _Request(action, key=str(key))
+    if action == "click" and (params.get("x") is not None or params.get("y") is not None):
+        if params.get("ref") is not None:
+            raise _invalid("click takes a ref, or x and y, not both.")
+        return _Request(action, point=_point_arg(params.get("x"), params.get("y")))
     return _Request(action, ref=_ref_arg(params.get("ref")))
 
 
@@ -867,6 +917,8 @@ def _sentence(
         return f'Select "{_short(request.value or "")}" in {target}{on_host}'
     if action == "check":
         return f"Check {target}{on_host}"
+    if action == "click" and request.point is not None:
+        return f"Click the spot marked on the picture{on_host}"
     if action == "click":
         about = f' for "{_short(item)}"' if item else ""
         return f"Click {target}{about}{on_host}"
@@ -1149,6 +1201,47 @@ def _live_action(target: Optional[Mapping[str, Any]]) -> str:
         return ""
     action = target.get("action")
     return action if isinstance(action, str) else ""
+
+
+async def _point_element(page: Any, point: tuple[float, float]) -> Any:
+    """The element at *point* (CSS px of the page's viewport), followed into
+    open shadow roots and into frames, as an element handle the caller
+    disposes; None where nothing there can be judged."""
+    frame, (x, y) = page.main_frame, point
+    for _ in range(_MAX_FRAME_DEPTH):
+        handle = await frame.evaluate_handle(markers.AT_POINT_JS, [x, y])
+        element = handle.as_element()
+        if element is None:
+            await handle.dispose()
+            return None
+        inner = await element.content_frame()
+        if inner is None:
+            return element
+        left, top = await element.evaluate(_FRAME_OFFSET_JS)
+        await element.dispose()
+        frame, x, y = inner, x - left, y - top
+    return None
+
+
+async def _on_point(page: Any, point: tuple[float, float], script: str, arg: Any = None) -> Any:
+    """*script* (an element function, as a ref's locator runs it) on the
+    element at *point*; None when there is none or it does not answer in
+    time: the caller then treats the target as unknown."""
+
+    async def ask() -> Any:
+        element = await _point_element(page, point)
+        if element is None:
+            return None
+        try:
+            return await element.evaluate(script, arg)
+        finally:
+            await element.dispose()
+
+    try:
+        return await asyncio.wait_for(ask(), REF_TIMEOUT_MS / 1000)
+    except Exception as exc:  # noqa: BLE001 - unknown, never safe
+        _shared.log_failure("browser_act_point_failed", exc)
+        return None
 
 
 class BrowserActToolkit:
@@ -1451,17 +1544,22 @@ class BrowserActToolkit:
                     )
                     facts["fields"].append(str(kind or ""))
                 return facts
-            if request.ref:
+            said: Any = None
+            if request.point is not None:
+                said = await _on_point(page, request.point, _ERRAND_WORDS_JS, ["point", ""])
+            elif request.ref:
                 said = await page.locator(f"aria-ref={request.ref}").evaluate(
                     _ERRAND_WORDS_JS, [request.action, request.value or ""], timeout=REF_TIMEOUT_MS
                 )
-                if isinstance(said, dict) and isinstance(said.get("words"), str):
-                    facts["words"], facts["consent"] = said["words"], said.get("consent") is True
+            if isinstance(said, dict) and isinstance(said.get("words"), str):
+                facts["words"], facts["consent"] = said["words"], said.get("consent") is True
             search = request.action == "submit" or (
                 request.action == "click" and isinstance(judged, Mapping)
                 and judged.get("submits") is True and judged.get("sends") is False
             )
-            if search and request.ref:
+            if search and request.point is not None:
+                facts["form_ok"] = await _on_point(page, request.point, _ERRAND_FORM_JS) is True
+            elif search and request.ref:
                 form_ok = await page.locator(f"aria-ref={request.ref}").evaluate(
                     _ERRAND_FORM_JS, timeout=REF_TIMEOUT_MS
                 )
@@ -1551,6 +1649,11 @@ class BrowserActToolkit:
                     await page.locator(f"aria-ref={ref}").evaluate(_OUTLINE_JS, timeout=REF_TIMEOUT_MS)
                 except Exception as exc:  # noqa: BLE001 - the picture without the box
                     _shared.log_failure("browser_act_outline_failed", exc, ref=ref)
+            if request.point is not None:
+                try:
+                    await _shared.frame_evaluate(page.main_frame, _outline_point_js(*request.point))
+                except Exception as exc:  # noqa: BLE001 - the picture without the box
+                    _shared.log_failure("browser_act_outline_failed", exc, action="point")
             if request.action == "press" and request.key == "Enter":
                 try:
                     await _shared.frame_evaluate(page.main_frame, _OUTLINE_FOCUS_JS)
@@ -1886,7 +1989,7 @@ class BrowserActToolkit:
         said = card.get("target") if card is not None else None
         if unasked:
             pinned = said.get("action", "") if isinstance(said, Mapping) else ""
-            if pinned != _live_action(target):
+            if pinned != _live_action(target) or (request.point is not None and target is None):
                 # The form now goes elsewhere than the card judged it by.
                 raise _Refused("outline_changed", _OUTLINE_CHANGED)
         # Only a click, a submit or an Enter is meant to send, and a plain
@@ -2038,7 +2141,9 @@ class BrowserActToolkit:
         select chooses, as judged (None for any other act)."""
         if request.refs and request.action in _TYPING_ACTIONS:
             await self._check_fields(page, request.refs)
-        if request.action in _SENDING_ACTIONS and (request.refs or request.key == "Enter"):
+        if request.action in _SENDING_ACTIONS and (
+            request.refs or request.key == "Enter" or request.point is not None
+        ):
             target, answers = await self._check_purchase(page, request)
             return target, answers, None
         if request.action in _CHOICE_ACTIONS:
@@ -2131,7 +2236,7 @@ class BrowserActToolkit:
 
     async def _check_purchase(
         self, page: Any, request: _Request
-    ) -> tuple[dict[str, Any], list[Any]]:
+    ) -> tuple[Optional[dict[str, Any]], list[Any]]:
         """The live page decides, whatever the outline said: the control
         that would send the form (the element the click lands on, or the
         button, link or label target around it; for a submit through a
@@ -2143,8 +2248,16 @@ class BrowserActToolkit:
         refused: that is browser.checkout's job. Returns the target judged
         and the frame facts it was judged with, read after the target (a
         click's target is scrolled into view first, and an order total
-        counts only on screen)."""
-        if request.refs:
+        counts only on screen).
+
+        A click by point is judged by the element at the point. When nothing
+        there can be judged the target is None: the step gets its card
+        (never quiet, never an errand) and runs with the write window shut."""
+        if request.point is not None:
+            target = await _on_point(page, request.point, markers.POINT_TARGET_JS)
+            if not isinstance(target, dict):
+                return None, await _shared.page_facts(page)
+        elif request.refs:
             ref = request.refs[0]
             locator = page.locator(f"aria-ref={ref}")
             script = markers.SUBMIT_TARGET_JS if request.action == "submit" else markers.PURCHASE_TARGET_JS
@@ -2254,6 +2367,22 @@ class BrowserActToolkit:
             return f"Filled {len(names)} fields: {', '.join(names)}", {
                 "name": f"{len(names)} fields"
             }
+        if request.point is not None:
+            x, y = request.point
+            spot = f"({round(x)}, {round(y)})"
+            said = await _on_point(page, request.point, _shared.ELEMENT_NAME_JS)
+            point_name = self._label(session, str(said or ""))
+            try:
+                await page.mouse.click(x, y)
+            except PlaywrightError as exc:
+                _shared.log_failure("browser_act_element_failed", exc, action="click")
+                raise _Done(
+                    _shared.error_result("The click failed; take a new screenshot and try again.")
+                )
+            did = (
+                f'Clicked "{point_name}" at {spot}' if point_name else f"Clicked the page at {spot}"
+            )
+            return did, {"name": point_name or spot}
         ref = request.ref or ""
         locator = page.locator(f"aria-ref={ref}")
         try:

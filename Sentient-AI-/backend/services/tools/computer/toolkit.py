@@ -35,6 +35,13 @@ before it, so the owner may be typing anywhere: it never brings its app
 forward, and it switches apps only while the app in front is not one where
 they may be typing a password (``_check_front_free``).
 
+The owner takes over by moving the mouse: within one turn (``cancel.watching``
+mark), an act whose pointer is more than TAKEOVER_SLACK points from where
+Crawler's previous act left it is refused (rule ``owner_took_over``) and the
+turn is stopped, so the model does not try again. The first act of a turn, and
+an approved one (it runs as its own work, after the owner's tap), has nothing
+to compare with.
+
 While the owner has any approval card waiting, no input goes into the Telegram
 or Slack app, nor into a window titled like Telegram Web or Slack (rule
 ``approval_waiting``, services.agent.approval_chats): an Approve tap there is
@@ -56,6 +63,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 import structlog
 
 from services.agent import approval_chats
+from services.agent import cancel as agent_cancel
 from services.tools.computer import keys as keymod
 from services.tools.computer import rules
 from services.tools.computer.backend import (
@@ -124,6 +132,10 @@ _CHECK_MAX_LINES = 5000
 # Web content in a browser nests deeply; the payment scan must reach it.
 _CHECK_MAX_DEPTH = 200
 _LABEL_CHARS = 60
+# How far (screen points) the pointer may sit from where Crawler's last act
+# left it before the owner counts as having taken over.
+TAKEOVER_SLACK = 8
+_TOOK_OVER = "You moved the mouse, so I stopped. Say 'continue' when you want me to carry on."
 _LOG_DETAIL_CHARS = 200
 
 OBSERVE_ACTIONS: tuple[str, ...] = ("outline", "apps", "windows")
@@ -234,6 +246,8 @@ class _Snapshot:
 class _UserState:
     next_ref: int = 1
     snapshot: Optional[_Snapshot] = None
+    # (turn mark, pointer) after Crawler's last act in that turn.
+    pointer: Optional[tuple[int, Point]] = None
 
 
 @dataclass(frozen=True)
@@ -1063,12 +1077,55 @@ class ComputerToolkit:
                 self._bring_forward(snapshot)
             self._live_rules(request, snapshot, waiting=waiting)
         # The last word before input is sent: the user may have hit Stop
-        # while the screen was being checked.
+        # (or grabbed the mouse) while the screen was being checked.
         self._check_cancel(user_id)
-        self._perform(request, user_id)
+        self._check_takeover(user_id)
+        try:
+            self._perform(request, user_id)
+        finally:
+            self._note_pointer(user_id)
         settled = self._settle(request)
         did = _facts(request, snapshot.app if snapshot else None, with_role=True)
         return {"ok": True, "did": did, "then": self._then(user_id, settled)}
+
+    def _pointer(self) -> Optional[Point]:
+        try:
+            point = self._backend.pointer()
+        except Exception as exc:  # unreadable: no takeover can be told
+            _log_failure("computer_pointer_failed", exc)
+            return None
+        return (int(point[0]), int(point[1])) if point is not None else None
+
+    def _note_pointer(self, user_id: str) -> None:
+        """Remember where this act left the pointer, for this turn only."""
+        mark = agent_cancel.running_mark(user_id)
+        point = self._pointer() if mark is not None else None
+        state = self._state(user_id)
+        with self._state_lock:
+            state.pointer = (mark, point) if mark is not None and point is not None else None
+
+    def _check_takeover(self, user_id: str) -> None:
+        """Refuse (rule ``owner_took_over``) and stop the turn when the owner
+        moved the pointer since Crawler's last act in this turn. Nothing to
+        compare with (first act, approved act, unreadable pointer) is no
+        takeover: this is the owner's courtesy brake, the hard rules stay
+        where they are."""
+        mark = agent_cancel.running_mark(user_id)
+        state = self._state(user_id)
+        with self._state_lock:
+            left = state.pointer
+        if mark is None or left is None or left[0] != mark:
+            return
+        now = self._pointer()
+        if now is None:
+            return
+        (x, y), (lx, ly) = now, left[1]
+        if max(abs(x - lx), abs(y - ly)) <= TAKEOVER_SLACK:
+            return
+        with self._state_lock:
+            state.pointer = None
+        agent_cancel.request_cancel(user_id)
+        raise _Refused("owner_took_over", _TOOK_OVER)
 
     def _settle(self, request: _Request) -> Optional[tuple[str, str, list[Node]]]:
         """Wait, reading only, for the app to finish what the act started,

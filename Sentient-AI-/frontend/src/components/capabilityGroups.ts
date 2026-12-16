@@ -62,7 +62,7 @@ export const CATEGORIES: Category[] = [
     label: "Your computer",
     blurb: "What Crawler may see and touch on this computer. macOS asks you separately for the screen and controls.",
     icon: Monitor,
-    keys: ["screen", "computer_control", "file_reading", "installs", "voice_notes", "voice_notes_cloud"],
+    keys: ["screen", "computer_control", "shortcuts", "file_reading", "installs", "voice_notes", "voice_notes_cloud"],
   },
   {
     id: "web",

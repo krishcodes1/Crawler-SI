@@ -1807,6 +1807,67 @@ register_default_policies(
 )
 register_core_tools("skills.read")
 
+# Apple Shortcuts (capability "shortcuts", macOS only, off by default): the
+# owner's own Shortcuts are the bridge into Mac apps, since Crawler has no shell
+# or AppleScript tool. shortcuts.list is a READ. shortcuts.run is an EXECUTE,
+# always_confirm and in the executor's confirm set, so it runs only after its
+# card under every tier, grant and account default; the unattended fence never
+# offers the family (services/automation/fence.py). Separate statements, like
+# the tools family.
+from services.tools.shortcuts import MAX_INPUT_CHARS as SHORTCUTS_MAX_INPUT  # noqa: E402
+from services.tools.shortcuts import ShortcutsToolkit  # noqa: E402
+
+CONNECTOR_CATALOG["shortcuts"] = [
+    ToolSpec(
+        "list",
+        "List the names of the user's Apple Shortcuts on this Mac (at most 200). Shortcuts "
+        "act in Mac apps such as Mail, Calendar, Notes, Messages, Reminders, Music and Files: "
+        "pick the one whose name fits the task and run it with shortcuts.run.",
+        ActionCategory.READ,
+        _schema(
+            folder={
+                "type": "string",
+                "description": "Only the shortcuts in this Shortcuts folder (optional)",
+            }
+        ),
+    ),
+    ToolSpec(
+        "run",
+        "Run one of the user's Apple Shortcuts on this Mac, to act in Mac apps (Mail, Calendar, "
+        "Notes, Messages, Reminders, Music, Files, Home). name must be exactly one from "
+        "shortcuts.list; input is optional text handed to the shortcut (a note, a message, a "
+        "date). The user approves every run first. Returns the shortcut's text output.",
+        ActionCategory.EXECUTE,
+        _schema(
+            name={
+                "type": "string",
+                "description": "The shortcut's exact name from shortcuts.list",
+                "required": True,
+            },
+            input={
+                "type": "string",
+                "description": f"Text input for the shortcut (at most {SHORTCUTS_MAX_INPUT} characters)",
+            },
+        ),
+        always_confirm=True,
+        # Like desktop.act's typed text: the input may be sent on as a message.
+        outbound=Outbound(content=("input",)),
+    ),
+]
+BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "shortcuts")
+# shortcuts.list is a read and auto by policy; a run acts in the owner's apps,
+# so it keeps its card under every account default.
+_BUILTIN_STANCE["shortcuts"] = "user_confirm"
+register_default_policies(
+    {
+        ("shortcuts", ActionCategory.READ): PermissionTier.AUTO_APPROVE,
+        ("shortcuts", ActionCategory.WRITE): PermissionTier.HARD_BLOCKED,
+        ("shortcuts", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
+        ("shortcuts", ActionCategory.EXECUTE): PermissionTier.USER_CONFIRM,
+        ("shortcuts", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
+    }
+)
+
 # Built-ins the prompt's playbooks rely on, offered ahead of the rest when
 # the tool array is over its cap (build_tools sets Tool.starter). Connector
 # starters come from their ToolSpec.starter instead. The browser, desktop
@@ -1861,6 +1922,8 @@ _BUILTIN_STARTER_TOOLS: frozenset[str] = frozenset(
         # top10:video_transcripts
         "video.transcript",
 
+        # Apple Shortcuts (its list comes along: context_manager.LADDER_COMPANIONS).
+        "shortcuts.run",
     }
 )
 
@@ -1885,6 +1948,7 @@ LEAD_STARTER_TOOLS: frozenset[str] = frozenset(
         "study.save",
         "triggers.create",
         "video.transcript",
+        "shortcuts.run",
     }
 )
 
@@ -2685,6 +2749,11 @@ _MEMORY_REMEMBER = ("memory", "remember")
 # hooks go to the file reputation toolkit the security family keeps
 # (SecurityToolkit.file_reputation).
 _SECURITY_UPLOAD = ("security", "upload_to_virustotal")
+# A shortcuts.run that could never run (bad arguments, a name that is not one
+# of the owner's shortcuts, no Shortcuts on this computer), refused before its
+# approval card with the toolkit's rule; the model reads the error and retries.
+_SHORTCUTS_RUN = ("shortcuts", "run")
+SHORTCUTS_RULE_POLICY = "shortcuts_rule"
 
 
 def _without_confirmation(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -2951,6 +3020,7 @@ class ConnectorToolExecutor:
         call_checks: Optional[CallCheckPipeline] = None,
         outbound: Optional[OutboundFloor] = None,
         security_toolkit: Optional[SecurityToolkit] = None,
+        shortcuts_toolkit: Optional[ShortcutsToolkit] = None,
     ) -> None:
         self._session_factory = session_factory
         self._web = web_toolkit or WebToolkit()
@@ -2995,6 +3065,9 @@ class ConnectorToolExecutor:
             ActionCategory.FINANCIAL,
         )
         delete = ActionCategory.DELETE
+        execute = ActionCategory.EXECUTE
+        shortcuts = shortcuts_toolkit or ShortcutsToolkit()
+        self._shortcuts = shortcuts
         # Security wave: the call checks' fail-closed backstop at the top of
         # execute (services/security/call_checks.py; empty unless main.py
         # wires the production pipeline, use_call_checks), and S1's
@@ -3161,6 +3234,17 @@ class ConnectorToolExecutor:
                 "Skills",
                 lambda a, p, uid, ok: skills.execute(a, p, uid),
                 frozenset({read}),
+            ),
+
+            # Running one of the owner's Shortcuts (EXECUTE) is never done on
+            # the model's say-so: it runs only re-dispatched with approved=True
+            # after the owner said yes to its card. list is a read.
+            "shortcuts": _Builtin(
+                "Shortcuts",
+                lambda a, p, uid, ok: shortcuts.execute(a, p),
+                frozenset({read, execute}),
+                confirm=frozenset({execute}),
+                confirm_note="runs one of your Shortcuts on this Mac",
             ),
         }
         # Returns the owner's capability report by key. Unwired, the
@@ -3612,6 +3696,9 @@ class ConnectorToolExecutor:
                 return _file_reputation_refusal(_not_wired("security.upload_to_virustotal"))
             return self._precheck_security_upload(file_reputation, key[1], params, user_id)
 
+        if key == _SHORTCUTS_RUN:
+            return self._precheck_shortcut(params)
+
         if key == _DESKTOP_ACT:
             result = self._computer.precheck(params, user_id=user_id)
             policy = COMPUTER_RULE_POLICY
@@ -3646,6 +3733,19 @@ class ConnectorToolExecutor:
         if result is None:
             return None
         return _file_reputation_refusal(result)
+
+    async def _precheck_shortcut(self, params: dict[str, Any]) -> Optional[PrecheckRefusal]:
+        """The shortcuts toolkit's checks before a run's card (it lists the
+        owner's shortcuts, runs none), filed under shortcuts_rule."""
+        result = await self._shortcuts.precheck(params)
+        if result is None:
+            return None
+        return PrecheckRefusal(
+            reason=str(result.get("error") or _refused_text("shortcuts.run")),
+            policy=SHORTCUTS_RULE_POLICY,
+            result=result,
+            rule=str(result.get("rule") or "invalid_arguments"),
+        )
 
     async def _precheck_memory(
         self, arguments: dict[str, Any], user_id: str

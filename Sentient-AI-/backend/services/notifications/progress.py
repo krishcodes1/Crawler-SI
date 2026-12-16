@@ -152,6 +152,8 @@ _TOOL_PHRASES: dict[str, Optional[str]] = {
     "watch.delete": "Removing a page watch…",
     "system.capabilities": "Checking what this computer can do…",
     "system.install_capability": "Installing software…",
+    "shortcuts.list": "Checking your shortcuts…",
+    "shortcuts.run": "Running your shortcut…",
     # top10:secret_pii_redaction
 
     # top10:file_extraction

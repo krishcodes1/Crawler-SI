@@ -93,6 +93,9 @@ from services.capabilities import model_failover
 # Daily spend cap: what each person may spend on AI in one day.
 from services.capabilities import daily_spend_cap
 
+# Apple Shortcuts: the owner's own Shortcuts, macOS only.
+from services.capabilities import shortcuts
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -169,6 +172,8 @@ REGISTRY: tuple[Capability, ...] = (
     model_failover.CAPABILITY,
     # Daily spend cap (on; $5 per person per day).
     daily_spend_cap.CAPABILITY,
+    # Apple Shortcuts (off by default, high risk; macOS only).
+    shortcuts.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults

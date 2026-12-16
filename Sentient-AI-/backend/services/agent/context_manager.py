@@ -413,6 +413,8 @@ UNDO_COMPANIONS: dict[str, tuple[str, ...]] = {
 # off was never built, so it is simply absent.
 LADDER_COMPANIONS: dict[str, tuple[str, ...]] = {
     "browser.read": ("browser.act", "browser.checkout"),
+    # A run with a name that is not exact is refused and sent to the list.
+    "shortcuts.run": ("shortcuts.list",),
 }
 
 

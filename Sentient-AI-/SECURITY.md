@@ -269,7 +269,8 @@ as before. What still applies inside an allowed app: every computer-control
 hard rule, the prompt-guard argument scan, and the taint gate (an act whose
 arguments came from untrusted tool data gets a card with the risk note).
 Browsers, mail and chat apps, stores and file managers are never on the list,
-so money and messages keep a card per action. Approvals are listed and
+so money and messages keep a card per action (the owner's own browser has its
+own switch with its own rules: see "Using your own browser" below). Approvals are listed and
 revoked from Settings → Permissions and Telegram `/apps`; unlinking Telegram
 revokes the ones given from it. Grants, revocations and every act a weekly
 approval ran are audited (`app_approval_granted`, `app_approval_revoked`,
@@ -512,6 +513,66 @@ run" only when the step was refused before anything was sent; otherwise
 "call the next browser action": the model is told to report, and not to
 pay again unless the result says nothing was paid and the person asks.
 
+## Using your own browser
+
+**"Use my browser"** (Settings → Permissions → Your computer; macOS only, off
+by default, high risk, needs "Control this computer"; code in
+`services/agent/my_browser.py`, `services/tools/computer/my_browser.py` and
+the toolkit's browser mode) lets Crawler do web tasks in the owner's real
+browser (Chrome, Arc, Brave, Edge or Safari; the Mac's default unless the
+owner picks one), already signed in as them. Nothing is copied: Crawler reads
+no cookies, saved passwords or browser files and opens no Keychain item. It
+sees the page through macOS Accessibility (it asks the browser once to expose
+its pages, `AXManualAccessibility`), reads the open tab's address through the
+browser's AppleScript (macOS asks once for Automation), opens pages with
+`open -a <browser> <url>` in a new tab, and acts with the real mouse and
+keyboard. It never closes the owner's other tabs.
+
+**What it does without asking**, only in a turn the owner started (web chat,
+Quick Ask, or the owner's own linked Telegram or Slack) and only in the
+chosen browser: opening a page, scrolling, typing into ordinary fields,
+plain keys, and clicks on named controls on ordinary sites (searching,
+choosing options, adding to a cart). Each such act is audited
+(`approval: "my_browser"` on its rows) like any other.
+
+**What always needs the owner's OK (a card):**
+
+- every act on a sensitive site (`services/security/sensitive_hosts.py`:
+  banks, card issuers, brokers, crypto, payment services, email and sign-in
+  accounts, password managers, government, health, and Crawler's own pages);
+- placing an order, paying or subscribing: Crawler stops at one checkout card
+  showing the total and item lines it read from the page. The card is
+  refused outright when the total cannot be read in US dollars or is over
+  the per-purchase or daily cap of "Buy things for me"; the caps and the
+  24-hour spend are checked again at the click, the click is refused if the
+  page's total changed since the card, and the order is recorded in the same
+  purchase ledger as Crawler's own checkouts (`purchase_approved`, then
+  `purchase_completed` or `purchase_refused`);
+- sending as the owner on web mail, chat and social sites (Send, Post,
+  Reply..., Enter, or a typed line break there);
+- downloads and file uploads, and any shortcut with Cmd, Ctrl or Alt;
+- a click by screen position or on a control with no name, and any act
+  whose tab moved to another site since Crawler last looked (refused).
+
+**What it never does:** type into password or card-number fields (refused
+on every path); run in unattended work (schedules, triggers, the iMessage
+autopilot, heartbeats: the fence never offers desktop tools there, so those
+keep Crawler's own browser); act for anyone but the owner; act on a
+sensitive site without asking.
+
+**Stopping it:** move the mouse (the next act is refused and the turn
+stops), press Stop in the web app, or send `/stop` on Telegram.
+
+**Prompt injection.** Acting with the owner's real sign-ins is the highest
+risk Crawler takes: a page can carry text meant to steer the model. The
+containment is that what could hurt most never runs from the model's words
+alone: money moves only through the one checkout card whose total comes from
+the page and is held to the spending caps; sensitive sites, sending as the
+owner, downloads and uploads always get a card; and the usual taint rules
+apply after a page is read (an act whose arguments came from page text, or
+any act after a flagged result in the turn, gets a card with the risk note).
+Every act, card or not, is in the audit log.
+
 ## Financial safety (four layers)
 
 1. The permission engine hard-blocks the FINANCIAL category and a name
@@ -525,7 +586,9 @@ pay again unless the result says nothing was paid and the person asks.
 
 **Purchases** (`services/tools/browser/checkout/`, spec
 `docs/superpowers/specs/2026-09-25-purchases-design.md`): with "Buy things
-for me" on, `browser.checkout` is the only way money moves. Its approval
+for me" on, `browser.checkout` is the only way money moves in Crawler's
+browser; in the owner's own browser an order is placed only through the one
+checkout card of "Using your own browser" below, inside the same caps. Its approval
 card is built from facts the toolkit reads off the live page (host, total,
 items, what pays), never from the model's words. On a page with card fields
 it fills the card stored in the vault, never typed by the model; on a final

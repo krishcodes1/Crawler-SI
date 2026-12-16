@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence
 
+from services.tools.browser.checkout.markers import MONEY_RE
 from services.tools.computer import rules
 from services.tools.computer.backend import Node
 
@@ -178,3 +179,135 @@ def build_outline(
         for child in reversed(tuple(node.children or ())):
             stack.append((child, child_indent, depth + 1))
     return Outline(tuple(lines), refs, truncated, redacted, next_ref)
+
+
+# ── Web pages in the owner's browser ("Use my browser") ────────────────────
+
+# A web page's outline is kept small: a page holds thousands of elements,
+# and a whole-page outline cost the owner $1.24 for 18 steps of one cart.
+WEB_MAX_CHARS = 7000
+# Text kept beside a control (a price, a size, a label) at most this long.
+WEB_TEXT_CHARS = 80
+_WEB_CONTROLS = frozenset(
+    {
+        "button",
+        "link",
+        "text field",
+        "text area",
+        "search field",
+        "secure text field",
+        "combo box",
+        "checkbox",
+        "radio button",
+        "pop up button",
+        "menu button",
+        "menu item",
+        "tab",
+        "slider",
+        "switch",
+        "toggle button",
+        "disclosure triangle",
+        "incrementor",
+        "dialog",
+        "alert",
+        "sheet",
+    }
+)
+_WEB_TEXT = frozenset({"text", "static text", "heading"})
+
+
+def web_area(roots: Sequence[Node]) -> Optional[Node]:
+    """The page inside a browser window (the first "web area"), or None."""
+    stack = list(reversed(list(roots)))
+    while stack:
+        node = stack.pop()
+        if _role(node) == "web area":
+            return node
+        stack.extend(reversed(tuple(node.children or ())))
+    return None
+
+
+def build_web_outline(
+    roots: Sequence[Node], *, max_chars: int = WEB_MAX_CHARS, ref_start: int = 1
+) -> Outline:
+    """A small, flat outline of a web page: its controls (with their state:
+    a checkbox's on or off, a field's value; a password field's never),
+    headings, and the short text beside a control or carrying a price, each
+    once. Hidden and off-screen elements are dropped (the page below the
+    fold is reached by scrolling). Hitting *max_chars* stops the walk and
+    sets ``truncated``."""
+    lines: list[str] = []
+    refs: dict[str, Node] = {}
+    used, next_ref, redacted, visited = 0, ref_start, 0, 0
+    truncated = False
+    seen: set[tuple[str, str, str]] = set()
+    last_control = ""
+    # (node, whether a sibling of it is a control)
+    stack: list[tuple[Node, bool]] = [(node, False) for node in reversed(list(roots))]
+    while stack:
+        node, near_control = stack.pop()
+        visited += 1
+        if visited > MAX_VISITED:
+            truncated = True
+            break
+        if node.hidden or node.offscreen:
+            continue
+        role = _role(node)
+        name = clean_text(node.name, MAX_NAME_CHARS)
+        secure = rules.looks_secure(node)
+        value = None if secure else clean_text(node.value, MAX_VALUE_CHARS) or None
+        if role in _WEB_TEXT and not name and value:
+            name, value = clean_text(value, MAX_NAME_CHARS), None
+        control = role in _WEB_CONTROLS or secure or rules.is_field_role(role)
+        if control:
+            keep = True
+        elif role == "heading":
+            keep = bool(name)
+        elif role in _WEB_TEXT:
+            keep = (
+                bool(name)
+                and name != last_control
+                and (bool(MONEY_RE.search(name)) or (near_control and len(name) <= WEB_TEXT_CHARS))
+            )
+        else:
+            keep = False
+        if keep and role in ("link", "text", "static text", "heading"):
+            key = (role, name, value or "")
+            keep = key not in seen
+            seen.add(key)
+        if keep:
+            ref = f"d{next_ref}"
+            line = _line(0, role, name, ref, node, secure, value)
+            cost = len(line) + 1
+            if used + cost > max_chars or len(lines) >= MAX_LINES:
+                truncated = True
+                break
+            lines.append(line)
+            used += cost
+            refs[ref] = node
+            next_ref += 1
+            redacted += int(secure)
+            if control:
+                last_control = name
+        children = tuple(node.children or ())
+        beside = any(_role(c) in _WEB_CONTROLS for c in children)
+        for child in reversed(children):
+            stack.append((child, beside))
+    return Outline(tuple(lines), refs, truncated, redacted, next_ref)
+
+
+def page_texts(roots: Sequence[Node], limit: int = MAX_VISITED) -> list[str]:
+    """Every name and value on a page, in page order, hidden ones too (an
+    order total scrolled out of view still counts), for the money facts
+    (services.tools.computer.my_browser.money_lines). Never a secure
+    field's value."""
+    out: list[str] = []
+    stack = list(reversed(list(roots)))
+    while stack and len(out) < limit:
+        node = stack.pop()
+        if node.name:
+            out.append(str(node.name))
+        if node.value and not rules.looks_secure(node):
+            out.append(str(node.value))
+        stack.extend(reversed(tuple(node.children or ())))
+    return out

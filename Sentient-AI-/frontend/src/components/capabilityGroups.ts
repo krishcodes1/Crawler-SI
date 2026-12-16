@@ -62,7 +62,16 @@ export const CATEGORIES: Category[] = [
     label: "Your computer",
     blurb: "What Crawler may see and touch on this computer. macOS asks you separately for the screen and controls.",
     icon: Monitor,
-    keys: ["screen", "computer_control", "shortcuts", "file_reading", "installs", "voice_notes", "voice_notes_cloud"],
+    keys: [
+      "screen",
+      "computer_control",
+      "my_browser",
+      "shortcuts",
+      "file_reading",
+      "installs",
+      "voice_notes",
+      "voice_notes_cloud",
+    ],
   },
   {
     id: "web",
@@ -271,6 +280,13 @@ const ABOUT: Record<string, About> = {
     summary: "Clicks and types in your apps, asking before each action.",
     asks: "Every action: clicking, typing, pressing keys and opening apps.",
     chips: [["asks", "Asks every action"]],
+  },
+  my_browser: {
+    summary: "Does web tasks in your own browser, signed in as you. Move the mouse to stop it.",
+    own: "Opening pages, searching, choosing options and filling in carts in the browser you pick, while you watch or from Telegram.",
+    asks: "Placing an order (one card with the total, within your spending limit), anything on banking, email, health or other sensitive sites, sending as you, and downloads or uploads.",
+    data: "Never types passwords or card numbers, and never runs in background tasks.",
+    chips: [["asks", "Asks before paying or sending"]],
   },
   purchases: {
     summary: "Buys small things with your stored card, within your limits.",

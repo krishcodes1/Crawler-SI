@@ -4,7 +4,8 @@
  * `video_transcripts`, the per-person limits of `knowledge_base` and the security checks' caps
  * (`mail_scam_scan`, `scam_check`, `link_reputation`, `file_reputation`), the agent team's
  * (`agent_team`) two spending limits and three model names, the backup provider and model of
- * `model_failover` and the per-person daily limit of `daily_spend_cap` — each field saved on blur.
+ * `model_failover` and the per-person daily limit of `daily_spend_cap` — each field saved on blur —
+ * and the browser `my_browser` ("Use my browser") works in, picked from the ones on this Mac.
  *
  * Why it exists: Turning a capability on is only half of the decision; how much it may spend or
  * keep is the other half and belongs right under that switch, where the messages that say "the
@@ -12,7 +13,8 @@
  * renders nothing, so the list stays one component.
  */
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { getMyBrowsers } from "@/services/api";
 import type { CapabilityStatus } from "@/types";
 
 // How a field's number is shown and entered. The server stores whole numbers from 1 to 10,000
@@ -359,6 +361,7 @@ export interface CapabilitySettingsProps {
  * never sees a value it would 422.
  */
 export default function CapabilitySettings({ item, editable, onChange }: CapabilitySettingsProps) {
+  if (item.key === "my_browser") return <BrowserPicker item={item} editable={editable} onChange={onChange} />;
   const group = SETTINGS[item.key];
   if (!group) return null;
   return (
@@ -376,6 +379,65 @@ export default function CapabilitySettings({ item, editable, onChange }: Capabil
       </div>
       <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
         {group.note}
+      </p>
+    </div>
+  );
+}
+
+// "default" is the Mac's default browser (services/capabilities/my_browser.py).
+const MAC_DEFAULT = "default";
+
+/**
+ * Which browser "Use my browser" works in: the Mac's default one, or one of
+ * the browsers the server found installed. Saved as soon as it is picked.
+ */
+function BrowserPicker({ item, editable, onChange }: CapabilitySettingsProps) {
+  const id = useId();
+  const noteId = useId();
+  const [found, setFound] = useState<{ key: string; label: string }[]>([]);
+  const [defaultLabel, setDefaultLabel] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    getMyBrowsers()
+      .then((data) => {
+        if (!live) return;
+        setFound(data.browsers);
+        setDefaultLabel(data.browsers.find((b) => b.key === data.default)?.label ?? null);
+      })
+      .catch(() => undefined); // the Mac default stays offered
+    return () => {
+      live = false;
+    };
+  }, []);
+  const chosen = typeof item.settings?.browser === "string" ? item.settings.browser : MAC_DEFAULT;
+  const options = [
+    { key: MAC_DEFAULT, label: defaultLabel ? `Your Mac's default (${defaultLabel})` : "Your Mac's default" },
+    ...found,
+  ];
+  if (!options.some((o) => o.key === chosen)) options.push({ key: chosen, label: chosen });
+  return (
+    <div className="mt-3">
+      <label htmlFor={id} className="block text-xs font-medium mb-1" style={{ color: "var(--text-secondary)" }}>
+        Browser
+      </label>
+      <select
+        id={id}
+        value={chosen}
+        disabled={!editable}
+        aria-describedby={noteId}
+        onChange={(e) => onChange({ browser: e.target.value })}
+        className="w-full sm:w-1/2 px-3 py-2 rounded-[10px] text-sm outline-none disabled:opacity-50"
+        style={inputStyle}
+      >
+        {options.map((o) => (
+          <option key={o.key} value={o.key}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <p id={noteId} className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
+        The first time, macOS asks once whether Crawler may control this browser (Automation). Say
+        OK so Crawler can see which page is open.
       </p>
     </div>
   );

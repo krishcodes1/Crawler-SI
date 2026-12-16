@@ -90,6 +90,8 @@ class FakeBackend:
         # Where the mouse pointer is (pointer); a point click moves it there,
         # and a test moves it to play the owner taking over.
         self.pointer_at: Optional[tuple[int, int]] = (0, 0)
+        # Browsers asked to show their web pages (enable_web_access).
+        self.web_enabled: list[str] = []
 
     # ── helpers ──────────────────────────────────────────────────────────
 
@@ -256,6 +258,12 @@ class FakeBackend:
     def pointer(self) -> Optional[tuple[int, int]]:
         self._read("pointer")
         return self.pointer_at
+
+    def enable_web_access(self, app: str) -> None:
+        """Recorded as a read: it changes how the browser reports its pages,
+        never what is on them."""
+        self._read("enable_web_access")
+        self.web_enabled.append(app)
 
     def focus_window(self, app: str, index: int) -> None:
         self._event("focus_window", app, index)

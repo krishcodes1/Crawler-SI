@@ -627,6 +627,8 @@ class MacBackend:
         self._clock = clock
         self._pid_alive = pid_alive or _pid_alive
         self._platform = platform if platform is not None else sys.platform
+        # Browser processes already asked to show their web pages (enable_web_access).
+        self._web_enabled: set[int] = set()
 
     @property
     def api(self) -> PyObjC:
@@ -898,6 +900,33 @@ class MacBackend:
             for child in reversed(list(children)):
                 stack.append((child, draft, child_clip, level + 1, name_for_children))
         return [draft.freeze() for draft in top.children]
+
+    def enable_web_access(self, app: str) -> None:
+        """Ask a Chromium browser (Chrome, Arc, Brave, Edge) to show its web
+        pages to Accessibility: they build a page's accessibility tree only
+        once an assistive app asks, through ``AXManualAccessibility`` on the
+        app (``AXEnhancedUserInterface`` is the older switch, tried when the
+        first is refused). Once per running process, so the same browser is
+        never asked twice; the toolkit calls it only for the owner's chosen
+        browser ("Use my browser"). Never raises: a browser that will not
+        say shows its window without the page."""
+        try:
+            found = self._find_app(app)
+        except Exception as exc:
+            _log_failure("computer.mac.web_access_no_app", exc)
+            return
+        if found.pid in self._web_enabled:
+            return
+        try:
+            element = self._app_element(found.pid)
+            for attribute in ("AXManualAccessibility", "AXEnhancedUserInterface"):
+                if self.api.ax.AXUIElementSetAttributeValue(element, attribute, True) == AX_SUCCESS:
+                    self._web_enabled.add(found.pid)
+                    return
+        except Exception as exc:
+            _log_failure("computer.mac.web_access_failed", exc)
+            return
+        logger.info("computer.mac.web_access_refused", app=found.name)
 
     def focused(self) -> Optional[Node]:
         """The element with keyboard focus (asked system-wide), described

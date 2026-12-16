@@ -971,6 +971,14 @@ export async function updateCapabilitySettings(
   return data.capabilities;
 }
 
+/** The browsers "Use my browser" can pick on this Mac, and the Mac's default one (owner only). */
+export async function getMyBrowsers(): Promise<{
+  browsers: { key: string; label: string }[];
+  default: string | null;
+}> {
+  return request("/capabilities/my_browser/browsers");
+}
+
 // The card vault (owner only). The card goes to the server exactly once, in
 // saveVaultCard's body; every response is the masked VaultItemView.
 

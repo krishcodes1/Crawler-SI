@@ -166,7 +166,7 @@ def test_act_schema_is_flat_and_matches_the_toolkit():
     assert params["required"] == ["action"]
     assert params["properties"]["action"]["enum"] == list(ACT_ACTIONS)
     assert set(params["properties"]) == {
-        "action", "ref", "x", "y", "text", "keys", "direction", "app", "index",
+        "action", "ref", "x", "y", "text", "keys", "direction", "app", "index", "url",
     }
     assert params["properties"]["direction"]["enum"] == ["up", "down"]
     for prop in params["properties"].values():

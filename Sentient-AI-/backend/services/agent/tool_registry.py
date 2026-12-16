@@ -86,6 +86,7 @@ import structlog
 from services import action_text
 from services.agent import cancel as agent_cancel
 from services.agent import risk as risk_grading
+from services.agent.my_browser import MyBrowserDesktop
 from services.agent.permission_grants import (
     APPROVAL_TIER,
     STANDING_APPROVALS,
@@ -402,14 +403,15 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
         ToolSpec(
             "act",
             "Operate an app on this computer, one action per call; the owner "
-            "approves every call before it runs. Call desktop.observe first "
+            "approves calls before they run (with 'Use my browser' on, most "
+            "steps in their own browser run at once). Call desktop.observe first "
             "and prefer refs from its latest outline: click(ref) or "
             "double_click(ref) (x and y only when no ref exists); type(text, "
             "ref?) types into the ref or the focused field; key(keys) presses "
             "one combo such as cmd+s; scroll(direction); open_app(app); "
-            "focus_window(app, index?). No action opens a web address: for "
-            "a website use the browser tools, or in the person's own browser "
-            "click its address bar, type the address and key return. The result says what was done and "
+            "focus_window(app, index?); open_url(url) opens a web page in a new "
+            "tab of the person's own browser (only with 'Use my browser' on; "
+            "otherwise use the browser tools). The result says what was done and "
             "carries a fresh outline: read it (or call desktop.observe, no "
             "approval) before asking for another act. Crawler never types into password "
             "fields, never acts in password managers, terminals or system "
@@ -440,9 +442,11 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
                     "type": "integer",
                     "description": "focus_window: a window index from observe windows (0 = the app's front window)",
                 },
+                url={"type": "string", "description": "open_url: an https address"},
             ),
-            # Security wave (S1): typed text can carry hidden characters.
-            outbound=Outbound(content=("text",)),
+            # Security wave (S1): typed text and an opened address can carry
+            # hidden characters or the owner's data.
+            outbound=Outbound(content=("text", "url")),
         ),
     ],
     # Built-in, three capabilities, all off by default: "browser_control"
@@ -3208,7 +3212,8 @@ class ConnectorToolExecutor:
                 lambda a, p, uid, ok: (
                     desktop.execute(a, p)
                     if a == "screenshot"
-                    else computer.execute(a, p, user_id=uid, approved=ok)
+                    # "Use my browser" names the owner's browser to the toolkit.
+                    else self._my_browser.execute(a, p, uid, ok)
                 ),
                 frozenset({read, write}),
                 confirm=frozenset({write}),
@@ -3352,6 +3357,11 @@ class ConnectorToolExecutor:
         # registry defaults apply (see _gate_refusal), so an off-by-default
         # capability stays refused.
         self._capability_gate = capability_gate
+        # "Use my browser" (services/agent/my_browser.py): the owner's browser
+        # for desktop calls and binds, and its order card's spending limit.
+        self._my_browser = MyBrowserDesktop(
+            self._computer, capability_gate=capability_gate, session_factory=self._session_factory
+        )
         # Low-risk grants, for the standing-consent backstop in execute();
         # main.py injects the database store (use_permission_grants). None
         # refuses every low-risk run.
@@ -3617,6 +3627,10 @@ class ConnectorToolExecutor:
             return await self._act.bind_async(
                 _without_confirmation(arguments), user_id=user_id, task_id=task_id or user_id
             )
+        if key == _DESKTOP_ACT:
+            # "Use my browser": the card knows the owner's browser and site,
+            # and an order step over a spending limit is refused before it.
+            return await self._my_browser.bind(arguments, user_id)
         # top10:secret_pii_redaction
 
         # top10:file_extraction

@@ -161,7 +161,7 @@ def test_browser_and_desktop_act_declare_their_typed_text():
     desktop = resolve_tool("desktop.act")
     browser = resolve_tool("browser.act")
     assert desktop is not None and browser is not None
-    assert desktop.spec.outbound == Outbound(content=("text",))
+    assert desktop.spec.outbound == Outbound(content=("text", "url"))
     assert browser.spec.outbound == Outbound(content=("text", "fields"))
     # Own-storage writes declare nothing: they get only the always-safe subset.
     for name in ("memory.remember", "schedule.create", "reminders.create"):

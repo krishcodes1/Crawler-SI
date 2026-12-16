@@ -52,6 +52,7 @@ PROTECTED_ROUTES = [
     ("GET", "/api/oauth/google/client"),
     ("PUT", "/api/oauth/google/client"),
     ("DELETE", "/api/oauth/google/client"),
+    ("GET", "/api/capabilities/my_browser/browsers"),
     ("GET", "/api/audit/"),
     ("GET", f"/api/audit/{SOME_ID}"),
     ("GET", f"/api/audit/{SOME_ID}/verify"),

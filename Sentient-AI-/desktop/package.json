@@ -1,7 +1,7 @@
 {
   "name": "crawler-ai-desktop",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Crawler AI desktop app (Tauri 2): installs, starts and opens Crawler AI on Mac and Windows.",
   "type": "module",
   "scripts": {

@@ -1,18 +1,23 @@
 /**
- * First-run setup wizard: owner account, AI provider, Telegram, permissions and summary steps,
- * resuming at the right step after a reload.
+ * First-run setup, one decision per screen: "Hi, I'm Crawler" (the owner account), "Connect
+ * Crawler's brain" (the one Claude key), "Let Crawler see and use your screen" (two Mac
+ * permissions), "Crawler is setting itself up" (the setup chat, pages/setup/SetupChat.tsx) and
+ * "You're set". Resumes at the right screen after a reload or a restart.
  *
- * Why it exists: The app routes everything here while the server reports needs_setup, so it must
- * work with no session at all, and only the owner may finish it.
+ * Why it exists: the app routes everything here while the server reports needs_setup, so it must
+ * work with no session at all, only the owner may finish it, and it has to be easy enough for
+ * someone who has never set up software. Code holds the keys and switches: the key screen moves on
+ * only after Claude really answered, and every checkmark comes from a check, never from the AI.
+ * Telegram and the any-provider form are in Settings ("Add later").
  */
 
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Loader2 } from "lucide-react";
-import CapabilityList from "@/components/CapabilityList";
+import { ArrowRight, CheckCircle2, ClipboardPaste, Eye, EyeOff, Hand, Loader2 } from "lucide-react";
 import { Wordmark } from "@/components/Brand";
+import { Worm } from "@/components/CrawlerStatus";
+import ExternalAnchor from "@/components/ExternalAnchor";
 import { ErrorAlert, ResultLine } from "@/components/FormFeedback";
-import ProviderForm from "@/components/ProviderForm";
 import ThemeToggle from "@/components/ThemeToggle";
 import {
   errorText,
@@ -25,70 +30,76 @@ import {
   secondaryCls,
   secondaryStyle,
 } from "@/components/formStyles";
+import SetupChat, { RestartButton } from "@/pages/setup/SetupChat";
+import { GOOGLE_TYPE } from "@/pages/connectGuides";
+import { askInChat } from "@/services/chatAsk";
 import {
+  clearStoredSecrets,
   completeSetup,
   createOwner,
-  createTelegramLink,
   getCapabilities,
+  getConnectors,
+  getMacPermissions,
   getMe,
   getSetupStatus,
-  installCapability,
   logout,
-  requestCapabilityAccess,
-  saveTelegram,
-  testTelegram,
-  updateCapabilities,
-  type TelegramLink,
+  macPermissionAction,
+  saveClaudeKey,
+  type ClaudeKeyResult,
+  type MacPermission,
+  type MacPermissions,
 } from "@/services/api";
-import type { CapabilityStatus, ProviderChoice, SetupStatus } from "@/types";
+import type { CapabilityStatus, SetupStatus } from "@/types";
 
-// First-run wizard. The app routes every page here while the server reports
-// `needs_setup`, so this page must work with no session at all (the owner
-// step) and resume mid-way after a reload (a session exists, so the owner
-// step is already done).
+export const CLAUDE_KEYS_URL = "https://platform.claude.com/keys/api-keys";
+export const CLAUDE_BILLING_URL = "https://platform.claude.com/settings/billing";
+const MAC_POLL_MS = 1500;
+// The screen reached, so a reload (or Restart Crawler) comes back to it.
+const STEP_KEY = "crawler.setup.step";
 
 const STEPS = [
-  { id: "owner", label: "Owner account" },
-  { id: "provider", label: "AI provider" },
-  { id: "telegram", label: "Telegram" },
-  { id: "permissions", label: "Permissions" },
-  { id: "summary", label: "Summary" },
+  { id: "owner", label: "Hello" },
+  { id: "key", label: "Claude key" },
+  { id: "screen", label: "Your screen" },
+  { id: "chat", label: "Setting up" },
+  { id: "done", label: "Done" },
 ] as const;
 type StepId = (typeof STEPS)[number]["id"];
+// The three counted steps ("Step 1 of 3"); the hello and the finish are not steps to do.
+const COUNTED: StepId[] = ["key", "screen", "chat"];
+
+function storedStep(): StepId {
+  try {
+    const s = sessionStorage.getItem(STEP_KEY);
+    return s === "chat" || s === "done" ? s : "screen";
+  } catch {
+    return "screen";
+  }
+}
 
 /** Where to begin, given what the server says and whether we hold a session. */
-function startFrom(status: SetupStatus, hasSession: boolean): StepId | "done" | "signin" {
-  if (!status.needs_setup) return "done";
+function startFrom(status: SetupStatus, hasSession: boolean): StepId | "done-setup" | "signin" {
+  if (!status.needs_setup) return "done-setup";
   if (!status.has_owner) return "owner";
   // An owner exists: this browser either created it (resume after a reload)
   // or must sign in as it — nobody else can finish the wizard.
-  return hasSession ? "provider" : "signin";
+  if (!hasSession) return "signin";
+  return status.provider_configured ? storedStep() : "key";
 }
 
 export default function Setup() {
-  const [view, setView] = useState<"loading" | "wizard" | "signin" | "notowner" | "done">("loading");
+  const [view, setView] = useState<"loading" | "wizard" | "signin" | "notowner" | "done-setup">("loading");
   const [step, setStep] = useState<StepId>("owner");
-  const [provider, setProvider] = useState<ProviderChoice | null>(null);
-  // Stored provider/Telegram secrets that the current ENCRYPTION_KEY can no
-  // longer decrypt — the provider step offers "Clear stored keys" while
-  // this is true. Lifted here (rather than fetched again inside
-  // ProviderForm) so re-checking it after a clear is one status call, and
-  // reuses the same request the wizard already makes to pick its start step.
+  const [suggestedName, setSuggestedName] = useState("");
+  // Stored secrets the current ENCRYPTION_KEY can no longer open: the key screen offers to clear them.
   const [secretsUnreadable, setSecretsUnreadable] = useState(false);
-
-  const reloadSecretsStatus = () =>
-    getSetupStatus()
-      .then((s) => setSecretsUnreadable(s.secrets_unreadable))
-      // Leave the notice as it was; the Clear-keys button itself already
-      // reported success or failure.
-      .catch(() => {});
 
   useEffect(() => {
     let cancelled = false;
     const hasSession = !!localStorage.getItem("auth_token");
-    const begin = (start: StepId | "done" | "signin") => {
+    const begin = (start: StepId | "done-setup" | "signin") => {
       if (cancelled) return;
-      if (start === "done" || start === "signin") {
+      if (start === "done-setup" || start === "signin") {
         setView(start);
       } else {
         setStep(start);
@@ -97,14 +108,14 @@ export default function Setup() {
     };
     getSetupStatus()
       .then(async (status) => {
-        if (!cancelled) setSecretsUnreadable(status.secrets_unreadable);
+        if (!cancelled) {
+          setSecretsUnreadable(status.secrets_unreadable);
+          setSuggestedName(status.suggested_name ?? "");
+        }
         const start = startFrom(status, hasSession);
-        if (start === "provider") {
-          // Signed in while an owner exists — but not necessarily AS the
-          // owner (anyone may sign in once the owner exists). Every
-          // remaining step is owner-only and would 403 for anyone else, so
-          // tell them to wait instead. If the lookup itself fails, carry on
-          // as before: the steps' own errors still say what went wrong.
+        if (start !== "owner" && start !== "signin" && start !== "done-setup") {
+          // Signed in while an owner exists — but not necessarily AS the owner. Every remaining
+          // step is owner-only and would 403 for anyone else, so tell them to wait instead.
           const me = await getMe().catch(() => null);
           if (me?.is_admin === false) {
             if (!cancelled) setView("notowner");
@@ -113,15 +124,24 @@ export default function Setup() {
         }
         begin(start);
       })
-      // Status unknown: fall back on the session. If an owner already
-      // exists, the owner step's 409 says so in words.
-      .catch(() => begin(hasSession ? "provider" : "owner"));
+      // Status unknown: fall back on the session. If an owner already exists, the owner step's
+      // 409 says so in words.
+      .catch(() => begin(hasSession ? "key" : "owner"));
     return () => {
       cancelled = true;
     };
   }, []);
 
-  if (view === "done") return <Navigate to="/" replace />;
+  useEffect(() => {
+    if (view !== "wizard") return;
+    try {
+      sessionStorage.setItem(STEP_KEY, step);
+    } catch {
+      /* storage off: a reload starts at the screen step */
+    }
+  }, [view, step]);
+
+  if (view === "done-setup") return <Navigate to="/" replace />;
 
   let content: ReactNode;
   if (view === "loading") {
@@ -134,8 +154,8 @@ export default function Setup() {
     content = (
       <StepCard eyebrow="Owner account" title="Sign in to finish setup">
         <p className="text-sm mb-4" style={{ color: "var(--text-secondary)" }}>
-          This Crawler already has an owner account, but setup was not finished. Sign in as the
-          owner to pick up where you left off.
+          This Crawler already has an owner account, but setup was not finished. Sign in as the owner to pick up
+          where you left off.
         </p>
         <Link to="/login" className={primaryCls} style={primaryStyle}>
           Sign in
@@ -154,26 +174,39 @@ export default function Setup() {
       </StepCard>
     );
   } else if (step === "owner") {
-    content = <OwnerStep onDone={() => setStep("provider")} />;
-  } else if (step === "provider") {
+    content = <OwnerStep suggestedName={suggestedName} onDone={() => setStep("key")} />;
+  } else if (step === "key") {
     content = (
-      <ProviderStep
+      <KeyStep
         secretsUnreadable={secretsUnreadable}
-        onSecretsCleared={reloadSecretsStatus}
-        onDone={(choice) => {
-          setProvider(choice);
-          setStep("telegram");
-        }}
+        onSecretsCleared={() => setSecretsUnreadable(false)}
+        onDone={() => setStep("screen")}
       />
     );
-  } else if (step === "telegram") {
-    content = <TelegramStep onBack={() => setStep("provider")} onDone={() => setStep("permissions")} />;
-  } else if (step === "permissions") {
-    content = <PermissionsStep onBack={() => setStep("telegram")} onNext={() => setStep("summary")} />;
+  } else if (step === "screen") {
+    content = <ScreenStep onNext={() => setStep("chat")} />;
+  } else if (step === "chat") {
+    content = (
+      <StepCard
+        stepId="chat"
+        eyebrow={stepEyebrow("chat")}
+        title="Crawler is setting itself up"
+        intro="Crawler will talk you through the rest. Click the buttons it shows you; the checklist ticks itself when Crawler sees each step working."
+        action={
+          <button type="button" onClick={() => setStep("done")} className={primaryCls} style={primaryStyle}>
+            I&apos;m done
+            <ArrowRight className="w-4 h-4" aria-hidden />
+          </button>
+        }
+      >
+        <SetupChat />
+      </StepCard>
+    );
   } else {
-    content = <SummaryStep provider={provider} onBack={() => setStep("permissions")} />;
+    content = <DoneStep />;
   }
 
+  const wide = view === "wizard" && step === "chat";
   return (
     <div
       className="relative min-h-screen flex justify-center px-4 py-6 sm:p-6"
@@ -184,19 +217,16 @@ export default function Setup() {
       <div className="absolute top-4 right-4">
         <ThemeToggle />
       </div>
-      <main className="w-full max-w-[640px] flex flex-col gap-5 pt-10">
-        <div className="flex flex-col items-center gap-2 text-center">
-          <Wordmark height={48} />
-          <div className="eyebrow" style={{ letterSpacing: "0.18em" }}>
-            First-run setup
+      <main className={`w-full ${wide ? "max-w-[1180px] pt-2" : "max-w-[640px] pt-10"} flex flex-col gap-5`}>
+        {!wide && (
+          <div className="flex flex-col items-center gap-2 text-center">
+            <Wordmark height={48} />
           </div>
-        </div>
+        )}
         {view === "wizard" && (
           <>
             <Progress current={step} />
-            {/* Visually hidden; announces the new step to screen readers each
-                time `step` changes, since the visible content swap alone
-                does not. */}
+            {/* Announces the new screen to screen readers each time `step` changes. */}
             <div aria-live="polite" className="sr-only">
               {stepAnnouncement(step)}
             </div>
@@ -213,14 +243,13 @@ function Progress({ current }: { current: StepId }) {
   return (
     <ol aria-label="Setup progress" className="grid grid-cols-5 gap-1.5">
       {STEPS.map((s, i) => {
-        const reached = i <= index;
         const isCurrent = i === index;
         return (
           <li key={s.id} aria-current={isCurrent ? "step" : undefined} className="flex flex-col gap-1.5 min-w-0">
             <span
               aria-hidden
-              className="h-1 rounded-full"
-              style={{ background: reached ? "var(--accent-primary)" : "var(--claw-border)" }}
+              className="h-1.5 rounded-full"
+              style={{ background: i <= index ? "var(--accent-primary)" : "var(--claw-border)" }}
             />
             <span
               className={`text-xs truncate ${isCurrent ? "" : "sr-only sm:not-sr-only"}`}
@@ -235,44 +264,57 @@ function Progress({ current }: { current: StepId }) {
   );
 }
 
+function stepEyebrow(id: StepId): string {
+  const n = COUNTED.indexOf(id);
+  return n < 0 ? "" : `Step ${n + 1} of ${COUNTED.length}`;
+}
+
+function stepAnnouncement(id: StepId): string {
+  const label = STEPS.find((s) => s.id === id)?.label ?? "";
+  const eyebrow = stepEyebrow(id);
+  return eyebrow ? `${eyebrow}: ${label}` : label;
+}
+
 function StepCard({
   stepId,
   eyebrow,
   title,
   intro,
+  action,
   children,
   footer,
 }: {
-  // The active step's id, so focus moves here again on every step change
-  // (see the effect below). Omitted for cards outside the wizard flow
-  // (e.g. the sign-in prompt), which only ever mount once anyway.
+  // The active step's id, so focus moves to the heading again on every step change.
   stepId?: StepId;
   eyebrow: string;
   title: string;
   intro?: string;
+  /** A button beside the title (the setup chat's "I'm done"). */
+  action?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-
-  // Move focus to the new step's heading whenever the step changes, so
-  // screen-reader and keyboard users land on the new content instead of
-  // being left on a control that just disappeared. A step component with
-  // its own preferred focus target (e.g. the owner step's first field) can
-  // still take focus back afterwards, since its own effect runs after this
-  // one (child effects flush before the parent's).
+  // Move focus to the new step's heading whenever the step changes, so screen-reader and keyboard
+  // users land on the new content. A step with its own focus target takes it back afterwards
+  // (child effects flush before the parent's).
   useEffect(() => {
     headingRef.current?.focus();
   }, [stepId]);
 
   return (
     <section className="rounded-[14px] p-5 sm:p-7" style={panelStyle}>
-      <div className="eyebrow mb-1">{eyebrow}</div>
-      <h2 ref={headingRef} tabIndex={-1} className="mb-2">
-        {title}
-      </h2>
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          {eyebrow && <div className="eyebrow mb-1">{eyebrow}</div>}
+          <h2 ref={headingRef} tabIndex={-1} className="mb-2 text-2xl">
+            {title}
+          </h2>
+        </div>
+        {action}
+      </div>
       {intro && (
-        <p className="text-sm mb-5" style={{ color: "var(--text-secondary)" }}>
+        <p className="text-base mb-5" style={{ color: "var(--text-secondary)" }}>
           {intro}
         </p>
       )}
@@ -282,61 +324,26 @@ function StepCard({
   );
 }
 
-function BackButton({
-  onClick,
-  disabled,
-  title,
-}: {
-  onClick?: () => void;
-  disabled?: boolean;
-  title?: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      aria-disabled={disabled || undefined}
-      title={title}
-      className={secondaryCls}
-      style={secondaryStyle}
-    >
-      <ArrowLeft className="w-4 h-4" aria-hidden />
-      Back
-    </button>
-  );
-}
+const big = { ...primaryStyle, minHeight: 52, fontSize: 16 };
 
-function stepEyebrow(id: StepId): string {
-  return `Step ${STEPS.findIndex((s) => s.id === id) + 1} of ${STEPS.length}`;
-}
+// ---------------------------------------------------------------- 1. hello + owner
 
-/** Text for the visually-hidden live region announcing a step change. */
-function stepAnnouncement(id: StepId): string {
-  const index = STEPS.findIndex((s) => s.id === id);
-  return `${stepEyebrow(id)}: ${STEPS[index].label}`;
-}
-
-// ---------------------------------------------------------------- owner
-
-function OwnerStep({ onDone }: { onDone: () => void }) {
+function OwnerStep({ suggestedName, onDone }: { suggestedName: string; onDone: () => void }) {
   const nameId = useId();
   const emailId = useId();
   const passwordId = useId();
   const passwordHelpId = useId();
-  const [name, setName] = useState("");
+  const [name, setName] = useState(suggestedName);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const nameRef = useRef<HTMLInputElement>(null);
+  const firstRef = useRef<HTMLInputElement>(null);
 
-  // The owner step is the wizard's entry point, so send focus straight to
-  // its first field instead of the card heading StepCard focuses by
-  // default. This effect's cleanup-free mount-only run fires after
-  // StepCard's own (child effects flush before the parent's), so this wins.
+  // The wizard's entry point: focus the first empty field rather than the heading.
   useEffect(() => {
-    nameRef.current?.focus();
+    firstRef.current?.focus();
   }, []);
 
   const submit = async (e: FormEvent) => {
@@ -355,9 +362,9 @@ function OwnerStep({ onDone }: { onDone: () => void }) {
   return (
     <StepCard
       stepId="owner"
-      eyebrow={stepEyebrow("owner")}
-      title="Create the owner account"
-      intro="The owner runs this Crawler: only this account can change permissions, the AI key and the Telegram bot."
+      eyebrow=""
+      title="Hi, I'm Crawler."
+      intro="I do things on your computer for you, like answering email and booking a table. Let's get me ready; it takes about five minutes."
     >
       {error && <ErrorAlert>{error}</ErrorAlert>}
       <form onSubmit={submit} className="flex flex-col gap-3.5">
@@ -367,7 +374,7 @@ function OwnerStep({ onDone }: { onDone: () => void }) {
           </label>
           <input
             id={nameId}
-            ref={nameRef}
+            ref={suggestedName ? undefined : firstRef}
             type="text"
             autoComplete="name"
             value={name}
@@ -379,44 +386,58 @@ function OwnerStep({ onDone }: { onDone: () => void }) {
         </div>
         <div>
           <label htmlFor={emailId} className={labelCls}>
-            Email
+            Your email (you sign in with it)
           </label>
           <input
             id={emailId}
+            ref={suggestedName ? firstRef : undefined}
             type="email"
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className={inputCls}
             style={inputStyle}
-            placeholder="you@yourdomain.com"
+            placeholder="you@gmail.com"
             required
           />
         </div>
         <div>
           <label htmlFor={passwordId} className={labelCls}>
-            Password
+            Make up a password for Crawler
           </label>
-          <input
-            id={passwordId}
-            type="password"
-            autoComplete="new-password"
-            aria-describedby={passwordHelpId}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={inputCls}
-            style={inputStyle}
-            minLength={8}
-            required
-          />
+          <div className="flex gap-2">
+            <input
+              id={passwordId}
+              type={showPassword ? "text" : "password"}
+              autoComplete="new-password"
+              aria-describedby={passwordHelpId}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={inputCls}
+              style={inputStyle}
+              minLength={8}
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-pressed={showPassword}
+              className={secondaryCls}
+              style={secondaryStyle}
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" aria-hidden /> : <Eye className="w-4 h-4" aria-hidden />}
+              {showPassword ? "Hide" : "Show"}
+            </button>
+          </div>
           <p id={passwordHelpId} className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>
-            At least 8 characters.
+            At least 8 characters. Only you need it, to sign in to Crawler.
           </p>
         </div>
         <div className="flex justify-end mt-2">
-          <button type="submit" disabled={busy} className={primaryCls} style={primaryStyle}>
+          <button type="submit" disabled={busy} className={primaryCls} style={big}>
             {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : null}
-            Create owner account
+            Get started
+            <ArrowRight className="w-4 h-4" aria-hidden />
           </button>
         </div>
       </form>
@@ -424,168 +445,180 @@ function OwnerStep({ onDone }: { onDone: () => void }) {
   );
 }
 
-// ---------------------------------------------------------------- provider
+// ---------------------------------------------------------------- 2. the Claude key
 
-function ProviderStep({
+function KeyStep({
   secretsUnreadable,
   onSecretsCleared,
   onDone,
 }: {
   secretsUnreadable: boolean;
   onSecretsCleared: () => void;
-  onDone: (choice: ProviderChoice) => void;
+  onDone: () => void;
 }) {
-  return (
-    <StepCard
-      stepId="provider"
-      eyebrow={stepEyebrow("provider")}
-      title="AI provider"
-      intro="Crawler needs one AI model to think with. Pick a provider, test it, then save. The key stays on this server."
-    >
-      {/* The same form the owner gets in Settings ▸ Server later. */}
-      <ProviderForm
-        secretsUnreadable={secretsUnreadable}
-        onSecretsCleared={onSecretsCleared}
-        onSaved={onDone}
-        // No real Back button here: the owner account was just created and
-        // cannot be re-created, so there is no earlier step to return to. A
-        // disabled one is rendered anyway so the footer's buttons line up
-        // with every other step.
-        footerStart={<BackButton disabled title="The owner account is already created" />}
-      />
-    </StepCard>
-  );
-}
+  const fieldId = useId();
+  const [key, setKey] = useState("");
+  const [showKey, setShowKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ClaudeKeyResult | null>(null);
+  const [note, setNote] = useState("");
+  const [clearError, setClearError] = useState("");
 
-// ---------------------------------------------------------------- telegram
-
-function TelegramStep({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
-  const tokenId = useId();
-  const [token, setToken] = useState("");
-  const [busy, setBusy] = useState<"test" | "save" | "link" | null>(null);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [savedBot, setSavedBot] = useState<string | null>(null);
-  const [link, setLink] = useState<TelegramLink | null>(null);
-
-  const run = async (kind: "test" | "save" | "link", fn: () => Promise<void>) => {
-    setBusy(kind);
-    setFeedback(null);
+  const check = async (value: string, fromClipboard: boolean) => {
+    setBusy(true);
+    setResult(null);
+    setNote("");
     try {
-      await fn();
+      const r = await saveClaudeKey(value);
+      setResult(r);
+      if (r.ok) {
+        setKey("");
+        // The key sat on the clipboard; it need not stay there.
+        if (fromClipboard) void navigator.clipboard?.writeText("").catch(() => {});
+      }
     } catch (err) {
-      setFeedback({ ok: false, text: errorText(err, "Telegram did not answer.") });
+      setResult({ ok: false, code: "other", error: errorText(err, "Crawler couldn't check that key.") });
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const onTest = () =>
-    run("test", async () => {
-      const r = await testTelegram(token.trim());
-      setFeedback(
-        r.ok
-          ? { ok: true, text: `The token works — your bot is @${r.bot_username}.` }
-          : { ok: false, text: r.error || "Telegram rejected that token." },
-      );
-    });
+  // Reads the clipboard on this click only.
+  const paste = async () => {
+    let text: string;
+    try {
+      text = (await navigator.clipboard.readText()).trim();
+    } catch {
+      setNote("Crawler couldn't read what you copied. Click in the box below and press ⌘V instead.");
+      return;
+    }
+    if (!text) {
+      setNote("Nothing is copied yet. On the Claude page, click Copy next to your new key.");
+      return;
+    }
+    setKey(text);
+    await check(text, true);
+  };
 
-  const onSave = () =>
-    run("save", async () => {
-      const r = await saveTelegram(token.trim());
-      setSavedBot(r.bot_username);
-      setToken("");
-      // The token itself was accepted and stored either way; `running`
-      // reflects only whether the poller using it actually started (main.wire_services
-      // swallows a start failure rather than turning a saved token into a 500).
-      setFeedback(
-        r.running
-          ? { ok: true, text: `Saved. Crawler now answers as @${r.bot_username}.` }
-          : { ok: false, text: "Saved. The bot could not start yet — check the token or try again." },
-      );
-    });
+  const clear = async () => {
+    setClearError("");
+    try {
+      await clearStoredSecrets();
+      onSecretsCleared();
+    } catch (err) {
+      setClearError(errorText(err, "The old keys could not be cleared."));
+    }
+  };
 
-  const onLink = () =>
-    run("link", async () => {
-      setLink(await createTelegramLink());
-    });
-
-  const hasToken = !!token.trim();
-
+  const connected = result?.ok === true;
   return (
     <StepCard
-      stepId="telegram"
-      eyebrow={`${stepEyebrow("telegram")} · optional`}
-      title="Telegram (optional)"
-      intro="Chat with Crawler from your phone and approve its actions with one tap."
+      stepId="key"
+      eyebrow={stepEyebrow("key")}
+      title="Connect Crawler's brain"
+      intro="Crawler thinks with Claude. It needs a Claude key: a long code that lets Crawler use your Claude account. Anthropic bills that account for what Crawler uses."
       footer={
-        <>
-          <BackButton onClick={onBack} />
-          {savedBot ? (
-            <button type="button" onClick={onDone} className={primaryCls} style={primaryStyle}>
+        connected ? (
+          <>
+            <span />
+            <button type="button" onClick={onDone} className={primaryCls} style={big}>
               Continue
               <ArrowRight className="w-4 h-4" aria-hidden />
             </button>
-          ) : (
-            <button type="button" onClick={onDone} className={secondaryCls} style={secondaryStyle}>
-              Skip
-            </button>
-          )}
-        </>
+          </>
+        ) : undefined
       }
     >
-      <ol className="list-decimal pl-5 space-y-1 text-sm mb-4" style={{ color: "var(--text-secondary)" }}>
-        <li>
-          In Telegram, message{" "}
-          <a href="https://t.me/BotFather" target="_blank" rel="noreferrer" style={{ color: "var(--accent-primary)" }}>
-            @BotFather
-          </a>{" "}
-          and send <code>/newbot</code>.
-        </li>
-        <li>Pick any name. BotFather replies with a token.</li>
-        <li>Paste the token below, test it, then save.</li>
-      </ol>
-
-      <label htmlFor={tokenId} className={labelCls}>
-        Bot token
-      </label>
-      <input
-        id={tokenId}
-        type="password"
-        value={token}
-        onChange={(e) => setToken(e.target.value)}
-        className={inputCls}
-        style={inputStyle}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder={savedBot ? "Saved — paste a new token to replace it" : "123456789:AA…"}
-      />
-
-      <div className="flex items-center gap-3 flex-wrap mt-3">
-        <button type="button" onClick={() => void onTest()} disabled={!hasToken || !!busy} className={secondaryCls} style={secondaryStyle}>
-          {busy === "test" ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : null}
-          Test
-        </button>
-        <button type="button" onClick={() => void onSave()} disabled={!hasToken || !!busy} className={secondaryCls} style={secondaryStyle}>
-          {busy === "save" ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : null}
-          Save
-        </button>
-        {feedback && <ResultLine ok={feedback.ok}>{feedback.text}</ResultLine>}
-      </div>
-
-      {savedBot && (
-        <div className="mt-4 space-y-2">
-          <button type="button" onClick={() => void onLink()} disabled={!!busy} className={primaryCls} style={primaryStyle}>
-            {busy === "link" ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : null}
-            Link your chat
+      {secretsUnreadable && (
+        <ErrorAlert>
+          Crawler has old saved keys it can no longer open.{" "}
+          <button type="button" className="underline font-medium" onClick={() => void clear()}>
+            Clear stored keys
           </button>
-          {link && (
-            <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
-              Open{" "}
-              <a href={link.link_url} target="_blank" rel="noreferrer" style={{ color: "var(--accent-primary)" }}>
-                {link.link_url}
-              </a>{" "}
-              on your phone and tap Start (valid {link.expires_in_minutes} min).
+          {clearError && <span className="block mt-1">{clearError}</span>}
+        </ErrorAlert>
+      )}
+      {connected ? (
+        <ResultLine ok>Connected. Key ending in …{result.last4}</ResultLine>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <div>
+            <ExternalAnchor href={CLAUDE_KEYS_URL} variant="action" label="Get my Claude key">
+              Get my Claude key
+            </ExternalAnchor>
+          </div>
+          <ol className="list-decimal pl-5 space-y-2 text-base" style={{ color: "var(--text-secondary)" }}>
+            <li>The Claude page opens in your browser. Sign in, or make an account.</li>
+            <li>
+              Click <strong>Create key</strong>. If it first asks how you&apos;ll connect, pick{" "}
+              <strong>Continue with an API key</strong> (or <strong>Somewhere else</strong>). Name it Crawler.
+            </li>
+            <li>
+              Click <strong>Copy</strong>, come back here and press <strong>Paste key</strong>.
+            </li>
+          </ol>
+          <div>
+            <button type="button" onClick={() => void paste()} disabled={busy} className={primaryCls} style={big}>
+              {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : <ClipboardPaste className="w-5 h-5" aria-hidden />}
+              Paste key
+            </button>
+          </div>
+          {note && (
+            <p role="status" className="text-sm" style={{ color: "var(--text-secondary)" }}>
+              {note}
             </p>
+          )}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (key.trim()) void check(key, false);
+            }}
+          >
+            <label htmlFor={fieldId} className={labelCls}>
+              Or paste it here
+            </label>
+            <div className="flex gap-2">
+              <input
+                id={fieldId}
+                type={showKey ? "text" : "password"}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                className={inputCls}
+                style={inputStyle}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="sk-ant-…"
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((v) => !v)}
+                aria-pressed={showKey}
+                aria-label={showKey ? "Hide key" : "Show key"}
+                className={secondaryCls}
+                style={secondaryStyle}
+              >
+                {showKey ? <EyeOff className="w-4 h-4" aria-hidden /> : <Eye className="w-4 h-4" aria-hidden />}
+              </button>
+              <button type="submit" disabled={busy || !key.trim()} className={secondaryCls} style={secondaryStyle}>
+                Connect
+              </button>
+            </div>
+          </form>
+          {busy && (
+            <p role="status" className="inline-flex items-center gap-2 text-sm" style={{ color: "var(--text-muted)" }}>
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
+              Checking your key with Claude…
+            </p>
+          )}
+          {result && !result.ok && (
+            <div className="flex flex-col items-start gap-2">
+              <ResultLine ok={false}>{result.error}</ResultLine>
+              {result.code === "no_credit" && (
+                <ExternalAnchor href={CLAUDE_BILLING_URL} variant="action" label="Add credit">
+                  Add credit
+                </ExternalAnchor>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -593,262 +626,289 @@ function TelegramStep({ onBack, onDone }: { onBack: () => void; onDone: () => vo
   );
 }
 
-// ---------------------------------------------------------------- permissions
+// ---------------------------------------------------------------- 3. the Mac permissions
 
-/** Load the capability report, with a retry the caller can trigger. */
-function useCapabilities() {
-  const [items, setItems] = useState<CapabilityStatus[] | null>(null);
+const PERMISSION_ROWS: { name: MacPermission; title: string; why: string; where: string }[] = [
+  {
+    name: "screen_recording",
+    title: "Screen Recording",
+    why: "So Crawler can see what's on your screen.",
+    where: "Privacy & Security → Screen & System Audio Recording",
+  },
+  {
+    name: "accessibility",
+    title: "Accessibility",
+    why: "So Crawler can click and type for you.",
+    where: "Privacy & Security → Accessibility",
+  },
+];
+
+function ScreenStep({ onNext }: { onNext: () => void }) {
+  const [mac, setMac] = useState<MacPermissions | null>(null);
   const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
+  // Screen Recording reaches a running app only after it restarts, so the Restart button shows
+  // once the owner acted on it, or once it is seen to flip to granted.
+  const [actedOnScreen, setActedOnScreen] = useState(false);
+  const [sawScreenOff, setSawScreenOff] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    getCapabilities()
-      .then((caps) => {
-        if (!cancelled) setItems(caps);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorText(err, "The permission list could not be loaded."));
-      });
+    let alive = true;
+    const load = () =>
+      getMacPermissions()
+        .then((m) => {
+          if (!alive) return;
+          setMac(m);
+          setError("");
+          if (m.permissions.screen_recording !== "granted") setSawScreenOff(true);
+        })
+        .catch((err) => {
+          if (alive) setError(errorText(err, "Crawler couldn't check your Mac's settings."));
+        });
+    void load();
+    const timer = window.setInterval(() => void load(), MAC_POLL_MS);
     return () => {
-      cancelled = true;
+      alive = false;
+      window.clearInterval(timer);
     };
-  }, [attempt]);
+  }, []);
 
-  const retry = () => {
-    setError("");
-    setAttempt((n) => n + 1);
-  };
-  return { items, setItems, error, setError, retry };
-}
-
-function PermissionsStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
-  const { items, setItems, error, setError, retry } = useCapabilities();
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  const act = async (key: string, fn: () => Promise<CapabilityStatus[]>) => {
-    setBusyKey(key);
-    setError("");
+  const act = async (name: MacPermission, action: "request" | "show") => {
+    if (name === "screen_recording") setActedOnScreen(true);
     try {
-      setItems(await fn());
+      await macPermissionAction(name, action);
     } catch (err) {
-      setError(errorText(err, "That change could not be saved."));
-    } finally {
-      setBusyKey(null);
+      setError(errorText(err, "System Settings did not open."));
     }
   };
 
+  const granted = (name: MacPermission) => mac?.permissions[name] === "granted";
+  const allOn = granted("screen_recording") && granted("accessibility");
+  const showRestart = mac?.mac && (actedOnScreen || (sawScreenOff && granted("screen_recording")));
+
   return (
     <StepCard
-      stepId="permissions"
-      eyebrow={stepEyebrow("permissions")}
-      title="Permissions"
-      intro="Choose what Crawler may do. Anything you turn off, it tells you it cannot do instead of trying. You can change these later in Settings."
+      stepId="screen"
+      eyebrow={stepEyebrow("screen")}
+      title="Let Crawler see and use your screen"
+      intro="So Crawler can work in your apps the way you do. Your Mac asks you to allow two things."
       footer={
         <>
-          <BackButton onClick={onBack} />
-          <button type="button" onClick={onNext} className={primaryCls} style={primaryStyle}>
-            Next
-            <ArrowRight className="w-4 h-4" aria-hidden />
-          </button>
+          <span />
+          {allOn || mac?.mac === false ? (
+            <button type="button" onClick={onNext} className={primaryCls} style={big}>
+              Continue
+              <ArrowRight className="w-4 h-4" aria-hidden />
+            </button>
+          ) : (
+            <button type="button" onClick={onNext} className={secondaryCls} style={secondaryStyle}>
+              Skip for now
+            </button>
+          )}
         </>
       }
     >
-      {error && (
-        <ErrorAlert>
-          {error}
-          {!items && (
-            <>
-              {" "}
-              <button type="button" className="underline font-medium" onClick={retry}>
-                Try again
-              </button>
-            </>
-          )}
-        </ErrorAlert>
-      )}
-      {items ? (
-        <CapabilityList
-          items={items}
-          editable
-          busyKey={busyKey}
-          onToggle={(key, enabled) => void act(key, () => updateCapabilities({ [key]: enabled }))}
-          onRequestAccess={(key) =>
-            void act(key, async () => {
-              await requestCapabilityAccess(key);
-              return getCapabilities();
-            })
-          }
-          onInstall={(key) =>
-            void act(key, async () => {
-              const r = await installCapability(key);
-              if (!r.ok) throw new Error(r.error || "The install did not finish.");
-              return getCapabilities();
-            })
-          }
-          onApplyLevel={async (patch) => setItems(await updateCapabilities(patch))}
-        />
-      ) : !error ? (
-        <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-          Checking what this computer allows…
+      {error && <ErrorAlert>{error}</ErrorAlert>}
+      {mac === null && !error ? (
+        <p role="status" className="text-sm" style={{ color: "var(--text-muted)" }}>
+          Checking your Mac…
         </p>
-      ) : null}
+      ) : mac?.mac === false ? (
+        <p className="text-base" style={{ color: "var(--text-secondary)" }}>
+          Nothing to do here: this part is only for Macs.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-4">
+          <ul className="flex flex-col gap-3" aria-label="Mac permissions">
+            {PERMISSION_ROWS.map((row) => {
+              const state = mac?.permissions[row.name] ?? "unknown";
+              return (
+                <li
+                  key={row.name}
+                  className="rounded-[12px] p-4 flex flex-col gap-2"
+                  style={{ background: "var(--bg-input)", border: "1px solid var(--claw-border)" }}
+                >
+                  <div className="flex items-center gap-3">
+                    {state === "granted" ? (
+                      <CheckCircle2 className="w-6 h-6 shrink-0" style={{ color: "var(--accent-success)" }} aria-hidden />
+                    ) : (
+                      <span className="w-6 h-6 shrink-0 rounded-full" style={{ border: "2px solid var(--claw-border)" }} aria-hidden />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-base font-semibold">{row.title}</div>
+                      <div className="text-sm" style={{ color: "var(--text-secondary)" }}>
+                        {row.why}
+                      </div>
+                    </div>
+                    <span className="text-sm font-medium" style={{ color: state === "granted" ? "var(--accent-success)" : "var(--text-muted)" }}>
+                      {state === "granted" ? "On" : state === "denied" ? "Not on yet" : "Couldn't check"}
+                    </span>
+                  </div>
+                  {state !== "granted" && (
+                    <>
+                      <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
+                        In System Settings, open <strong>{row.where}</strong> and switch on <strong>Crawler AI</strong>.
+                      </p>
+                      <div className="flex gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => void act(row.name, "request")}
+                          className={primaryCls}
+                          style={primaryStyle}
+                          aria-label={`Turn on ${row.title}`}
+                        >
+                          Turn on
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void act(row.name, "show")}
+                          className={secondaryCls}
+                          style={secondaryStyle}
+                          aria-label={`Show me where to turn on ${row.title}`}
+                        >
+                          Show me where
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {showRestart && (
+            <RestartButton why="Switched on Screen Recording? Crawler needs a quick restart before it can see your screen." />
+          )}
+          <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+            About once a month your Mac asks again whether Crawler may keep seeing your screen. Click Allow.
+          </p>
+        </div>
+      )}
     </StepCard>
   );
 }
 
-// ---------------------------------------------------------------- summary
+// ---------------------------------------------------------------- 5. you're set
 
-type SummaryStatus = "Works" | "Not available" | "Off";
-
-const STATUS_COLOR: Record<SummaryStatus, string> = {
-  Works: "var(--accent-success)",
-  "Not available": "var(--accent-danger)",
-  Off: "var(--text-muted)",
-};
-
-function summaryRow(c: CapabilityStatus): { status: SummaryStatus; detail: string } {
-  if (c.effective === "on") return { status: "Works", detail: c.description };
-  if (c.effective === "blocked") return { status: "Not available", detail: c.reason };
-  return { status: "Off", detail: c.when_denied };
+function dollars(n: number): string {
+  return `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 }
 
-// "Buy things for me" is a switch on this same screen, so the promise is about how it pays,
-// not that it never does.
-const NEVER = [
-  "pay without showing you the checkout and getting your OK",
-  "go over your spending limit",
-  "trade or move money",
-  "run as an administrator",
-  "install skills from a marketplace",
-];
-
-function SummaryStep({ provider, onBack }: { provider: ProviderChoice | null; onBack: () => void }) {
-  const tableLabelId = useId();
-  const allowId = useId();
-  const allowHelpId = useId();
-  const { items, error: loadError, retry } = useCapabilities();
-  const [allowRegistration, setAllowRegistration] = useState(false);
+function DoneStep() {
+  const [caps, setCaps] = useState<CapabilityStatus[] | null>(null);
+  const [google, setGoogle] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const finish = async () => {
+  useEffect(() => {
+    let alive = true;
+    getCapabilities()
+      .then((c) => alive && setCaps(c))
+      .catch(() => alive && setCaps([]));
+    getConnectors()
+      .then((list) => alive && setGoogle(list.some((c) => c.connector_type === GOOGLE_TYPE && c.is_active && !c.needs_reconnect)))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const finish = async (to: string, ask?: string) => {
     setBusy(true);
     setError("");
     try {
-      await completeSetup({ allow_registration: allowRegistration });
-      // A full load, not a client-side navigate: the app decides whether to
-      // show /setup from a status it fetches once at start.
-      window.location.assign("/");
+      await completeSetup({ allow_registration: false });
+      try {
+        sessionStorage.removeItem(STEP_KEY);
+      } catch {
+        /* nothing stored */
+      }
+      if (ask) askInChat(ask);
+      // A full load: the app decides whether to show /setup from a status it fetches once at start.
+      window.location.assign(to);
     } catch (err) {
       setError(errorText(err, "Setup could not be completed."));
       setBusy(false);
     }
   };
 
-  const rows: { key: string; label: string; status: SummaryStatus; detail: string }[] = [
-    {
-      key: "__provider",
-      label: "AI provider",
-      status: provider ? "Works" : "Not available",
-      detail: provider ? `${provider.provider} · ${provider.model}` : "No provider was saved.",
-    },
-    ...(items ?? []).map((c) => ({ key: c.key, label: c.label, ...summaryRow(c) })),
-  ];
+  const daily = caps?.find((c) => c.key === "daily_spend_cap");
+  const purchases = caps?.find((c) => c.key === "purchases");
+  const limitCents = Number(daily?.settings?.daily_limit_cents ?? 500);
+  const perPurchase = Number(purchases?.settings?.per_purchase_cap_usd ?? 25);
+  const perDay = Number(purchases?.settings?.per_day_cap_usd ?? 50);
 
   return (
-    <StepCard
-      stepId="summary"
-      eyebrow={stepEyebrow("summary")}
-      title="Summary"
-      footer={
-        <>
-          <BackButton onClick={onBack} />
-          <button type="button" onClick={() => void finish()} disabled={busy} className={primaryCls} style={primaryStyle}>
-            {busy ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : null}
-            Finish
-          </button>
-        </>
-      }
-    >
+    <StepCard stepId="done" eyebrow="" title="You're set">
       {error && <ErrorAlert>{error}</ErrorAlert>}
-
-      <h3 id={tableLabelId} className="text-sm font-semibold mb-2">
-        What works and what doesn&apos;t
-      </h3>
-      {loadError && (
-        <ErrorAlert>
-          {loadError}{" "}
-          <button type="button" className="underline font-medium" onClick={retry}>
-            Try again
-          </button>
-        </ErrorAlert>
-      )}
-      <table aria-labelledby={tableLabelId} className="w-full text-sm">
-        <thead className="sr-only">
-          <tr>
-            <th scope="col">Feature</th>
-            <th scope="col">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.key} style={{ borderTop: "1px solid var(--claw-border)" }}>
-              <td className="py-2.5 pr-3 align-top">
-                <div className="font-medium" style={{ color: "var(--text-primary)" }}>
-                  {r.label}
-                </div>
-                {r.detail && (
-                  <div className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
-                    {r.detail}
-                  </div>
-                )}
-              </td>
-              <td className="py-2.5 align-top text-right whitespace-nowrap font-medium" style={{ color: STATUS_COLOR[r.status] }}>
-                {r.status}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {!items && !loadError && (
-        <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
-          Checking permissions…
+      <div className="flex items-center gap-4 mb-5">
+        <Worm state="watching" size={72} />
+        <p className="text-base" style={{ color: "var(--text-secondary)" }}>
+          Look for this worm at the edge of your screen. That&apos;s Crawler: it shows what it&apos;s doing, like
+          &quot;Watching your email&quot;.
         </p>
-      )}
-
-      <div
-        className="mt-5 rounded-[10px] p-4"
-        style={{ background: "var(--bg-input)", border: "1px solid var(--claw-border)" }}
-      >
-        {/* The whole row — title and description both — toggles the
-            checkbox: it's all one <label>, not just the title text. */}
-        <label htmlFor={allowId} className="flex items-start gap-3 cursor-pointer">
-          <input
-            id={allowId}
-            type="checkbox"
-            checked={allowRegistration}
-            onChange={(e) => setAllowRegistration(e.target.checked)}
-            aria-describedby={allowHelpId}
-            className="mt-0.5 w-4 h-4 shrink-0"
-            style={{ accentColor: "var(--accent-primary)" }}
-          />
-          <div>
-            <span className="text-sm font-medium">Allow other people to create accounts on this Crawler</span>
-            <p id={allowHelpId} className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
-              Leave this off unless someone else on your network needs their own login.
-            </p>
-          </div>
-        </label>
       </div>
 
-      <div className="mt-5">
-        <p className="text-sm font-semibold mb-1.5">Crawler never, whatever it is asked:</p>
-        <ul className="list-disc pl-5 space-y-0.5 text-sm" style={{ color: "var(--text-secondary)" }}>
-          {NEVER.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
+      <ul className="flex flex-col gap-2 text-base mb-5" aria-label="Your limits">
+        {caps !== null && (
+          <li className="flex items-center gap-2 flex-wrap">
+            {daily?.enabled === false
+              ? "There is no daily limit on what Crawler spends on AI."
+              : `Crawler spends at most ${dollars(limitCents / 100)} a day on AI.`}
+            <button
+              type="button"
+              onClick={() => void finish("/settings?tab=permissions")}
+              disabled={busy}
+              className="underline text-sm font-semibold"
+              style={{ color: "var(--accent-primary)" }}
+            >
+              Change
+            </button>
+          </li>
+        )}
+        {caps !== null && (
+          <li>
+            {purchases?.enabled
+              ? `Crawler may buy things: at most ${dollars(perPurchase)} each and ${dollars(perDay)} a day, and it always shows you the checkout first.`
+              : "Buying things is off: Crawler can't buy anything."}
+          </li>
+        )}
+      </ul>
+
+      <div
+        className="rounded-[12px] p-4 mb-6 flex items-start gap-3"
+        style={{ background: "var(--fill-danger)", border: "1px solid var(--border-danger)" }}
+      >
+        <Hand className="w-7 h-7 shrink-0" style={{ color: "var(--accent-danger)" }} aria-hidden />
+        <div>
+          <div className="text-lg font-semibold" style={{ color: "var(--accent-danger)" }}>
+            To stop Crawler at any time
+          </div>
+          <p className="text-base" style={{ color: "var(--text-primary)" }}>
+            Press the square <strong>Stop</strong> button (■) next to where you type to Crawler, or just move your
+            mouse: Crawler stops the moment you take over.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        {google ? (
+          <button
+            type="button"
+            onClick={() => void finish("/chat", "What's on my calendar tomorrow?")}
+            disabled={busy}
+            className={primaryCls}
+            style={big}
+          >
+            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden />}
+            Show me tomorrow&apos;s calendar
+            <ArrowRight className="w-4 h-4" aria-hidden />
+          </button>
+        ) : (
+          <button type="button" onClick={() => void finish("/")} disabled={busy} className={primaryCls} style={big}>
+            {busy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden />}
+            Start using Crawler
+            <ArrowRight className="w-4 h-4" aria-hidden />
+          </button>
+        )}
       </div>
     </StepCard>
   );

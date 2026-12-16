@@ -1,97 +1,49 @@
 /**
- * Tests for the Setup wizard: they prove the owner step comes first, Save waits for a passing
- * provider test, an .env key hides the key field, permissions save, the summary finishes setup,
- * focus moves between steps, and non-owners are turned away.
+ * Tests for the first-run wizard: the owner step comes first (with the Mac's name pre-filled), the
+ * key screen moves on only after Claude really answered and says every failure in plain words, the
+ * Mac permissions flip to checkmarks as they are granted and offer Restart, the last screen shows
+ * the real limits and finishes, and anyone who finished setup (or is not the owner) never walks it
+ * again. The setup chat itself is pages/setup/SetupChat.test.tsx.
  *
- * Why it exists: Guards against a wizard that can be finished with an untested provider, walked
- * through by a non-owner, or lost after a reload.
+ * Why it exists: guards against a wizard that continues on an unproven key, ticks a permission the
+ * Mac has not granted, or traps an existing user in setup.
  */
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CapabilityStatus, SetupProviders, SetupStatus, User } from "@/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CapabilityStatus, SetupStatus, User } from "@/types";
+import type { MacPermissions } from "@/services/api";
 
 vi.mock("@/services/api", () => ({
   getMe: vi.fn(),
   logout: vi.fn(),
   getSetupStatus: vi.fn(),
   createOwner: vi.fn(),
-  getSetupProviders: vi.fn(),
-  getProviderModels: vi.fn(() => new Promise(() => {})),
-  testProvider: vi.fn(),
-  saveProvider: vi.fn(),
-  testTelegram: vi.fn(),
-  saveTelegram: vi.fn(),
-  createTelegramLink: vi.fn(),
-  completeSetup: vi.fn(),
+  saveClaudeKey: vi.fn(),
   clearStoredSecrets: vi.fn(),
+  getMacPermissions: vi.fn(),
+  macPermissionAction: vi.fn(),
+  restartCrawler: vi.fn(),
   getCapabilities: vi.fn(),
-  updateCapabilities: vi.fn(),
-  requestCapabilityAccess: vi.fn(),
-  installCapability: vi.fn(),
+  getConnectors: vi.fn(),
+  completeSetup: vi.fn(),
 }));
+
+// The setup chat has its own tests; here it is a stand-in.
+vi.mock("@/pages/setup/SetupChat", () => ({
+  default: () => <div>setup chat</div>,
+  RestartButton: ({ why }: { why: string }) => <button type="button">Restart Crawler ({why})</button>,
+}));
+
+vi.mock("@/services/chatAsk", () => ({ askInChat: vi.fn() }));
 
 import Setup from "@/pages/Setup";
 import * as api from "@/services/api";
+import { askInChat } from "@/services/chatAsk";
 import { ThemeProvider } from "@/theme";
 
-function cap(overrides: Partial<CapabilityStatus> & Pick<CapabilityStatus, "key" | "label">): CapabilityStatus {
-  return {
-    description: "",
-    risk: "low",
-    enabled: true,
-    default_enabled: true,
-    available: true,
-    availability_reason: "",
-    probe_state: "not_required",
-    probe_detail: "",
-    fix_url: null,
-    fix_steps: [],
-    effective: "on",
-    reason: "",
-    can_request_access: false,
-    install: null,
-    install_size_hint: null,
-    when_denied: "",
-    tools: [],
-    ...overrides,
-  };
-}
-
-const CAPS: CapabilityStatus[] = [
-  cap({ key: "web_browsing", label: "Browse the web", risk: "medium" }),
-  cap({
-    key: "screen",
-    label: "See my screen",
-    risk: "high",
-    effective: "blocked",
-    probe_state: "denied",
-    reason: "macOS has not granted Screen Recording to /usr/bin/python3.",
-    can_request_access: true,
-  }),
-  cap({
-    key: "reminders",
-    label: "Reminders",
-    enabled: false,
-    default_enabled: false,
-    effective: "off",
-    when_denied: "I can't set reminders for you.",
-  }),
-];
-
-function providers(overrides: Partial<Record<"gemini" | "anthropic", boolean>> = {}): SetupProviders {
-  return {
-    providers: [
-      { name: "anthropic", key_from_env: overrides.anthropic ?? false, key_stored: false, models: ["claude-sonnet-5"] },
-      { name: "gemini", key_from_env: overrides.gemini ?? false, key_stored: false, models: ["gemini-2.5-flash", "gemini-2.5-pro"] },
-    ],
-    current: { provider: "", model: "" },
-  };
-}
-
-/** GET /setup/status for an install part-way through setup. */
 function status(overrides: Partial<SetupStatus> = {}): SetupStatus {
   return {
     needs_setup: true,
@@ -118,6 +70,43 @@ function account(overrides: Partial<User> = {}): User {
   };
 }
 
+function mac(screen: string, accessibility: string, isMac = true): MacPermissions {
+  return {
+    mac: isMac,
+    permissions: {
+      screen_recording: screen,
+      accessibility,
+      full_disk_access: "unknown",
+    } as MacPermissions["permissions"],
+    can_restart: true,
+  };
+}
+
+function cap(key: string, enabled: boolean, settings: Record<string, number> = {}): CapabilityStatus {
+  return {
+    key,
+    label: key,
+    description: "",
+    risk: "low",
+    enabled,
+    default_enabled: enabled,
+    available: true,
+    availability_reason: "",
+    probe_state: "not_required",
+    probe_detail: "",
+    fix_url: null,
+    fix_steps: [],
+    effective: enabled ? "on" : "off",
+    reason: "",
+    can_request_access: false,
+    install: null,
+    install_size_hint: null,
+    when_denied: "",
+    tools: [],
+    settings,
+  } as CapabilityStatus;
+}
+
 function renderSetup() {
   return render(
     <ThemeProvider>
@@ -132,91 +121,76 @@ function renderSetup() {
   );
 }
 
-/** Start the wizard as a signed-in owner, i.e. on the provider step. */
-function asSignedInOwner() {
+/** userEvent.setup() installs its own clipboard; put the stub back after it. */
+function userWithClipboard(clipboard: object) {
+  const user = userEvent.setup();
+  Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+  return user;
+}
+
+/** A signed-in owner who has an account but no key yet: the key screen. */
+function onKeyScreen() {
   localStorage.setItem("auth_token", "owner-token");
-  vi.mocked(api.getSetupStatus).mockResolvedValue({
-    needs_setup: true,
-    has_owner: true,
-    provider_configured: false,
-    setup_completed: false,
-    secrets_unreadable: false,
-    registration_open: false,
-    registration_env_locked: false,
-  });
+  vi.mocked(api.getSetupStatus).mockResolvedValue(status({ has_owner: true }));
 }
 
-/**
- * The provider step's heading renders before its list arrives; wait for the
- * list itself, or a query for its buttons races the request.
- */
-async function providerListLoaded() {
-  await screen.findByRole("heading", { name: "AI provider" });
-  await screen.findByRole("radiogroup", { name: "Provider" });
-}
-
-/** Walk from the provider step to the telegram step with an .env key. */
-async function goToTelegram(user: ReturnType<typeof userEvent.setup>) {
-  vi.mocked(api.getSetupProviders).mockResolvedValue(providers({ gemini: true }));
-  renderSetup();
-  await providerListLoaded();
-  await user.click(screen.getByRole("button", { name: "Test" }));
-  const save = screen.getByRole("button", { name: "Save & continue" });
-  await waitFor(() => expect(save).toBeEnabled());
-  await user.click(save);
-  await screen.findByRole("heading", { name: /telegram/i });
-}
-
-/** Walk from the provider step to the permissions step with an .env key. */
-async function goToPermissions(user: ReturnType<typeof userEvent.setup>) {
-  await goToTelegram(user);
-  await user.click(screen.getByRole("button", { name: "Skip" }));
-  await screen.findByRole("heading", { name: "Permissions" });
+/** A signed-in owner whose key works: resumes on the screen step (or the stored one). */
+function pastTheKey(step?: string) {
+  localStorage.setItem("auth_token", "owner-token");
+  if (step) sessionStorage.setItem("crawler.setup.step", step);
+  vi.mocked(api.getSetupStatus).mockResolvedValue(status({ has_owner: true, provider_configured: true }));
 }
 
 describe("Setup wizard", () => {
+  const clipboard = { readText: vi.fn(), writeText: vi.fn() };
+
   beforeEach(() => {
-    // Drop queued once-values too, so a test that fails half-way cannot
-    // hand its leftovers to the next one.
     vi.resetAllMocks();
-    vi.mocked(api.getSetupStatus).mockResolvedValue({
-      needs_setup: true,
-      has_owner: false,
-      provider_configured: false,
-      setup_completed: false,
-      secrets_unreadable: false,
-      registration_open: false,
-      registration_env_locked: false,
-    });
+    localStorage.clear();
+    sessionStorage.clear();
+    clipboard.writeText.mockResolvedValue(undefined);
+    vi.mocked(api.getSetupStatus).mockResolvedValue(status({ suggested_name: "Ada Lovelace" }));
     vi.mocked(api.createOwner).mockResolvedValue({ access_token: "t", token_type: "bearer" });
-    vi.mocked(api.getSetupProviders).mockResolvedValue(providers());
-    vi.mocked(api.testProvider).mockResolvedValue({ ok: true, reply: "OK" });
-    vi.mocked(api.saveProvider).mockResolvedValue(undefined);
-    vi.mocked(api.getCapabilities).mockResolvedValue(CAPS);
-    vi.mocked(api.updateCapabilities).mockImplementation(async (patch) =>
-      CAPS.map((c) => (c.key in patch ? { ...c, enabled: patch[c.key] } : c)),
-    );
-    vi.mocked(api.completeSetup).mockResolvedValue(undefined);
-    vi.mocked(api.clearStoredSecrets).mockResolvedValue(undefined);
     vi.mocked(api.getMe).mockResolvedValue(account());
+    vi.mocked(api.getMacPermissions).mockResolvedValue(mac("denied", "denied"));
+    vi.mocked(api.macPermissionAction).mockResolvedValue({ ok: true, state: "denied" });
+    vi.mocked(api.getCapabilities).mockResolvedValue([
+      cap("daily_spend_cap", true, { daily_limit_cents: 500 }),
+      cap("purchases", false, { per_purchase_cap_usd: 25, per_day_cap_usd: 50 }),
+    ]);
+    vi.mocked(api.getConnectors).mockResolvedValue([]);
+    vi.mocked(api.completeSetup).mockResolvedValue(undefined);
   });
 
-  it("(a) creates the owner account first, then moves on to the AI provider", async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // ------------------------------------------------------------ 1. hello
+
+  it("says hello, pre-fills the Mac's name and creates the owner on Get started", async () => {
     const user = userEvent.setup();
     renderSetup();
 
-    expect(await screen.findByRole("heading", { name: "Create the owner account" })).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Your name"), "Krish");
-    await user.type(screen.getByLabelText("Email"), "krish@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct-horse-9");
-    await user.click(screen.getByRole("button", { name: "Create owner account" }));
+    expect(await screen.findByRole("heading", { name: "Hi, I'm Crawler." })).toBeInTheDocument();
+    expect(screen.getByLabelText("Your name")).toHaveValue("Ada Lovelace");
+    // The name is filled in, so the first empty field has focus.
+    expect(screen.getByLabelText(/Your email/)).toHaveFocus();
+    await user.type(screen.getByLabelText(/Your email/), "ada@example.com");
+    const password = screen.getByLabelText(/Make up a password/);
+    await user.type(password, "correct-horse-9");
+    expect(password).toHaveAttribute("type", "password");
+    await user.click(screen.getByRole("button", { name: "Show" }));
+    expect(password).toHaveAttribute("type", "text");
+    await user.click(screen.getByRole("button", { name: /Get started/ }));
 
     expect(api.createOwner).toHaveBeenCalledWith({
-      name: "Krish",
-      email: "krish@example.com",
+      name: "Ada Lovelace",
+      email: "ada@example.com",
       password: "correct-horse-9",
     });
-    expect(await screen.findByRole("heading", { name: "AI provider" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Connect Crawler's brain" })).toBeInTheDocument();
+    expect(screen.getByText("Step 1 of 3")).toBeInTheDocument();
   });
 
   it("shows the owner-step error and stays put when the account cannot be created", async () => {
@@ -224,368 +198,174 @@ describe("Setup wizard", () => {
     const user = userEvent.setup();
     renderSetup();
 
-    await screen.findByRole("heading", { name: "Create the owner account" });
-    await user.type(screen.getByLabelText("Your name"), "Krish");
-    await user.type(screen.getByLabelText("Email"), "krish@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct-horse-9");
-    await user.click(screen.getByRole("button", { name: "Create owner account" }));
+    await screen.findByRole("heading", { name: "Hi, I'm Crawler." });
+    await user.type(screen.getByLabelText(/Your email/), "ada@example.com");
+    await user.type(screen.getByLabelText(/Make up a password/), "correct-horse-9");
+    await user.click(screen.getByRole("button", { name: /Get started/ }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("An owner account already exists.");
-    expect(screen.getByRole("heading", { name: "Create the owner account" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Hi, I'm Crawler." })).toBeInTheDocument();
   });
 
-  it("sends an existing owner without a session to sign in", async () => {
-    vi.mocked(api.getSetupStatus).mockResolvedValue({
-      needs_setup: true,
-      has_owner: true,
-      provider_configured: false,
-      setup_completed: false,
-      secrets_unreadable: false,
-      registration_open: false,
-      registration_env_locked: false,
-    });
+  // ------------------------------------------------------------ 2. the key
+
+  it("pastes the key from the clipboard, waits for Claude's answer, then shows only the last 4", async () => {
+    onKeyScreen();
+    clipboard.readText.mockResolvedValue("  sk-ant-api03-secret-WXYZ \n");
+    let answer!: (v: api.ClaudeKeyResult) => void;
+    vi.mocked(api.saveClaudeKey).mockImplementation(() => new Promise((r) => (answer = r)));
+    const user = userWithClipboard(clipboard);
     renderSetup();
 
-    expect(await screen.findByRole("heading", { name: "Sign in to finish setup" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
-  });
-
-  it("leaves the wizard once setup is already complete", async () => {
-    vi.mocked(api.getSetupStatus).mockResolvedValue({
-      needs_setup: false,
-      has_owner: true,
-      provider_configured: true,
-      setup_completed: true,
-      secrets_unreadable: false,
-      registration_open: false,
-      registration_env_locked: false,
-    });
-    renderSetup();
-
-    expect(await screen.findByRole("heading", { name: "Home page" })).toBeInTheDocument();
-  });
-
-  it("(b) keeps Save disabled until a provider test passes", async () => {
-    asSignedInOwner();
-    vi.mocked(api.testProvider)
-      .mockResolvedValueOnce({ ok: false, error: "API key not valid." })
-      .mockResolvedValueOnce({ ok: true, reply: "OK" });
-    const user = userEvent.setup();
-    renderSetup();
-
-    await providerListLoaded();
-    // Gemini is the preselected default, with its first suggested model.
-    expect(screen.getByRole("radio", { name: /gemini/i })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByLabelText("Model")).toHaveValue("gemini-2.5-flash");
-
-    const save = screen.getByRole("button", { name: "Save & continue" });
-    expect(save).toBeDisabled();
-
-    await user.type(screen.getByLabelText("API key"), "bad-key");
-    expect(save).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByText("API key not valid.")).toBeInTheDocument();
-    expect(save).toBeDisabled();
-
-    await user.clear(screen.getByLabelText("API key"));
-    await user.type(screen.getByLabelText("API key"), "good-key");
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByText(/replied/i)).toBeInTheDocument();
-    expect(save).toBeEnabled();
-    expect(api.testProvider).toHaveBeenLastCalledWith({
-      provider: "gemini",
-      model: "gemini-2.5-flash",
-      api_key: "good-key",
-    });
-
-    // Editing the key after a pass invalidates it: the new key is untested.
-    await user.type(screen.getByLabelText("API key"), "x");
-    expect(save).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    await waitFor(() => expect(save).toBeEnabled());
-
-    await user.click(save);
-    expect(api.saveProvider).toHaveBeenCalledWith({
-      provider: "gemini",
-      model: "gemini-2.5-flash",
-      api_key: "good-keyx",
-    });
-    expect(await screen.findByRole("heading", { name: /telegram/i })).toBeInTheDocument();
-  });
-
-  it("(c) says the key is provided by the server and hides the key field", async () => {
-    asSignedInOwner();
-    vi.mocked(api.getSetupProviders).mockResolvedValue(providers({ anthropic: true }));
-    const user = userEvent.setup();
-    renderSetup();
-
-    await providerListLoaded();
-    expect(screen.getByLabelText("API key")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("radio", { name: /anthropic/i }));
-    expect(screen.getByText("Provided by server configuration")).toBeInTheDocument();
-    expect(screen.queryByLabelText("API key")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Model")).toHaveValue("claude-sonnet-5");
-
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    expect(api.testProvider).toHaveBeenCalledWith({ provider: "anthropic", model: "claude-sonnet-5" });
-  });
-
-  it("(d) renders the capability list on the Permissions step and saves a toggle", async () => {
-    asSignedInOwner();
-    const user = userEvent.setup();
-    await goToPermissions(user);
-
-    // The switches sit in categories, one open at a time; Your computer opens first here.
-    expect(await screen.findByRole("switch", { name: "See my screen" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /^Background tasks/ }));
-    expect(screen.getByRole("switch", { name: "Reminders" })).toHaveAttribute("aria-checked", "false");
-    await user.click(screen.getByRole("button", { name: /^Websites/ }));
-    const web = screen.getByRole("switch", { name: "Browse the web" });
-    expect(web).toHaveAttribute("aria-checked", "true");
-
-    await user.click(web);
-    expect(api.updateCapabilities).toHaveBeenCalledWith({ web_browsing: false });
-    await waitFor(() =>
-      expect(screen.getByRole("switch", { name: "Browse the web" })).toHaveAttribute("aria-checked", "false"),
+    await screen.findByRole("heading", { name: "Connect Crawler's brain" });
+    expect(screen.getByRole("link", { name: /Get my Claude key/ })).toHaveAttribute(
+      "href",
+      "https://platform.claude.com/keys/api-keys",
     );
+    // No way on before Claude has answered.
+    expect(screen.queryByRole("button", { name: /Continue/ })).not.toBeInTheDocument();
+    // The clipboard is read on the click, not before.
+    expect(clipboard.readText).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Paste key" }));
+
+    expect(api.saveClaudeKey).toHaveBeenCalledWith("sk-ant-api03-secret-WXYZ");
+    expect(await screen.findByText("Checking your key with Claude…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue/ })).not.toBeInTheDocument();
+
+    await act(async () => answer({ ok: true, last4: "WXYZ" }));
+    expect(await screen.findByText("Connected. Key ending in …WXYZ")).toBeInTheDocument();
+    expect(screen.queryByText(/sk-ant-api03-secret/)).not.toBeInTheDocument();
+    expect(clipboard.writeText).toHaveBeenCalledWith("");
+
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByRole("heading", { name: "Let Crawler see and use your screen" })).toBeInTheDocument();
   });
 
-  it("(e) summarises what works and finishes with registration off", async () => {
-    asSignedInOwner();
-    const assign = vi.fn();
+  it.each([
+    ["bad_key", "That key doesn't look right. Copy it again from the Claude page and paste it here."],
+    ["no_credit", "Your Claude account has no credit yet. Add credit on the Claude page (Billing), then try again."],
+    ["limit", "Your Claude account hit a limit: too many tries, or the spending limit on the account."],
+  ])("says a %s key's problem in plain words and stays", async (code, words) => {
+    onKeyScreen();
+    vi.mocked(api.saveClaudeKey).mockResolvedValue({ ok: false, code, error: words });
     const user = userEvent.setup();
-    await goToPermissions(user);
-    await screen.findByRole("switch", { name: "See my screen" });
-    await user.click(screen.getByRole("button", { name: "Next" }));
+    renderSetup();
 
-    await screen.findByRole("heading", { name: "Summary" });
-    const row = async (name: string) => within(await screen.findByRole("row", { name: new RegExp(name) }));
-    expect((await row("Browse the web")).getByText("Works")).toBeInTheDocument();
-    expect((await row("See my screen")).getByText("Not available")).toBeInTheDocument();
-    expect((await row("Reminders")).getByText("Off")).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Connect Crawler's brain" });
+    await user.type(screen.getByLabelText("Or paste it here"), "sk-ant-api03-whatever");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
 
-    const allow = screen.getByRole("checkbox", { name: /allow other people to create accounts/i });
-    expect(allow).not.toBeChecked();
-    expect(screen.getByText(/crawler never/i)).toBeInTheDocument();
-    // A "Buy things for me" switch exists, so the promise is how it pays, never "never buys".
-    expect(screen.getByText("pay without showing you the checkout and getting your OK")).toBeInTheDocument();
-    expect(screen.queryByText(/buy anything/i)).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.queryByRole("button", { name: /Continue/ })).not.toBeInTheDocument();
+    const addCredit = screen.queryByRole("link", { name: /Add credit/ });
+    expect(!!addCredit).toBe(code === "no_credit");
+  });
 
-    vi.stubGlobal("location", { ...window.location, pathname: "/setup", assign });
-    await user.click(screen.getByRole("button", { name: "Finish" }));
+  it("says what to do when the clipboard cannot be read", async () => {
+    onKeyScreen();
+    clipboard.readText.mockRejectedValue(new Error("denied"));
+    const user = userWithClipboard(clipboard);
+    renderSetup();
 
+    await user.click(await screen.findByRole("button", { name: "Paste key" }));
+    expect(await screen.findByText(/press ⌘V instead/)).toBeInTheDocument();
+    expect(api.saveClaudeKey).not.toHaveBeenCalled();
+  });
+
+  // ------------------------------------------------------------ 3. the screen
+
+  it("flips each permission to a checkmark as the Mac grants it, and offers Restart", async () => {
+    pastTheKey();
+    const user = userEvent.setup();
+    renderSetup();
+
+    expect(await screen.findByRole("heading", { name: "Let Crawler see and use your screen" })).toBeInTheDocument();
+    expect(await screen.findAllByText("Not on yet")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Skip for now" })).toBeInTheDocument();
+    expect(screen.getByText(/About once a month your Mac asks again/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Turn on Screen Recording" }));
+    expect(api.macPermissionAction).toHaveBeenCalledWith("screen_recording", "request");
+    await user.click(screen.getByRole("button", { name: "Show me where to turn on Accessibility" }));
+    expect(api.macPermissionAction).toHaveBeenCalledWith("accessibility", "show");
+    expect(screen.getByRole("button", { name: /Restart Crawler/ })).toBeInTheDocument();
+
+    // The owner switches both on; the next poll (every 1.5 s) sees it.
+    vi.mocked(api.getMacPermissions).mockResolvedValue(mac("granted", "granted"));
+    await waitFor(() => expect(screen.getAllByText("On")).toHaveLength(2), { timeout: 3000 });
+    await user.click(screen.getByRole("button", { name: /Continue/ }));
+    expect(await screen.findByText("setup chat")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Crawler is setting itself up" })).toBeInTheDocument();
+  });
+
+  it("skips the screen step off a Mac", async () => {
+    pastTheKey();
+    vi.mocked(api.getMacPermissions).mockResolvedValue(mac("unknown", "unknown", false));
+    renderSetup();
+    expect(await screen.findByText(/only for Macs/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Continue/ })).toBeInTheDocument();
+  });
+
+  // ------------------------------------------------------------ 4 + 5
+
+  it("resumes on the setup chat after a restart and finishes with tomorrow's calendar", async () => {
+    pastTheKey("chat");
+    vi.mocked(api.getConnectors).mockResolvedValue([
+      { connector_type: "google_workspace", is_active: true } as never,
+    ]);
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
+    const user = userEvent.setup();
+    renderSetup();
+
+    expect(await screen.findByText("setup chat")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /I'm done/ }));
+
+    expect(await screen.findByRole("heading", { name: "You're set" })).toBeInTheDocument();
+    expect(await screen.findByText(/Crawler spends at most \$5 a day on AI/)).toBeInTheDocument();
+    expect(screen.getByText("Buying things is off: Crawler can't buy anything.")).toBeInTheDocument();
+    expect(screen.getByText("To stop Crawler at any time")).toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: /Show me tomorrow's calendar/ }));
     expect(api.completeSetup).toHaveBeenCalledWith({ allow_registration: false });
+    expect(askInChat).toHaveBeenCalledWith("What's on my calendar tomorrow?");
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/chat"));
+  });
+
+  it("finishes without a first task when Google is not connected", async () => {
+    pastTheKey("done");
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
+    const user = userEvent.setup();
+    renderSetup();
+
+    await user.click(await screen.findByRole("button", { name: /Start using Crawler/ }));
+    expect(askInChat).not.toHaveBeenCalled();
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
   });
 
-  it("(f) focuses the owner step's first field on initial mount", async () => {
-    renderSetup();
+  // ------------------------------------------------------------ who walks it
 
-    const name = await screen.findByLabelText("Your name");
-    await waitFor(() => expect(document.activeElement).toBe(name));
-  });
-
-  it("(g) moves focus into the next step's card when advancing from the owner step", async () => {
-    const user = userEvent.setup();
-    renderSetup();
-
-    await screen.findByRole("heading", { name: "Create the owner account" });
-    await user.type(screen.getByLabelText("Your name"), "Krish");
-    await user.type(screen.getByLabelText("Email"), "krish@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct-horse-9");
-    await user.click(screen.getByRole("button", { name: "Create owner account" }));
-
-    const heading = await screen.findByRole("heading", { name: "AI provider" });
-    await waitFor(() => {
-      expect(heading === document.activeElement || heading.contains(document.activeElement)).toBe(true);
-    });
-  });
-
-  it("(h) shows a disabled Back button on the provider step, since the owner account can't be re-created", async () => {
-    asSignedInOwner();
-    renderSetup();
-    await providerListLoaded();
-
-    const back = screen.getByRole("button", { name: "Back" });
-    expect(back).toBeDisabled();
-    expect(back).toHaveAttribute("title", "The owner account is already created");
-  });
-
-  it("(i) marks a failed provider test as an alert and a passed one as a status", async () => {
-    asSignedInOwner();
-    vi.mocked(api.testProvider)
-      .mockResolvedValueOnce({ ok: false, error: "API key not valid." })
-      .mockResolvedValueOnce({ ok: true, reply: "OK" });
-    const user = userEvent.setup();
-    renderSetup();
-
-    await providerListLoaded();
-    await user.type(screen.getByLabelText("API key"), "bad-key");
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("API key not valid.");
-
-    await user.clear(screen.getByLabelText("API key"));
-    await user.type(screen.getByLabelText("API key"), "good-key");
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(/replied/i);
-  });
-
-  it("(j) toggles the registration checkbox by clicking its description text", async () => {
-    asSignedInOwner();
-    const user = userEvent.setup();
-    await goToPermissions(user);
-    await screen.findByRole("switch", { name: "See my screen" });
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    await screen.findByRole("heading", { name: "Summary" });
-
-    const checkbox = screen.getByRole("checkbox", { name: /allow other people to create accounts/i });
-    expect(checkbox).not.toBeChecked();
-    await user.click(screen.getByText(/leave this off unless someone else/i));
-    expect(checkbox).toBeChecked();
-  });
-
-  it("(k) tells the owner the bot could not start yet when the save reports running: false", async () => {
-    asSignedInOwner();
-    vi.mocked(api.saveTelegram).mockResolvedValue({ bot_username: "crawler_bot", running: false });
-    const user = userEvent.setup();
-    await goToTelegram(user);
-
-    await user.type(screen.getByLabelText("Bot token"), "123456789:AA-fake-token");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    // The token was still accepted and stored (an alert, since it needs
-    // attention), so the wizard can still continue past this step.
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Saved. The bot could not start yet — check the token or try again.",
-    );
-    expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
-  });
-
-  it("(l) shows the success message when the save reports running: true", async () => {
-    asSignedInOwner();
-    vi.mocked(api.saveTelegram).mockResolvedValue({ bot_username: "crawler_bot", running: true });
-    const user = userEvent.setup();
-    await goToTelegram(user);
-
-    await user.type(screen.getByLabelText("Bot token"), "123456789:AA-fake-token");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(await screen.findByRole("status")).toHaveTextContent(
-      "Saved. Crawler now answers as @crawler_bot.",
-    );
-  });
-
-  it("(m) offers to clear stored keys when the provider step reports secrets_unreadable, and reloads status after clearing", async () => {
+  it("never sends someone who finished setup through it again", async () => {
     localStorage.setItem("auth_token", "owner-token");
-    vi.mocked(api.getSetupStatus)
-      .mockResolvedValueOnce({
-        needs_setup: true,
-        has_owner: true,
-        provider_configured: false,
-        setup_completed: false,
-        secrets_unreadable: true,
-        registration_open: false,
-        registration_env_locked: false,
-      })
-      .mockResolvedValueOnce({
-        needs_setup: true,
-        has_owner: true,
-        provider_configured: false,
-        setup_completed: false,
-        secrets_unreadable: false,
-        registration_open: false,
-        registration_env_locked: false,
-      });
-    const user = userEvent.setup();
-    renderSetup();
-
-    await providerListLoaded();
-    expect(screen.getByRole("alert")).toHaveTextContent(/stored provider keys can.t be read/i);
-
-    await user.click(screen.getByRole("button", { name: "Clear stored keys" }));
-
-    expect(api.clearStoredSecrets).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(api.getSetupStatus).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(screen.queryByText(/stored provider keys can.t be read/i)).not.toBeInTheDocument(),
+    vi.mocked(api.getSetupStatus).mockResolvedValue(
+      status({ needs_setup: false, has_owner: true, provider_configured: true, setup_completed: true }),
     );
-  });
-
-  it("(n) surfaces a failure to clear stored keys inline instead of silently doing nothing", async () => {
-    localStorage.setItem("auth_token", "owner-token");
-    vi.mocked(api.getSetupStatus).mockResolvedValue({
-      needs_setup: true,
-      has_owner: true,
-      provider_configured: false,
-      setup_completed: false,
-      secrets_unreadable: true,
-      registration_open: false,
-      registration_env_locked: false,
-    });
-    vi.mocked(api.clearStoredSecrets).mockRejectedValue(new Error("The server refused."));
-    const user = userEvent.setup();
     renderSetup();
-
-    await providerListLoaded();
-    await user.click(screen.getByRole("button", { name: "Clear stored keys" }));
-
-    expect(await screen.findByText("The server refused.")).toBeInTheDocument();
-    // The notice itself is still up — clearing did not silently succeed.
-    expect(screen.getByRole("button", { name: "Clear stored keys" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Home page" })).toBeInTheDocument();
   });
 
-  it("(o) tells a signed-in non-owner that setup is in progress instead of showing steps that would 403", async () => {
-    localStorage.setItem("auth_token", "member-token");
+  it("sends an existing owner without a session to sign in", async () => {
     vi.mocked(api.getSetupStatus).mockResolvedValue(status({ has_owner: true }));
-    vi.mocked(api.getMe).mockResolvedValue(account({ is_admin: false, email: "member@example.com" }));
-    const user = userEvent.setup();
     renderSetup();
+    expect(await screen.findByRole("heading", { name: "Sign in to finish setup" })).toBeInTheDocument();
+  });
 
+  it("tells a signed-in non-owner that setup is in progress", async () => {
+    onKeyScreen();
+    vi.mocked(api.getMe).mockResolvedValue(account({ is_admin: false }));
+    renderSetup();
     expect(await screen.findByRole("heading", { name: "Setup is in progress" })).toBeInTheDocument();
-    expect(
-      screen.getByText("The owner is still setting up this Crawler. Ask them to finish, then sign in again."),
-    ).toBeInTheDocument();
-    // None of the owner-only steps render, so none of their calls go out.
-    expect(screen.queryByRole("list", { name: "Setup progress" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "AI provider" })).not.toBeInTheDocument();
-    expect(api.getSetupProviders).not.toHaveBeenCalled();
-
-    await user.click(screen.getByRole("button", { name: "Sign out" }));
-    expect(api.logout).toHaveBeenCalledTimes(1);
-  });
-
-  it("(p) still resumes at the provider step when the account lookup fails", async () => {
-    asSignedInOwner();
-    vi.mocked(api.getMe).mockRejectedValue(new Error("Network down"));
-    renderSetup();
-
-    await providerListLoaded();
-    expect(screen.queryByRole("heading", { name: "Setup is in progress" })).not.toBeInTheDocument();
-  });
-
-  it("(q) shows a provider save 409 verbatim and offers to clear keys the server cannot decrypt", async () => {
-    asSignedInOwner();
-    vi.mocked(api.getSetupProviders).mockResolvedValue(providers({ gemini: true }));
-    vi.mocked(api.saveProvider).mockRejectedValue(
-      Object.assign(new Error("Stored provider keys cannot be decrypted with the current ENCRYPTION_KEY."), {
-        status: 409,
-      }),
-    );
-    const user = userEvent.setup();
-    renderSetup();
-
-    await providerListLoaded();
-    expect(screen.queryByRole("button", { name: "Clear stored keys" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Test" }));
-    const save = screen.getByRole("button", { name: "Save & continue" });
-    await waitFor(() => expect(save).toBeEnabled());
-    await user.click(save);
-
-    expect(
-      await screen.findByText("Stored provider keys cannot be decrypted with the current ENCRYPTION_KEY."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Clear stored keys" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "AI provider" })).toBeInTheDocument();
+    expect(api.saveClaudeKey).not.toHaveBeenCalled();
   });
 });

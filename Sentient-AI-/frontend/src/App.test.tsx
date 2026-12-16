@@ -50,7 +50,7 @@ describe("SetupGate", () => {
     renderAt("/buddy");
     // No activity API in this mock: the buddy reads as "not answering yet".
     expect(await screen.findByText("Crawler is starting…", {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Create the owner account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Hi, I'm Crawler." })).not.toBeInTheDocument();
   });
 
   it.each(["/", "/login", "/settings"])("sends %s to /setup while the server needs setup", async (path) => {
@@ -59,7 +59,7 @@ describe("SetupGate", () => {
     // /setup is a lazy chunk; its first transform can outlast findBy's 1s
     // default when the whole suite is compiling in parallel.
     expect(
-      await screen.findByRole("heading", { name: "Create the owner account" }, { timeout: 5000 }),
+      await screen.findByRole("heading", { name: "Hi, I'm Crawler." }, { timeout: 5000 }),
     ).toBeInTheDocument();
   });
 

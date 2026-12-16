@@ -32,7 +32,7 @@ from services.capabilities import REGISTRY, settings_defaults
 from services.capabilities.model_failover import FAILOVER_SETTINGS_DEFAULTS, KEY
 from tests.conftest import use_provider
 from tests.test_mcp_pin_runtime import RecordingAudit, RecordingExecutor
-from tests.test_wiring import wired_app  # noqa: F401 (fixture)
+from tests.test_wiring import wired_app as wired_app  # noqa: F401 (fixture)
 
 USER = "u-failover"
 READ = "canvas.get_upcoming"

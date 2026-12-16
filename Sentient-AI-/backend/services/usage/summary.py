@@ -201,7 +201,7 @@ async def usage_summary(
             continue
         # The model's other group (exact costs, or priced here).
         for key, value in zip(
-            ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"), all_counts
+            ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"), all_counts, strict=True
         ):
             entry[key] += value
         entry["total_tokens"] += all_in + all_out

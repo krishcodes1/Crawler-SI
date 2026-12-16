@@ -5,7 +5,6 @@ Why it exists: the Team card must survive a reload, and a turn with no team must
 
 from __future__ import annotations
 
-import json
 
 import pytest
 

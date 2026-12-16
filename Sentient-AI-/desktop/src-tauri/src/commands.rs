@@ -360,7 +360,10 @@ struct Supervisor {
 
 impl Supervisor {
     fn reset(&self) {
-        self.backoff.lock().unwrap_or_else(|p| p.into_inner()).reset();
+        self.backoff
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset();
         self.stopping.store(false, Ordering::SeqCst);
         self.gave_up.store(false, Ordering::SeqCst);
     }
@@ -583,7 +586,9 @@ pub fn supervise_backend<R: Runtime>(app: &AppHandle<R>) {
 fn supervise_tick<R: Runtime>(app: &AppHandle<R>, core: &Core) {
     let state = app.state::<DesktopState>();
     let sup = &state.supervisor;
-    let Some(native) = &core.stack.native else { return };
+    let Some(native) = &core.stack.native else {
+        return;
+    };
     let stopped = || sup.stopping.load(Ordering::SeqCst) || sup.gave_up.load(Ordering::SeqCst);
     if stopped() || lock(&state.job).is_busy() {
         return;
@@ -604,7 +609,10 @@ fn supervise_tick<R: Runtime>(app: &AppHandle<R>, core: &Core) {
         Decision::RestartAfter(delay) => {
             emit_log(
                 app,
-                &format!("The backend stopped unexpectedly; restarting in {} s.", delay.as_secs()),
+                &format!(
+                    "The backend stopped unexpectedly; restarting in {} s.",
+                    delay.as_secs()
+                ),
             );
             let until = Instant::now() + delay;
             while Instant::now() < until && !stopped() {

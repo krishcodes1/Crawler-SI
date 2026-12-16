@@ -1384,6 +1384,11 @@ from api.routes import skills as skills_routes  # noqa: E402
 
 app.include_router(skills_routes.router, prefix="/api")
 
+# What Crawler is doing right now: the desktop buddy and the status chip.
+from api.routes import activity as activity_routes  # noqa: E402
+
+app.include_router(activity_routes.router, prefix="/api")
+
 
 class _SpaFiles(StaticFiles):
     """The built frontend: real files as they are, any other page path is the SPA's

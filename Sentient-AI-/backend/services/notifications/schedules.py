@@ -54,6 +54,7 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from services import activity
 from services.agent import cancel as agent_cancel
 from services.agent.unattended import SeedResult
 from services.automation.conversations import (
@@ -448,6 +449,7 @@ class ScheduleService:
         )
         if run_id is None:
             return None
+        activity.note(item.user_id, f'Skipped "{activity.clip(item.label)}" this time')
         await self._ledger.finish_run(run_id, status=status)
         await self._after(item, status, conversation_id=None)
         await self._audit(item, "skipped", {"run_id": run_id, "status": status})

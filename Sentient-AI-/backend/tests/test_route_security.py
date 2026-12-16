@@ -78,6 +78,12 @@ PROTECTED_ROUTES = [
     ("GET", f"/api/triggers/{SOME_ID}/runs"),
     # What Crawler is doing right now (the desktop buddy, the status chip).
     ("GET", "/api/activity/now"),
+    # First-run setup: the Claude key, the Mac permissions, Restart, Sign in once.
+    ("POST", "/api/setup/claude-key"),
+    ("GET", "/api/setup/mac"),
+    ("POST", "/api/setup/mac/screen_recording"),
+    ("POST", "/api/setup/restart"),
+    ("POST", "/api/setup/sign-in"),
     # Security wave (security10): the Security page's routes, one group per
     # module (WAVE 0 mounts every one, stubs answer 501 behind their auth).
     # S4: link-check status and the owner's service keys.

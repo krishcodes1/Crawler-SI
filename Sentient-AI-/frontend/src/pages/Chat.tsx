@@ -6,7 +6,7 @@
  * failed turns all touch the same message state, so the page owns it.
  */
 
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import {
   Plus,
   Bot,
@@ -582,14 +582,22 @@ interface FailedTurn {
   userTempId: string;
 }
 
-export default function Chat() {
+/** First-run setup's chat (pages/setup/SetupChat.tsx): `ask` opens a fresh thread, every turn is
+ *  marked `setup` for the server's setup prompt, and `renderReply` draws Crawler's replies (its
+ *  proposed step cards). No conversation list. */
+export interface ChatSetupMode {
+  ask: string;
+  renderReply: (content: string) => ReactNode;
+}
+
+export default function Chat({ setup }: { setup?: ChatSetupMode } = {}) {
   // The desktop app's Quick Ask panel (/chat?compact=1): a fresh thread per launch, the input
   // focused, and one-click next steps above it. Read from the URL, not the router, so the page
   // also renders on its own.
   const compact = new URLSearchParams(window.location.search).get("compact") === "1";
   const startedFresh = useRef(false);
   // A task another page handed over (services/chatAsk.ts), sent once on a new thread.
-  const [ask] = useState(pendingChatAsk);
+  const [ask] = useState(() => setup?.ask ?? pendingChatAsk());
   const askSent = useRef(false);
   const [me, setMe] = useState<User | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -1243,6 +1251,7 @@ export default function Chat() {
         controller.signal,
         images.length > 0 ? images : undefined,
         files.length > 0 ? files.map((f) => f.file_id) : undefined,
+        !!setup,
       );
       maybeAutoTitle(created ?? conversations.find((c) => c.id === conv), content);
       // Any approval raised during this turn arrived over SSE with only
@@ -1381,9 +1390,13 @@ export default function Chat() {
         aria-modal={listOpen && !isDesktop ? true : undefined}
         aria-label="Conversations"
         className={clsx(
-          "absolute inset-y-0 left-0 z-30 w-[86%] max-w-[300px] flex flex-col shrink-0 transition-transform",
-          "lg:static lg:w-72 lg:max-w-none lg:translate-x-0 lg:visible lg:z-auto",
-          listOpen ? "translate-x-0 visible" : "-translate-x-full invisible",
+          setup
+            ? "hidden"
+            : [
+                "absolute inset-y-0 left-0 z-30 w-[86%] max-w-[300px] flex flex-col shrink-0 transition-transform",
+                "lg:static lg:w-72 lg:max-w-none lg:translate-x-0 lg:visible lg:z-auto",
+                listOpen ? "translate-x-0 visible" : "-translate-x-full invisible",
+              ],
         )}
         style={{
           borderRight: "1px solid var(--claw-border)",
@@ -1636,7 +1649,7 @@ export default function Chat() {
             aria-label="Show conversations"
             aria-expanded={listOpen}
             aria-controls="conversation-list"
-            className="lg:hidden inline-flex items-center justify-center rounded-[8px] shrink-0"
+            className={clsx(setup ? "hidden" : "lg:hidden inline-flex items-center justify-center rounded-[8px] shrink-0")}
             style={{ width: 40, height: 40, color: "var(--text-secondary)" }}
           >
             <PanelLeft className="w-4 h-4" aria-hidden />
@@ -1657,6 +1670,7 @@ export default function Chat() {
         >
           {/* Quick Ask has its own next-step chips above the input instead. */}
           {!compact &&
+            !setup &&
             !loadingMessages &&
             !messagesError &&
             messages.length === 0 &&
@@ -1801,7 +1815,7 @@ export default function Chat() {
                   // (no auto-fetched images, no raw HTML, inert links).
                   <>
                     {msg.team && <TeamCard team={msg.team} />}
-                    <MarkdownMessage content={msg.content} />
+                    {setup ? setup.renderReply(msg.content) : <MarkdownMessage content={msg.content} />}
                   </>
                 ) : (
                   msg.content && (

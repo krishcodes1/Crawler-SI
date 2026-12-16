@@ -74,7 +74,7 @@ the chat gets what ran and why it stopped, in plain words
 - `connectors.py` — connector CRUD, credential validation, health stats.
 - `memory.py` — persistent-memory CRUD.
 - `reminders.py` — reminder CRUD.
-- `setup.py` — first-run wizard: owner account, provider choice+test, Telegram token, completion.
+- `setup.py` — first-run setup: owner account, the one Claude key (two-step check), Mac permission status/requests, Restart Crawler, "Sign in once", completion. The setup chat's prompt and state block live in `services/agent/setup_chat.py`; the screens in `frontend/src/pages/Setup.tsx` and `pages/setup/`.
 - `telegram.py` — link-code generation/status/unlink for the approval channel.
 - `usage.py` — signed-in account's token/cost usage summary.
 - `audit.py` — read-only audit log list/stats/integrity-verify (no write endpoint by design).

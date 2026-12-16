@@ -60,6 +60,7 @@ from services.skills import render_skills_block
 from services.notifications import cards as approval_cards
 from services.notifications.progress import phrase_for as progress_phrase
 from services.agent import cancel as agent_cancel
+from services.agent import setup_chat
 from services.agent.app_approvals import DEVICE_HEADER, Channel
 from services.agent.providers import ProviderError, ProviderNotConfigured
 from services.agent.runtime import (
@@ -386,6 +387,9 @@ class SendMessageRequest(BaseModel):
     # their metadata; the model is told about them by a note in history and
     # reads them with files.read.
     file_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
+    # The first-run setup chat (services/agent/setup_chat.py); honoured for
+    # the owner while setup is unfinished, ignored otherwise.
+    setup: bool = False
 
     def is_empty(self) -> bool:
         return not self.content.strip() and not self.images and not self.file_ids
@@ -1686,6 +1690,11 @@ async def stream_message(
         installation,
         conversation=conversation,
     )
+    memory_block = (
+        await setup_chat.with_setup_block(turn_context.memory_block, db, current_user, installation)
+        if body.setup
+        else turn_context.memory_block
+    )
     # Updated in place by the turn (tools.find); saved with the reply below.
     loaded_tools = LoadedTools.from_stored(conversation.loaded_tools)
     # Likewise tutor mode (services/tutor), merged in when it is saved.
@@ -1745,7 +1754,7 @@ async def stream_message(
                     conversation_id=str(conv_id),
                     llm_provider=user_provider,
                     llm_model=user_model,
-                    memory_block=turn_context.memory_block,
+                    memory_block=memory_block,
                     on_orphaned=_persist_orphaned,
                     permissions_text=turn_context.permissions_text,
                     task_id=task_id,

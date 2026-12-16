@@ -1879,7 +1879,7 @@ function googleReady(entry: ConnectorTypeInfo): boolean {
 
 /** The Google card's one button: Google's own window does the rest, with everyday access
  *  (defaultScopes), and the card says "Connected" when it lands, with no further clicks. */
-function ContinueWithGoogle({ entry, onConnected }: { entry: ConnectorTypeInfo; onConnected: () => void }) {
+export function ContinueWithGoogle({ entry, onConnected }: { entry: ConnectorTypeInfo; onConnected: () => void }) {
   const signIn = useSignIn(entry.auth.provider);
   const [outcome, setOutcome] = useState<Feedback>(null);
   const flow = signIn.flow;

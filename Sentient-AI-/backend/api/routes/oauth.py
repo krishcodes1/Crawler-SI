@@ -8,9 +8,10 @@ user's bearer token, so it is the one connector route without
 authentication; the stored flow row (found by the HMAC of ``state``) is what
 binds it to the user, and on a server whose redirect base is not loopback a
 cookie set by the start response binds it to the starting browser too. The
-page it returns is static HTML with no script, the
-same shape for every failure, and never echoes the code or state. The other
-routes require the signed-in user and only ever show a user their own
+page it returns is static HTML, the same shape for every failure, and never
+echoes the code or state; its only script is the success page's
+``window.close()`` for the sign-in popup, admitted by hash in its CSP. The
+other routes require the signed-in user and only ever show a user their own
 flows; the client routes are the owner's alone and never return the secret.
 
 Connects the frontend Connectors page to ``services/connectors/oauth.py``
@@ -34,6 +35,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.middleware.security import OAUTH_CLOSE_SCRIPT
 from api.routes._deps import installation_service, require_admin
 from core.config import settings
 from core.database import async_session
@@ -322,20 +324,26 @@ p {{ margin: 0; line-height: 1.5; color: #b4b9c2; }}
 <h1>{title}</h1>
 <p>{message}</p>
 </main>
+{script}
 </body>
 </html>
 """
 
+# The success page closes the sign-in popup it was opened in; a tab the
+# system browser opened (desktop app) cannot be closed by script and just
+# keeps the message.
 SUCCESS_PAGE = _PAGE.format(
     title="Connected",
-    message="Crawler AI is connected. You can close this tab and go back to the app.",
+    message="Connected. You can close this window and go back to Crawler.",
+    script=f"<script>{OAUTH_CLOSE_SCRIPT}</script>",
 )
 FAILURE_PAGE = _PAGE.format(
     title="Sign-in did not complete",
     message=(
-        "Crawler AI could not finish connecting. Close this tab and start again "
-        "from Connectors in the app."
+        "Crawler AI could not finish connecting. Close this window and start again "
+        "from Apps in Crawler."
     ),
+    script="",
 )
 
 _PAGE_HEADERS = {"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}

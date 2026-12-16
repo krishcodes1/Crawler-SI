@@ -29,6 +29,8 @@ and otherwise passes the stream through untouched.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import ipaddress
 import time
 import uuid
@@ -51,6 +53,20 @@ logger = structlog.get_logger(__name__)
 # The OAuth broker's browser redirect target (api/routes/oauth.py). It takes
 # no bearer token, so it shares the login routes' stricter rate-limit bucket.
 OAUTH_CALLBACK_PREFIX = "/api/oauth/callback/"
+
+# The one script the callback's success page runs: it closes the sign-in
+# popup. The callback's CSP admits exactly this text (by hash) and nothing
+# else, so the page stays script-free in every other respect.
+OAUTH_CLOSE_SCRIPT = "window.close();"
+_OAUTH_CLOSE_HASH = base64.b64encode(hashlib.sha256(OAUTH_CLOSE_SCRIPT.encode()).digest()).decode()
+OAUTH_CALLBACK_CSP = (
+    "default-src 'none'; "
+    f"script-src 'sha256-{_OAUTH_CLOSE_HASH}'; "
+    "style-src 'unsafe-inline'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'"
+)
 
 
 # ------------------------------------------------------------------ #
@@ -97,11 +113,13 @@ class SecurityHeadersMiddleware:
     _DOCS_PATHS = {"/docs", "/docs/", "/redoc", "/redoc/", "/openapi.json"}
 
     # The OAuth callback page is reached with ?code=...&state=... in its
-    # URL. It must never leak that URL in a Referer header or be cached.
+    # URL. It must never leak that URL in a Referer header or be cached,
+    # and it runs no script but the popup's window.close().
     _OAUTH_CALLBACK_PREFIX = OAUTH_CALLBACK_PREFIX
     _OAUTH_CALLBACK_HEADERS = {
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
+        "Content-Security-Policy": OAUTH_CALLBACK_CSP,
     }
 
     def __init__(self, app: ASGIApp) -> None:

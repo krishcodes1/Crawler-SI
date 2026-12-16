@@ -1562,10 +1562,10 @@ class TelegramService:
                     await self._sleep(5)
                     continue
                 conflict_delay = None
-                for update in updates:
-                    self._offset = update["update_id"] + 1
+                for upd in updates:
+                    self._offset = upd["update_id"] + 1
                     try:
-                        await self._handle_update(update)
+                        await self._handle_update(upd)
                     except Exception as exc:
                         logger.warning(
                             "telegram_update_failed", error=str(exc)

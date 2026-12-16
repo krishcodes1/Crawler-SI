@@ -294,7 +294,6 @@ async def watch_email(
 async def check_now(
     trigger_id: str,
     request: Request,
-    response: Response,
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Check one of the caller's triggers now ("Check now" on the buddy's

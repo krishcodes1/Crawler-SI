@@ -162,7 +162,7 @@ async def _watching(
 async def activity_now(
     request: Request,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, Any]:
     """What Crawler is doing for the caller right now."""
     uid = str(current_user.id)

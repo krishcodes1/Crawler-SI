@@ -421,6 +421,7 @@ One sandboxed reader for every document source: web-chat uploads, Telegram docum
 - `backend/services/connectors/canvas_activity.py` — shaping for `canvas.get_announcements` and `canvas.get_recent_grades`.
 - `backend/services/capabilities/event_triggers.py`, `trigger_runs.py` — the two switches; `backend/api/routes/triggers.py` — `/api/triggers` (list, pause/resume, delete).
 - Tests: `backend/tests/test_trigger_*.py`, `test_event_triggers_capability.py`, `tests/connectors/test_canvas_activity.py`.
+- Crawler buddy (what Crawler is doing, live): `backend/services/activity.py` (in-memory per-user feed: the turn, unattended run and trigger check in progress, the last 50 plain lines; hooked from `runtime.py`, `automation/turns.py`, `event_triggers.py`, `schedules.py`, `imessage/poller.py`, `cancel.py`), `backend/api/routes/activity.py` (`GET /api/activity/now`), `frontend/src/pages/Buddy.tsx` + `components/CrawlerStatus.tsx` (worm, the sidebar chip) + `hooks/useActivity.ts`, `desktop/src-tauri/src/buddy.rs` (the pill and its hover card windows, tray "Show Crawler buddy"). Tests: `test_activity.py`, `Buddy.test.tsx`, `CrawlerStatus.test.tsx`, `acl_tests.rs`.
 
 ### Text autopilot (iMessage triggers, `text_autopilot`)
 

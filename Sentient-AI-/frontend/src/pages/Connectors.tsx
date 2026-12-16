@@ -76,6 +76,7 @@ import {
   updateConnector,
 } from "@/services/api";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import WatchEmailCard from "@/components/WatchEmailCard";
 import ExternalAnchor from "@/components/ExternalAnchor";
 import { ErrorAlert, ResultLine } from "@/components/FormFeedback";
 import { errorText, inputStyle, panelStyle } from "@/components/formStyles";
@@ -3715,6 +3716,13 @@ export default function Connectors() {
       </div>
 
       {notice && <ResultLine ok={notice.ok}>{notice.text}</ResultLine>}
+
+      {isOwner && !loading && (
+        <WatchEmailCard
+          google={connectors.find((c) => c.is_active && c.connector_type === GOOGLE_TYPE) ?? null}
+          asked={new URLSearchParams(window.location.search).get("watch") === "email"}
+        />
+      )}
 
       {loading && (
         <div

@@ -6,7 +6,9 @@ Why it exists: the desktop app's on-screen buddy and the main window's status
 chip poll this every few seconds, so the owner can always see that Crawler is
 alive and what it is up to (services/activity.py holds the live part). The
 watching list is read here from the owner's active triggers and scheduled
-tasks, minus those whose switch is off; the waiting cards come from the
+tasks, minus those whose switch is off, each polled trigger with when it was
+last checked and last fired (and its id, for "Check now"); with nothing
+watched the answer carries the "Watch my email" action; the waiting cards come from the
 runtime's approval store and are named by a short verb phrase only
 ("send an email"), never by their arguments.
 
@@ -40,6 +42,15 @@ class WatchOut(BaseModel):
     text: str
     every: str
     next_at: Optional[str]
+    # A polled trigger's: "Check now" takes its id.
+    trigger_id: Optional[str] = None
+    checked: Optional[str] = None
+    last_fired: Optional[str] = None
+
+
+class ActionOut(BaseModel):
+    label: str
+    href: str
 
 
 class RecentOut(BaseModel):
@@ -55,6 +66,7 @@ class ActivityNow(BaseModel):
     pending_approvals: int
     watching: list[WatchOut]
     recent: list[RecentOut]
+    action: Optional[ActionOut] = None
 
 
 def every(minutes: Any) -> str:
@@ -88,6 +100,9 @@ async def _watching(
     triggers = (
         await db.execute(
             select(
+                EventTrigger.id,
+                EventTrigger.last_checked_at,
+                EventTrigger.last_fired_at,
                 EventTrigger.label,
                 EventTrigger.source,
                 EventTrigger.interval_minutes,
@@ -127,6 +142,9 @@ async def _watching(
                     "text": f"{source_app(t.source, kind)} {name}",
                     "every": every(t.interval_minutes),
                     "next_at": _iso(t.next_check_at),
+                    "trigger_id": str(t.id),
+                    "checked": f"checked {activity.ago(t.last_checked_at)}" if t.last_checked_at else "not checked yet",
+                    "last_fired": f"last fired {activity.ago(t.last_fired_at)}" if t.last_fired_at else None,
                 }
             )
     for task in tasks:
@@ -144,7 +162,7 @@ async def _watching(
 async def activity_now(
     request: Request,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict[str, Any]:
     """What Crawler is doing for the caller right now."""
     uid = str(current_user.id)

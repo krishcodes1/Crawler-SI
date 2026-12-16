@@ -1465,9 +1465,9 @@ export interface TriggerItem {
   status: "active" | "paused" | "error";
   last_fired_at: string | null;
   last_error?: string;
-  filters?: { senders?: string[] };
+  filters?: { senders?: string[]; autopilot?: boolean };
   prompt?: string;
-  /** imessage.received only: the owner's "Book without asking". */
+  /** iMessage triggers and the email watch only: the owner's "Book without asking". */
   autopilot?: boolean;
 }
 
@@ -1505,6 +1505,10 @@ export interface ActivityWatch {
   text: string;
   every: string;
   next_at: string | null;
+  /** A polled trigger's id ("Check now"), and when it was last checked and last fired, in words. */
+  trigger_id?: string | null;
+  checked?: string | null;
+  last_fired?: string | null;
 }
 
 export interface ActivityNow {
@@ -1513,4 +1517,6 @@ export interface ActivityNow {
   pending_approvals: number;
   watching: ActivityWatch[];
   recent: { at: string; text: string }[];
+  /** With nothing watched: the one-click offer ("Watch my email"). */
+  action?: { label: string; href: string } | null;
 }

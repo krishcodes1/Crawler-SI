@@ -76,6 +76,8 @@ PROTECTED_ROUTES = [
     ("POST", "/api/triggers/imessage"),
     ("PUT", f"/api/triggers/{SOME_ID}/autopilot"),
     ("GET", f"/api/triggers/{SOME_ID}/runs"),
+    ("POST", "/api/triggers/email"),
+    ("POST", f"/api/triggers/{SOME_ID}/check"),
     # What Crawler is doing right now (the desktop buddy, the status chip).
     ("GET", "/api/activity/now"),
     # First-run setup: the Claude key, the Mac permissions, Restart, Sign in once.

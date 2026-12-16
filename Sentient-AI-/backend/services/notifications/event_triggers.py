@@ -28,7 +28,13 @@ so; otherwise scheduler_briefing's one unattended runner runs the owner's
 prompt with only that connector's reads (and, if allowed, its writes as
 approval cards), the events' facts as untrusted seed data, 4 rounds and the
 shared per-run cap, and the result is sent. A lease that expired in a crash
-marks its events failed ("interrupted"); they are never re-run.
+marks its events failed ("interrupted"); they are never re-run. With no
+Telegram or Slack linked nothing ends silently: every check, firing and run
+leaves a line in the buddy's list (services/activity.py) and a run's answer
+is in its own chat in the app. The autopilot triggers (an iMessage trigger,
+the owner's "Do what my emails ask" watch) run through
+services/imessage/autopilot.py instead, which also replies where the request
+came from. ``check_now`` is the owner's "Check now".
 
 Phase C, once an hour: facts older than 7 days are deleted (rows older than
 30 days go too) and the daily run counters reset at the UTC day change.
@@ -170,7 +176,7 @@ class _Trigger:
     allow_writes: bool
     max_runs_per_day: int
     conversation_id: Optional[uuid.UUID]
-    # imessage.received: the owner's "Book without asking" (services.imessage).
+    # The autopilot's "Book without asking" (services.imessage).
     autopilot: bool = False
 
     @property
@@ -230,6 +236,8 @@ class TriggerService:
         self._run_deadline_s = run_deadline_s
         self._max_runs = max_concurrent_runs
         self._running: set[asyncio.Task[None]] = set()
+        # Sweeps the owner's "Check now" started (check_now).
+        self._checks: set[asyncio.Task[int]] = set()
         self._last_housekeeping: Optional[datetime] = None
         self._sweeper = SweepLoop(
             name="event_triggers", interval_seconds=interval_seconds, sweep=self.sweep_once
@@ -251,9 +259,9 @@ class TriggerService:
             await asyncio.wait(running, timeout=_STOP_WAIT_S)
 
     async def wait_idle(self) -> None:
-        """Wait for the runs in flight (tests, shutdown)."""
+        """Wait for the runs and "Check now" sweeps in flight (tests, shutdown)."""
         while True:
-            tasks = [task for task in self._running if not task.done()]
+            tasks = [task for task in (*self._checks, *self._running) if not task.done()]
             if not tasks:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -263,6 +271,41 @@ class TriggerService:
 
     async def _runs_on(self) -> bool:
         return await gate_open(self._runs_enabled, RUNS_CAPABILITY)
+
+    async def check_now(self, user_id: Any, trigger_id: Any) -> Optional[str]:
+        """The owner's "Check now": make one of *user_id*'s active polled
+        triggers due and start a sweep, which checks it (the claim is the
+        same conditional UPDATE, so a sweep already running never checks it
+        twice) and acts on what it finds. The check leaves its line in the
+        buddy's list as any check does. None when it started; "off" while
+        the switch is off; "not_found" for no such active trigger."""
+        from models.event_trigger import EventTrigger
+
+        if not await self._on():
+            return "off"
+        try:
+            owner, target = uuid.UUID(str(user_id)), uuid.UUID(str(trigger_id))
+        except (TypeError, ValueError):
+            return "not_found"
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(EventTrigger)
+                .where(
+                    EventTrigger.id == target,
+                    EventTrigger.user_id == owner,
+                    EventTrigger.status == "active",
+                    EventTrigger.source.in_(list(src.POLLED_SOURCES)),
+                )
+                .values(next_check_at=self._clock())
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+        if getattr(result, "rowcount", 0) != 1:
+            return "not_found"
+        task = asyncio.create_task(self.sweep_once(), name=f"trigger-check-{str(target)[:8]}")
+        self._checks.add(task)
+        task.add_done_callback(self._checks.discard)
+        return None
 
     # -- the sweep -----------------------------------------------------------
 
@@ -640,8 +683,9 @@ class TriggerService:
             return
         if trig.mode == "run_task" and sum(1 for t in self._running if not t.done()) >= self._max_runs:
             return  # left queued for the next sweep
-        # An iMessage trigger runs one sender's quiet burst at a time.
-        events = await (autopilot.claim(self, trig) if trig.source == autopilot.IMESSAGE else self._claim_events(trig.id))
+        # An autopilot trigger (iMessage, the email watch) runs one sender's
+        # burst at a time.
+        events = await (autopilot.claim(self, trig) if autopilot.handles(trig) else self._claim_events(trig.id))
         if not events:
             return
         activity.note(trig.user_id, f'Trigger "{activity.clip(trig.label)}" fired')
@@ -969,8 +1013,9 @@ class TriggerService:
         if self.runner is None:
             await self._notify(trig, events, extra=(shape.RUNNER_MISSING_LINE,), note="no_runner")
             return
-        if trig.source == autopilot.IMESSAGE:
-            # The text autopilot's own run, runner and budget.
+        if autopilot.handles(trig):
+            # The autopilot's own run, runner and budget (texts, and the
+            # owner's "Do what my emails ask" watch).
             await autopilot.run(self, trig, events)
             return
         capped = await self._over_cap(trig)
@@ -1083,6 +1128,8 @@ class TriggerService:
             # (every other channel gets the same plain str).
             ok = await self._deliver(trig.user_id, TelegramMarkdown(text))
             delivered = ("chat",) if ok else ()
+            if not ok and outcome.conversation_id:
+                activity.note(trig.user_id, f'What "{activity.clip(trig.label)}" did is in Crawler\'s chats')
             await self._finish(events, "ran", "stopped" if outcome.status == "stopped" else None)
             await self._fired(trig, outcome.conversation_id)
         if outcome.conversation_id:

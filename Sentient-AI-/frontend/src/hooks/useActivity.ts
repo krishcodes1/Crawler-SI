@@ -60,7 +60,7 @@ export interface Status {
   label: string;
   headline: string;
   pending: number;
-  /** Where a click goes: the waiting cards, sign-in, or the chat. */
+  /** Where a click goes: the waiting cards, sign-in, "Watch my email" when nothing is watched, or the chat. */
   href: string;
 }
 
@@ -99,7 +99,7 @@ export function statusOf(view: ActivityView): Status {
         label: LABELS[state] ?? "Crawler",
         headline: short(state, headline, pending),
         pending,
-        href: pending > 0 ? "/activity" : "/",
+        href: pending > 0 ? "/activity" : (view.data.action?.href ?? "/"),
       };
     }
   }

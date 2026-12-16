@@ -5460,7 +5460,7 @@ class AgentRuntime:
                         permission == "requires_approval"
                         and unattended is not None
                         and unattended.origin.startswith(AUTOPILOT_ORIGIN_PREFIX)
-                        and canonical_tool_name(tc.name) in ("imessage.reply", SITE_TOOL)
+                        and canonical_tool_name(tc.name) in ("imessage.reply", "google_workspace.reply", SITE_TOOL)
                     )
                     checks = await self._call_checks.run(self._call_facts(
                         stage="turn", tool_name=tc.name, arguments=tc.arguments, user_id=user_id,

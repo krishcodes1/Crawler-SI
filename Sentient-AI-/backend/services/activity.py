@@ -8,7 +8,9 @@ call: a turn or run while it works (``working``), the step it is on
 (``on_event``, the plain lines of services/notifications/progress.py), quiet
 one-liners (``note``: 'Checked your email for "Dinner": nothing new') and a
 stop (``stopped``). ``summary`` turns that, the waiting cards and what is
-being watched into one state and one sentence.
+being watched into one state and one sentence. Watching nothing is said out
+loud ("Not watching anything", with the one-click "Watch my email" action),
+so an idle Crawler never looks like a broken one.
 
 In memory, per process (one uvicorn worker, like services.agent.cancel): a
 restart clears it. No database writes; a note is an O(1) append to a bounded
@@ -31,8 +33,11 @@ RECENT_SHOWN = 10
 LABEL_MAX = 60
 # How long the buddy reads "paused" after the owner pressed Stop.
 STOP_SHOWS_FOR = timedelta(minutes=2)
-IDLE_HEADLINE = "Nothing to do. Ask me anything."
+IDLE_HEADLINE = "Not watching anything"
 STOPPED_HEADLINE = "Stopped, as you asked"
+# What the buddy offers while nothing is watched: the Connectors page opens
+# at its "Watch my email" card.
+WATCH_EMAIL_ACTION = {"label": "Watch my email", "href": "/connectors?watch=email"}
 
 def _now() -> datetime:
     """The clock (a test seam)."""
@@ -130,7 +135,7 @@ def run(user_id: Any, origin: str, label: str) -> Any:
     worded by where it came from; ``run_done`` rewords its closing line."""
     name = f'"{clip(label)}"'
     if origin.startswith("errand:autopilot:"):
-        subject, doing, done = f"Text autopilot {name}", f"Answering a text for {name}", f"Answered a text for {name}"
+        subject, doing, done = f"Autopilot {name}", f"Answering a message for {name}", f"Answered a message for {name}"
     elif origin.startswith("trigger:"):
         subject, doing, done = f"Trigger {name}", f"Trigger {name} started a task", f"Trigger {name} finished its task"
     elif origin.startswith("errand:"):
@@ -171,6 +176,22 @@ def stopped(user_id: Any) -> None:
     note(user_id, "You asked me to stop")
 
 
+def ago(moment: Optional[datetime]) -> str:
+    """ "12 s ago", "3 min ago", "2 h ago", "4 d ago" (""  for no time)."""
+    if moment is None:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    seconds = max(0, int((_now() - moment).total_seconds()))
+    if seconds < 60:
+        return f"{seconds} s ago"
+    if seconds < 3600:
+        return f"{seconds // 60} min ago"
+    if seconds < 86400:
+        return f"{seconds // 3600} h ago"
+    return f"{seconds // 86400} d ago"
+
+
 def place(source: str) -> str:
     return _PLACES.get(source, "an app")
 
@@ -199,9 +220,10 @@ def summary(
 ) -> dict[str, Any]:
     """The buddy's whole answer. *pending* is one short verb phrase per
     waiting card ("send an email"); *watching* the live watches
-    ({"text", "every", "next_at"}); *busy* other work the runtime counts
-    (services.agent.cancel.busy); *switched_off* why the owner's watches
-    are not running, when they are not."""
+    ({"text", "every", "next_at"}, and for a trigger its id and "checked 40 s
+    ago"); *busy* other work the runtime counts (services.agent.cancel.busy);
+    *switched_off* why the owner's watches are not running, when they are
+    not. With nothing watched, ``action`` is the "Watch my email" offer."""
     log = _users.get(str(user_id)) or _Log()
     now = _now()
     if log.work:
@@ -220,7 +242,10 @@ def summary(
         state, headline = "paused", STOPPED_HEADLINE
     elif watching:
         state = "watching"
-        shown = ", ".join(f"{w['text']} {w['every']}".strip() for w in watching[:2])
+        shown = ", ".join(
+            f"{w['text']} · {w['checked']}" if w.get("checked") else f"{w['text']} {w['every']}".strip()
+            for w in watching[:2]
+        )
         more = f" and {len(watching) - 2} more" if len(watching) > 2 else ""
         headline = f"Watching: {shown}{more}"
     elif switched_off:
@@ -234,6 +259,7 @@ def summary(
         "pending_approvals": len(pending),
         "watching": watching,
         "recent": recent[:RECENT_SHOWN],
+        "action": None if watching else dict(WATCH_EMAIL_ACTION),
     }
 
 

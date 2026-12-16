@@ -238,6 +238,9 @@ def email_facts(raw: Mapping[str, Any], *, preview_key: str = "snippet") -> dict
     address = sender_address(header) or ""
     facts: dict[str, Any] = {
         "kind": "email",
+        # The provider's id: the email autopilot checks this message's sender
+        # and replies to it (services.imessage.autopilot).
+        "message_id": clean_line(raw.get("id"), 200),
         "from": clean_line(header, LINE_CHARS),
         "from_name": sender_name(header),
         "from_address": clean_line(address, 120),

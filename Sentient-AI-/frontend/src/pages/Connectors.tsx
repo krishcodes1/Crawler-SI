@@ -1,7 +1,8 @@
 /**
  * Connectors page: the user's connectors (test, edit, reconnect, grant more access, remove, and
  * Slack DM linking) and a catalog of services to connect, rendered from GET /connectors/types,
- * with one connect flow per service: browser sign-in, device code, or pasted token.
+ * with one connect flow per service: browser sign-in, device code, or pasted token. Google is one
+ * click ("Continue with Google" on its card, in a popup), and the owner sets its sign-in up here.
  *
  * Why it exists: every service is described once, by the backend registry, so the page builds its
  * cards, credential forms and scope pickers from that data instead of a hand-kept list. Sign-ins
@@ -66,6 +67,7 @@ import {
   getMe,
   getOAuthStatus,
   getSlackLinkStatus,
+  saveGoogleSignIn,
   searchCanvasSchools,
   startDeviceOAuth,
   startOAuth,
@@ -122,6 +124,7 @@ import {
 } from "./connectorCatalog";
 import {
   CANVAS_TYPE,
+  GOOGLE_TYPE,
   KEYPAIR_FIELD,
   checkFailureText,
   connectGuide,
@@ -247,12 +250,24 @@ function rowIcon(connector: Connector, entry: ConnectorTypeInfo | undefined): st
   return entry?.icon;
 }
 
-function openExternal(url: string): void {
+const SIGN_IN_WIDTH = 500;
+const SIGN_IN_HEIGHT = 650;
+
+/** Opens a provider's sign-in page in a small window centered over Crawler, so the provider's own
+ *  screens do the rest and the window closes itself when done (the callback page). */
+function openSignInWindow(url: string, provider: string): void {
   const safe = externalUrl(url);
-  // noopener: the provider page gets no handle on this window. The return
-  // value is null either way (and the desktop app sends the URL to the
-  // system browser), so nothing depends on it; a fallback link is shown.
-  if (safe) window.open(safe, "_blank", "noopener,noreferrer");
+  if (!safe) return;
+  const left = Math.round(window.screenX + (window.outerWidth - SIGN_IN_WIDTH) / 2);
+  const top = Math.round(window.screenY + (window.outerHeight - SIGN_IN_HEIGHT) / 2);
+  // noopener: the provider page gets no handle on this window. The return value is null either
+  // way (a blocked popup too, and the desktop app sends the URL to the system browser, since
+  // Google refuses sign-in inside an app's webview), so a fallback link is always shown.
+  window.open(
+    safe,
+    `${provider}-signin`,
+    `popup,width=${SIGN_IN_WIDTH},height=${SIGN_IN_HEIGHT},left=${left},top=${top},noopener,noreferrer`,
+  );
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
@@ -651,12 +666,14 @@ function Disclosure({
   label,
   children,
   small = false,
+  defaultOpen = false,
 }: {
   label: string;
   children: React.ReactNode;
   small?: boolean;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const panelId = useId();
   return (
     <div>
@@ -680,6 +697,27 @@ function Disclosure({
         </div>
       )}
     </div>
+  );
+}
+
+/** `children` folded under `label` when `folded` (Google's secondary ways in), else as they are. */
+function Fold({
+  label,
+  folded,
+  defaultOpen,
+  children,
+}: {
+  label: string;
+  folded: boolean;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  return folded ? (
+    <Disclosure label={label} defaultOpen={defaultOpen}>
+      {children}
+    </Disclosure>
+  ) : (
+    <>{children}</>
   );
 }
 
@@ -1654,7 +1692,7 @@ function useSignIn(provider: string | null) {
       let started: StartedFlow;
       if (kind === "oauth") {
         const res = await startOAuth(provider, draft);
-        openExternal(res.authorization_url);
+        openSignInWindow(res.authorization_url, provider);
         started = {
           kind: "oauth",
           provider,
@@ -1750,7 +1788,7 @@ function SignInWatcher({
 }: {
   flow: StartedFlow;
   onComplete: () => void;
-  onEnd: () => void;
+  onEnd: (message: string) => void;
 }) {
   useFlowStatus(flow, true, onComplete, onEnd);
   return null;
@@ -1831,6 +1869,143 @@ function SignInProgress({
 }
 
 // ---------------------------------------------------------------------------
+// Google: one-click sign-in, and the owner's one-time setup
+// ---------------------------------------------------------------------------
+
+/** Google sign-in that this server can run (the owner set it up). */
+function googleReady(entry: ConnectorTypeInfo): boolean {
+  return entry.key === GOOGLE_TYPE && signInMethods(entry).includes("oauth");
+}
+
+/** The Google card's one button: Google's own window does the rest, with everyday access
+ *  (defaultScopes), and the card says "Connected" when it lands, with no further clicks. */
+function ContinueWithGoogle({ entry, onConnected }: { entry: ConnectorTypeInfo; onConnected: () => void }) {
+  const signIn = useSignIn(entry.auth.provider);
+  const [outcome, setOutcome] = useState<Feedback>(null);
+  const flow = signIn.flow;
+  const start = () => {
+    setOutcome(null);
+    void signIn.start("oauth", { granted_scopes: defaultScopes(entry) });
+  };
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <button type="button" onClick={start} disabled={signIn.starting} className={primaryBtnCls} style={primaryButtonStyle}>
+        {signIn.starting ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : <LogIn className="w-4 h-4" aria-hidden />}
+        Continue with Google
+      </button>
+      {flow?.kind === "oauth" && (
+        <>
+          <SignInWatcher
+            key={flow.flowId}
+            flow={flow}
+            onComplete={() => {
+              signIn.reset();
+              setOutcome({ ok: true, text: "Connected" });
+              onConnected();
+            }}
+            onEnd={(message) => {
+              signIn.reset();
+              setOutcome({ ok: false, text: message });
+            }}
+          />
+          <p role="status" className="text-xs inline-flex flex-wrap items-center gap-1.5" style={{ color: "var(--text-muted)" }}>
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
+            Finish in Google&apos;s window. This card updates by itself. Nothing opened?{" "}
+            <ExternalAnchor href={flow.authorizationUrl}>Open the sign-in page</ExternalAnchor>
+          </p>
+        </>
+      )}
+      {signIn.error && <ResultLine ok={false}>{signIn.error}</ResultLine>}
+      {outcome && <ResultLine ok={outcome.ok}>{outcome.text}</ResultLine>}
+    </div>
+  );
+}
+
+const GOOGLE_CLIENTS_URL = "https://console.cloud.google.com/auth/clients";
+
+/** The owner's one-time Google setup, in the app: the steps (as in docs/connectors-setup.md) and
+ *  the two values Google gives. Saved, "Continue with Google" works at once, no restart. */
+function GoogleSignInSetup({ onSaved }: { onSaved: () => void }) {
+  const [clientId, setClientId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const ids = { title: useId(), clientId: useId(), secret: useId() };
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await saveGoogleSignIn(clientId.trim(), secret.trim());
+      onSaved();
+    } catch (err) {
+      setError(errorText(err, "Could not save. Try again."));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section aria-labelledby={ids.title} className="px-3 py-3 rounded-[10px] flex flex-col gap-3" style={infoNoticeStyle}>
+      <h3 id={ids.title} className="text-sm font-semibold">
+        Set up Google sign-in (one time, about 5 minutes)
+      </h3>
+      <ol className="list-decimal pl-5 space-y-1 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+        <li>
+          Open <ExternalAnchor href={GOOGLE_CLIENTS_URL}>Google Cloud</ExternalAnchor> and create a project for
+          Crawler.
+        </li>
+        <li>Turn on six Google APIs: Gmail, Calendar, Drive, Docs, Sheets and People.</li>
+        <li>Set up the consent screen as External, and add your own Google address as a test user.</li>
+        <li>Create a client of type Desktop app, then copy its client ID and secret here.</li>
+      </ol>
+      <div>
+        <label htmlFor={ids.clientId} className={labelCls}>
+          Client ID
+        </label>
+        <input
+          id={ids.clientId}
+          value={clientId}
+          onChange={(e) => setClientId(e.target.value)}
+          className={fieldCls}
+          style={inputStyle}
+          placeholder="…apps.googleusercontent.com"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      <div>
+        <label htmlFor={ids.secret} className={labelCls}>
+          Client secret
+        </label>
+        <input
+          id={ids.secret}
+          type="password"
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          className={fieldCls}
+          style={inputStyle}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      {error && <ErrorAlert>{error}</ErrorAlert>}
+      <div>
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving || !clientId.trim() || !secret.trim()}
+          className={primaryBtnCls}
+          style={primaryButtonStyle}
+        >
+          {saving ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden /> : <Check className="w-4 h-4" aria-hidden />}
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Connect modal (new connector)
 // ---------------------------------------------------------------------------
 
@@ -1897,14 +2072,24 @@ function CheckView({ entry, check }: { entry: ConnectorTypeInfo; check: CheckSta
 function ConnectModal({
   entries,
   initialKey,
+  initialMethod,
+  chooseAccess = false,
+  isOwner,
   onClose,
   onSaved,
   onNotice,
   onSignedIn,
   onLeftRunning,
+  onGoogleReady,
 }: {
   entries: ConnectorTypeInfo[];
   initialKey: string;
+  /** "token" when opened from "Other ways to connect"; else the entry's first method. */
+  initialMethod?: ConnectorAuthKind;
+  /** Opened from "Choose what Crawler can access": the permissions start unfolded. */
+  chooseAccess?: boolean;
+  /** The owner sets up Google sign-in here; anyone else is told to ask them. */
+  isOwner: boolean;
   /** `notice` is what the page says once the dialog is gone, if anything. */
   onClose: (notice?: Feedback) => void;
   /** How a save or check that was still running when the dialog closed turned out. */
@@ -1913,6 +2098,8 @@ function ConnectModal({
   onSaved: (c: Connector) => void;
   onSignedIn: (label: string) => void;
   onLeftRunning: (running: LeftRunning) => void;
+  /** The owner saved Google's sign-in setup: the catalog now offers the sign-in. */
+  onGoogleReady: () => void;
 }) {
   const initial = findEntry(entries, initialKey) ?? entries[0];
   const [entryKey, setEntryKey] = useState(initial.key);
@@ -1922,7 +2109,7 @@ function ConnectModal({
   const [selectedScopes, setSelectedScopes] = useState<string[]>(defaultScopes(initial));
   const [permissionTier, setPermissionTier] = useState<PermissionTier>("user_confirm");
   const [rateLimit, setRateLimit] = useState(String(DEFAULT_RATE_LIMIT));
-  const [chosenMethod, setChosenMethod] = useState<ConnectorAuthKind | null>(null);
+  const [chosenMethod, setChosenMethod] = useState<ConnectorAuthKind | null>(initialMethod ?? null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The row this dialog saved: trying again after a failed check updates it rather than adding
@@ -1952,6 +2139,10 @@ function ConnectModal({
   const fallbackName = defaultDisplayName(entry, pickedSchool);
   // A device sign-in that is not set up (GitHub) is not worth a warning: pasting is the way in.
   const showSetupNote = options.signInUnavailable && entry.auth.methods.includes("oauth");
+  // Google leads with its sign-in (or, until the owner sets it up, the setup); pasting a code and
+  // picking each permission are folded away.
+  const isGoogle = entry.key === GOOGLE_TYPE && entry.auth.methods.includes("oauth");
+  const googleSignIn = googleReady(entry);
 
   const setField = (key: string, value: string) => setFieldValues((prev) => ({ ...prev, [key]: value }));
 
@@ -2060,7 +2251,9 @@ function ConnectModal({
 
   const submitLabel =
     method === "oauth"
-      ? `Continue to ${entry.label}`
+      ? isGoogle
+        ? "Continue with Google"
+        : `Continue to ${entry.label}`
       : method === "device"
         ? "Get a sign-in code"
         : saved
@@ -2068,6 +2261,17 @@ function ConnectModal({
           : "Connect";
   const SubmitIcon = method === "token" || method === undefined ? (saved ? RefreshCw : Plus) : LogIn;
   const shownError = error ?? signIn.error;
+  const methodChooser = method !== undefined && (
+    <MethodChooser
+      entry={entry}
+      methods={options.methods}
+      value={method}
+      onChange={setChosenMethod}
+      // Once a pasted code is saved, a retry fixes that connector: a sign-in would add a second
+      // one beside it.
+      disabled={busy || saved !== null}
+    />
+  );
 
   return (
     <ModalShell titleId={ids.title} eyebrow="New connection" title={`Connect ${entry.label}`} icon={entry.icon} onClose={close}>
@@ -2151,9 +2355,17 @@ function ConnectModal({
                 )}
               </div>
 
-              {showSetupNote && (
-                <SignInNotSetUpNote entry={entry} tokenFallback={options.methods.includes("token")} />
-              )}
+              {showSetupNote &&
+                (!isGoogle ? (
+                  <SignInNotSetUpNote entry={entry} tokenFallback={options.methods.includes("token")} />
+                ) : isOwner ? (
+                  <GoogleSignInSetup onSaved={onGoogleReady} />
+                ) : (
+                  <p className="px-3 py-2.5 rounded-[8px] text-xs leading-relaxed" style={warningNoticeStyle}>
+                    Ask the owner to set up Google sign-in. Until then, you can connect with a code from
+                    Google under Other ways to connect.
+                  </p>
+                ))}
               {/* A guide's steps say what the catalog's notes say, in plainer words. */}
               {!guide && entry.auth.notes && method === "token" && (
                 <div className="px-3 py-2.5 rounded-[8px] text-xs leading-relaxed" style={infoNoticeStyle}>
@@ -2162,16 +2374,8 @@ function ConnectModal({
               )}
 
               {method !== undefined && (
-                <>
-                  <MethodChooser
-                    entry={entry}
-                    methods={options.methods}
-                    value={method}
-                    onChange={setChosenMethod}
-                    // Once a pasted code is saved, a retry fixes that connector: a sign-in
-                    // would add a second one beside it.
-                    disabled={busy || saved !== null}
-                  />
+                <Fold label="Other ways to connect" folded={isGoogle && !googleSignIn}>
+                  {!googleSignIn && methodChooser}
 
                   {method === "token" ? (
                     <>
@@ -2211,24 +2415,37 @@ function ConnectModal({
                   ) : (
                     <p className="text-xs" style={{ color: "var(--text-muted)" }}>
                       {method === "oauth"
-                        ? `${entry.label} opens in your browser to ask for the permissions below. Nothing is saved until you approve.`
+                        ? isGoogle
+                          ? "Google opens in a small window to ask for access. Nothing is saved until you approve."
+                          : `${entry.label} opens in your browser to ask for the permissions below. Nothing is saved until you approve.`
                         : `You get a short code to enter on ${entry.label}'s site. Nothing is saved until you approve.`}
                     </p>
                   )}
 
                   {hasScopes(entry) && (
-                    <ScopePicker
-                      entry={entry}
-                      scopes={[...entry.scopes.read, ...entry.scopes.write]}
-                      selected={selectedScopes}
-                      onChange={setSelectedScopes}
-                      legend="What Crawler may do"
-                      hint={
-                        scopesOk
-                          ? "Reading is on to start. Anything you leave off is refused, and changes ask you first."
-                          : "Choose at least one."
-                      }
-                    />
+                    <Fold label="Choose what Crawler can access" folded={isGoogle} defaultOpen={chooseAccess}>
+                      <ScopePicker
+                        entry={entry}
+                        scopes={[...entry.scopes.read, ...entry.scopes.write]}
+                        selected={selectedScopes}
+                        onChange={setSelectedScopes}
+                        legend="What Crawler may do"
+                        hint={
+                          !scopesOk
+                            ? "Choose at least one."
+                            : isGoogle
+                              ? "Everyday access is on to start. Anything you leave off is refused, and sending or changing anything asks you first."
+                              : "Reading is on to start. Anything you leave off is refused, and changes ask you first."
+                        }
+                      />
+                    </Fold>
+                  )}
+
+                  {/* Google leads with its sign-in: the other ways in come after the permissions. */}
+                  {googleSignIn && (
+                    <Fold label="Other ways to connect" folded>
+                      {methodChooser}
+                    </Fold>
                   )}
 
                   <Disclosure label="More settings">
@@ -2265,7 +2482,7 @@ function ConnectModal({
                       </p>
                     )}
                   </Disclosure>
-                </>
+                </Fold>
               )}
             </div>
 
@@ -3210,15 +3427,26 @@ function ConnectorCard({
 function CatalogCard({
   entry,
   connectedCount,
+  isOwner,
   onConnect,
+  onPaste,
+  onConnected,
 }: {
   entry: ConnectorTypeInfo;
   connectedCount: number;
+  isOwner: boolean;
   onConnect: () => void;
+  /** Opens the connect dialog on its paste-a-code form (Google's "Other ways to connect"). */
+  onPaste: () => void;
+  /** A one-click sign-in on this card finished. */
+  onConnected: () => void;
 }) {
   const titleId = useId();
   const options = connectOptions(entry);
   const blocked = options.methods.length === 0;
+  const isGoogle = entry.key === GOOGLE_TYPE && entry.auth.methods.includes("oauth");
+  const oneClick = googleReady(entry);
+  const setUpGoogle = isGoogle && !oneClick && isOwner;
   // A guided service walks through its steps, with a button per page, in the connect dialog, so
   // its card stays plain; any other service keeps the link to its setup guide here.
   const guided = connectGuide(entry) !== null;
@@ -3260,26 +3488,57 @@ function CatalogCard({
           </Disclosure>
         </div>
       )}
-      <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
-        {!guided && entry.docs_url ? (
-          <ExternalAnchor href={entry.docs_url} label={`Setup guide for ${entry.label}`}>
-            Setup guide
-          </ExternalAnchor>
-        ) : (
-          <span />
-        )}
-        <button
-          type="button"
-          onClick={onConnect}
-          disabled={blocked}
-          aria-label={`Connect ${entry.label}`}
-          className="inline-flex items-center gap-1.5 px-3.5 rounded-[10px] text-sm font-semibold disabled:opacity-50"
-          style={primaryButtonStyle}
-        >
-          <Plus className="w-4 h-4" aria-hidden />
-          Connect
-        </button>
-      </div>
+      {isGoogle && !oneClick && (
+        <p className="text-xs leading-relaxed" style={{ color: "var(--accent-warning)" }}>
+          {isOwner
+            ? "Sign-in with Google needs a one-time setup, about 5 minutes."
+            : "Ask the owner to set up Google sign-in."}
+        </p>
+      )}
+      {oneClick ? (
+        <div className="mt-auto flex flex-col items-start gap-1">
+          <ContinueWithGoogle entry={entry} onConnected={onConnected} />
+          <button
+            type="button"
+            onClick={onConnect}
+            className="text-xs font-medium underline"
+            style={{ minHeight: 36, color: "var(--accent-primary)" }}
+          >
+            Choose what Crawler can access
+          </button>
+          <Disclosure label="Other ways to connect" small>
+            <button
+              type="button"
+              onClick={onPaste}
+              className="self-start text-xs font-medium underline"
+              style={{ minHeight: 36, color: "var(--accent-primary)" }}
+            >
+              Paste a code from Google instead
+            </button>
+          </Disclosure>
+        </div>
+      ) : (
+        <div className="mt-auto flex flex-wrap items-center justify-between gap-2">
+          {!guided && entry.docs_url ? (
+            <ExternalAnchor href={entry.docs_url} label={`Setup guide for ${entry.label}`}>
+              Setup guide
+            </ExternalAnchor>
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            onClick={onConnect}
+            disabled={blocked}
+            aria-label={setUpGoogle ? undefined : `Connect ${entry.label}`}
+            className="inline-flex items-center gap-1.5 px-3.5 rounded-[10px] text-sm font-semibold disabled:opacity-50"
+            style={primaryButtonStyle}
+          >
+            <Plus className="w-4 h-4" aria-hidden />
+            {setUpGoogle ? "Set up Google sign-in" : "Connect"}
+          </button>
+        </div>
+      )}
     </article>
   );
 }
@@ -3290,7 +3549,28 @@ function CatalogCard({
 
 type SignInTarget = { connector: Connector; entry: ConnectorTypeInfo; mode: "reconnect" | "grant" };
 
+/** Whether the signed-in account owns this install (it alone sets up Google sign-in). */
+function useIsOwner(): boolean {
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => getMe())
+      .then((me) => {
+        if (!cancelled) setOwner(me?.is_admin === true);
+      })
+      .catch(() => {
+        // Not knowing means "ask the owner": the server checks again anyway.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return owner;
+}
+
 export default function Connectors() {
+  const isOwner = useIsOwner();
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [types, setTypes] = useState<ConnectorTypeInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -3298,6 +3578,8 @@ export default function Connectors() {
   const [typesError, setTypesError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [connectKey, setConnectKey] = useState<string | null>(null);
+  // How the connect dialog opens: on the paste form, or with the permissions unfolded (Google).
+  const [connectOpts, setConnectOpts] = useState<{ method?: ConnectorAuthKind; chooseAccess?: boolean }>({});
   const [editTarget, setEditTarget] = useState<Connector | null>(null);
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null);
   const [notice, setNotice] = useState<Feedback>(null);
@@ -3371,9 +3653,18 @@ export default function Connectors() {
     setConnectors((prev) => prev.filter((c) => c.id !== id));
   };
 
-  const openConnect = (key?: string) => {
+  const openConnect = (key?: string, opts: { method?: ConnectorAuthKind; chooseAccess?: boolean } = {}) => {
     setNotice(null);
+    setConnectOpts(opts);
     setConnectKey(key ?? entries[0].key);
+  };
+
+  // The owner saved Google's sign-in setup: the server now offers it, so the card and the open
+  // dialog switch to "Continue with Google" without a reload.
+  const googleSetUp = () => {
+    setTypes((prev) =>
+      prev.map((t) => (t.key === GOOGLE_TYPE ? { ...t, auth: { ...t.auth, oauth_configured: true } } : t)),
+    );
   };
 
   const editEntry = editTarget ? entryFor(editTarget.connector_type) : undefined;
@@ -3526,7 +3817,10 @@ export default function Connectors() {
                 key={entry.key}
                 entry={entry}
                 connectedCount={counts.byType[entry.key] ?? 0}
-                onConnect={() => openConnect(entry.key)}
+                isOwner={isOwner}
+                onConnect={() => openConnect(entry.key, { chooseAccess: googleReady(entry) })}
+                onPaste={() => openConnect(entry.key, { method: "token" })}
+                onConnected={reloadConnectors}
               />
             ))}
           </div>
@@ -3537,6 +3831,10 @@ export default function Connectors() {
         <ConnectModal
           entries={entries}
           initialKey={connectKey}
+          initialMethod={connectOpts.method}
+          chooseAccess={connectOpts.chooseAccess}
+          isOwner={isOwner}
+          onGoogleReady={googleSetUp}
           onClose={(closingNotice) => {
             setConnectKey(null);
             if (closingNotice) setNotice(closingNotice);

@@ -32,6 +32,7 @@ import type {
   OAuthDraftRequest,
   OAuthFlowStatus,
   OAuthStartResponse,
+  GoogleSignInStatus,
   SlackLinkCode,
   SlackLinkStatus,
   AuditLog,
@@ -772,6 +773,18 @@ export async function getOAuthStatus(
   return request<OAuthFlowStatus>(
     `/oauth/${encodeURIComponent(provider)}/status?${params.toString()}`,
   );
+}
+
+/** Owner only: save the Google sign-in client pair (Apps page), so
+ * "Continue with Google" works at once. The answer never holds the secret. */
+export async function saveGoogleSignIn(
+  clientId: string,
+  clientSecret: string,
+): Promise<GoogleSignInStatus> {
+  return request<GoogleSignInStatus>("/oauth/google/client", {
+    method: "PUT",
+    body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
+  });
 }
 
 // Slack DM linking for a Slack connector that carries an app-level token.

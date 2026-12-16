@@ -36,6 +36,7 @@ vi.mock("@/services/api", () => {
     getMcpReviews: vi.fn(async () => ({ pinning_enabled: true, servers: [] })),
     getOAuthStatus: vi.fn(),
     getSlackLinkStatus: vi.fn(),
+    saveGoogleSignIn: vi.fn(),
     searchCanvasSchools: vi.fn(),
     startDeviceOAuth: vi.fn(),
     startOAuth: vi.fn(),
@@ -55,6 +56,7 @@ import {
   getMe,
   getOAuthStatus,
   getSlackLinkStatus,
+  saveGoogleSignIn,
   searchCanvasSchools,
   startDeviceOAuth,
   startOAuth,
@@ -275,6 +277,13 @@ function setup(types: ConnectorTypeInfo[], rows: Connector[] = []) {
 
 async function openConnect(user: ReturnType<typeof userEvent.setup>, label: string) {
   await user.click(await screen.findByRole("button", { name: `Connect ${label}` }));
+  return screen.getByRole("dialog");
+}
+
+/** Google sign-in is one click on its card; the full dialog (permissions, other ways in) opens
+ *  from the card's secondary link. */
+async function openGoogleDialog(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Choose what Crawler can access" }));
   return screen.getByRole("dialog");
 }
 
@@ -659,21 +668,17 @@ describe("token links", () => {
     );
     expect(within(ms).getByText("Restart the backend.")).toBeInTheDocument();
 
-    // Google can still be connected with a code, so its card stays plain.
+    // Google can still be connected with a code, so its card stays plain and says whom to ask.
     const gw = screen.getByRole("article", { name: "Google Workspace" });
     expect(within(gw).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(gw).getByText("Ask the owner to set up Google sign-in.")).toBeInTheDocument();
 
     const dialog = await openConnect(user, "Google Workspace");
-    expect(within(dialog).getByText(/needs a one-time setup/)).toHaveTextContent(
-      "Sign-in with Google needs a one-time setup by whoever runs this Crawler. Until then, connect with a code from Google below.",
+    expect(within(dialog).getByText(/Ask the owner to set up Google sign-in/)).toHaveTextContent(
+      "Ask the owner to set up Google sign-in. Until then, you can connect with a code from Google under Other ways to connect.",
     );
-    await user.click(within(dialog).getByRole("button", { name: "How to set it up" }));
-    expect(within(dialog).getByText(/Add its client ID and secret/)).toHaveTextContent(
-      "Add its client ID and secret to backend/.env as GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET.",
-    );
-    expect(
-      within(dialog).getByRole("link", { name: "Register a sign-in app for Google Workspace (opens in a new tab)" }),
-    ).toHaveAttribute("href", "https://console.cloud.google.com/auth/clients");
+    expect(within(dialog).queryByLabelText("Client ID")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Other ways to connect" }));
     expect(within(dialog).getByRole("link", { name: "Open Google's test page (opens in a new tab)" })).toHaveAttribute(
       "href",
       GOOGLE_PLAYGROUND_URL,
@@ -725,24 +730,28 @@ describe("browser sign-in (OAuth)", () => {
     vi.mocked(getOAuthStatus)
       .mockResolvedValueOnce({ status: "pending" })
       .mockResolvedValueOnce({ status: "complete", connector_id: "c-g" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
+    expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument(); // folded away
+    await user.click(within(dialog).getByRole("button", { name: "Other ways to connect" }));
     expect(within(dialog).getByRole("radio", { name: "Sign in with Google Workspace" })).toBeChecked();
     expect(within(dialog).queryByLabelText("OAuth access token")).not.toBeInTheDocument();
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
 
+    // Google starts with everyday access (here: what the fixture offers of it).
     expect(startOAuth).toHaveBeenCalledWith("google", {
       display_name: undefined,
-      granted_scopes: ["gmail.read", "calendar.read"],
+      granted_scopes: ["gmail.read", "calendar.read", "gmail.send", "calendar.write"],
       permission_tier: "user_confirm",
       rate_limit_per_minute: 30,
     });
+    // A centered popup, not a tab; noopener keeps Google's page from reaching back.
     expect(open).toHaveBeenCalledWith(
       "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
-      "_blank",
-      "noopener,noreferrer",
+      "google-signin",
+      expect.stringMatching(/^popup,width=500,height=650,left=-?\d+,top=-?\d+,noopener,noreferrer$/),
     );
     expect(screen.getByRole("link", { name: /Open the sign-in page/ })).toHaveAttribute("rel", "noopener noreferrer");
     expect(getOAuthStatus).not.toHaveBeenCalled();
@@ -764,10 +773,10 @@ describe("browser sign-in (OAuth)", () => {
     startGoogle();
     const { user, unmount } = setup([google()]);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "pending" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(3000);
     expect(getOAuthStatus).toHaveBeenCalledTimes(1);
@@ -783,10 +792,10 @@ describe("browser sign-in (OAuth)", () => {
     vi.mocked(getOAuthStatus)
       .mockResolvedValueOnce({ status: "pending" })
       .mockResolvedValueOnce({ status: "expired", error: "The sign-in expired. Start again." });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(3000);
     await flush(3000);
@@ -802,7 +811,7 @@ describe("browser sign-in (OAuth)", () => {
     vi.mocked(getOAuthStatus)
       .mockResolvedValueOnce({ status: "pending" })
       .mockResolvedValueOnce({ status: "complete", connector_id: "c-g" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
     // By this device's clock the flow expired half an hour ago; the server
@@ -812,7 +821,7 @@ describe("browser sign-in (OAuth)", () => {
       authorization_url: "https://accounts.google.com/o/oauth2/v2/auth",
       expires_at: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(3000);
     expect(getOAuthStatus).toHaveBeenCalledTimes(1);
@@ -827,7 +836,7 @@ describe("browser sign-in (OAuth)", () => {
     startGoogle();
     const { user } = setup([google()]);
     vi.mocked(getOAuthStatus).mockRejectedValue(new Error("network down"));
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
     vi.mocked(startOAuth).mockResolvedValue({
@@ -835,7 +844,7 @@ describe("browser sign-in (OAuth)", () => {
       authorization_url: "https://accounts.google.com/o/oauth2/v2/auth",
       expires_at: new Date(Date.now() + 5000).toISOString(),
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(9000);
     // Past expires_at but inside the grace: a blip, keep waiting.
@@ -855,8 +864,8 @@ describe("browser sign-in (OAuth)", () => {
     vi.mocked(startOAuth).mockRejectedValue(
       new ApiError("Sign-in with Google is not configured on this server.", 503),
     );
-    const dialog = await openConnect(user, "Google Workspace");
-    await user.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    const dialog = await openGoogleDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
 
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "Sign-in with Google is not configured on this server.",
@@ -873,10 +882,11 @@ describe("browser sign-in (OAuth)", () => {
     const pendingStart = deferred<Awaited<ReturnType<typeof startOAuth>>>();
     vi.mocked(startOAuth).mockReturnValue(pendingStart.promise);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "pending" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Other ways to connect" }));
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     expect(within(dialog).getByLabelText("Service")).toBeDisabled();
     expect(within(dialog).getByRole("radio", { name: "Paste a code" })).toBeDisabled();
@@ -896,10 +906,10 @@ describe("browser sign-in (OAuth)", () => {
     startGoogle();
     const { user } = setup([google()]);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "pending" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(3000);
     expect(getOAuthStatus).toHaveBeenCalledTimes(1);
@@ -926,10 +936,10 @@ describe("browser sign-in (OAuth)", () => {
     const pendingStart = deferred<Awaited<ReturnType<typeof startOAuth>>>();
     vi.mocked(startOAuth).mockReturnValue(pendingStart.promise);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "complete", connector_id: "c-g" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await flush();
@@ -951,10 +961,10 @@ describe("browser sign-in (OAuth)", () => {
     startGoogle();
     const { user } = setup([google()]);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "pending" });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
     await flush();
@@ -971,10 +981,10 @@ describe("browser sign-in (OAuth)", () => {
     startGoogle();
     const { user } = setup([google()]);
     vi.mocked(getOAuthStatus).mockResolvedValue({ status: "error", error: "Access was denied." });
-    const dialog = await openConnect(user, "Google Workspace");
+    const dialog = await openGoogleDialog(user);
 
     useFakeClock();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue to Google Workspace" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
     await flush();
     await flush(3000);
     await flush(9000);
@@ -993,9 +1003,9 @@ describe("browser sign-in (OAuth)", () => {
     expect(within(ms).getByRole("button", { name: "Connect Microsoft 365" })).toBeDisabled();
 
     const dialog = await openConnect(user, "Google Workspace");
-    expect(within(dialog).getByText(/needs a one-time setup/)).toHaveTextContent(
-      "Until then, connect with a code from Google below.",
-    );
+    expect(within(dialog).getByText(/Ask the owner to set up Google sign-in/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Google code")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Other ways to connect" }));
     expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
     await openMoreSettings(user, dialog);
     await fill(user, within(dialog).getByLabelText(/Name in Crawler/), "Mail");
@@ -1010,10 +1020,202 @@ describe("browser sign-in (OAuth)", () => {
         auth_method: "oauth2",
         display_name: "Mail",
         credentials: { access_token: "ya29.test-token" },
-        granted_scopes: ["gmail.read", "calendar.read"],
+        granted_scopes: ["gmail.read", "calendar.read", "gmail.send", "calendar.write"],
       }),
     );
     expect(await within(dialog).findByText("Connected to Google")).toBeInTheDocument();
+  });
+});
+
+describe("Continue with Google", () => {
+  /** Google as the server lists it: every catalog permission. */
+  function fullGoogle(oauthConfigured = true): ConnectorTypeInfo {
+    const base = google(oauthConfigured);
+    return {
+      ...base,
+      scopes: {
+        read: ["gmail.read", "calendar.read", "drive.read", "docs.read", "sheets.read", "contacts.read"].map((n) =>
+          scope(n),
+        ),
+        write: [
+          "gmail.send",
+          "gmail.compose",
+          "gmail.modify",
+          "calendar.write",
+          "drive.write",
+          "docs.write",
+          "sheets.write",
+          "contacts.write",
+        ].map((n) => scope(n, "write", true)),
+      },
+    };
+  }
+
+  function asOwner() {
+    vi.mocked(getMe).mockResolvedValue({ is_admin: true, default_permission_tier: "user_confirm" } as never);
+  }
+
+  it("one click starts Google's window with everyday access, no picker, and the card flips to Connected", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.mocked(startOAuth).mockResolvedValue({
+      flow_id: "flow-g",
+      authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+      expires_at: inTenMinutes(),
+    });
+    vi.mocked(getOAuthStatus)
+      .mockResolvedValueOnce({ status: "pending" })
+      .mockResolvedValueOnce({ status: "complete", connector_id: "c-g" });
+    setup([fullGoogle()]);
+    const card = await screen.findByRole("article", { name: "Google Workspace" });
+    // One button; the picker and pasting are secondary and folded away.
+    expect(within(card).queryByRole("button", { name: "Connect Google Workspace" })).not.toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Choose what Crawler can access" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Other ways to connect" })).toHaveAttribute("aria-expanded", "false");
+
+    useFakeClock();
+    fireEvent.click(within(card).getByRole("button", { name: "Continue with Google" }));
+    await flush();
+
+    expect(startOAuth).toHaveBeenCalledWith("google", {
+      granted_scopes: [
+        "gmail.read",
+        "calendar.read",
+        "drive.read",
+        "docs.read",
+        "sheets.read",
+        "contacts.read",
+        "gmail.send",
+        "gmail.compose",
+        "calendar.write",
+      ],
+    });
+    expect(open).toHaveBeenCalledWith(
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+      "google-signin",
+      expect.stringContaining("popup,width=500,height=650,"),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Read permissions" })).not.toBeInTheDocument();
+    expect(within(card).getByText(/Finish in Google's window/)).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: /Open the sign-in page/ })).toHaveAttribute(
+      "href",
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
+    );
+
+    await flush(3000);
+    await flush(3000);
+    expect(getOAuthStatus).toHaveBeenCalledTimes(2);
+    expect(getOAuthStatus).toHaveBeenLastCalledWith("google", "flow-g");
+    expect(within(card).getByRole("status")).toHaveTextContent("Connected");
+    expect(within(card).queryByText(/Finish in Google's window/)).not.toBeInTheDocument();
+    expect(getConnectors).toHaveBeenCalledTimes(2);
+    await flush(30_000);
+    expect(getOAuthStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("the owner sets Google sign-in up in the app, then Continue with Google is right there", async () => {
+    asOwner();
+    vi.spyOn(window, "open").mockReturnValue(null);
+    vi.mocked(saveGoogleSignIn).mockResolvedValue({
+      configured: true,
+      source: "app",
+      client_id: "123-abc.apps.googleusercontent.com",
+    });
+    vi.mocked(startOAuth).mockResolvedValue({
+      flow_id: "flow-s",
+      authorization_url: "https://accounts.google.com/o/oauth2/v2/auth",
+      expires_at: inTenMinutes(),
+    });
+    vi.mocked(getOAuthStatus).mockResolvedValue({ status: "pending" });
+    const { user } = setup([fullGoogle(false)]);
+    const card = await screen.findByRole("article", { name: "Google Workspace" });
+    expect(within(card).queryByRole("button", { name: "Continue with Google" })).not.toBeInTheDocument();
+
+    await user.click(await within(card).findByRole("button", { name: "Set up Google sign-in" }));
+    const dialog = screen.getByRole("dialog");
+    const panel = within(dialog).getByRole("region", { name: "Set up Google sign-in (one time, about 5 minutes)" });
+    expect(within(panel).getByRole("link", { name: /Google Cloud/ })).toHaveAttribute(
+      "href",
+      "https://console.cloud.google.com/auth/clients",
+    );
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(panel).getByText(/Desktop app/)).toBeInTheDocument();
+    const save = within(panel).getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+
+    await fill(user, within(panel).getByLabelText("Client ID"), " 123-abc.apps.googleusercontent.com ");
+    await fill(user, within(panel).getByLabelText("Client secret"), "GOCSPX-test");
+    await user.click(save);
+
+    expect(saveGoogleSignIn).toHaveBeenCalledWith("123-abc.apps.googleusercontent.com", "GOCSPX-test");
+    expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Continue with Google" }));
+    expect(startOAuth).toHaveBeenCalledWith(
+      "google",
+      expect.objectContaining({
+        granted_scopes: expect.arrayContaining(["gmail.read", "gmail.send", "calendar.write", "contacts.read"]),
+      }),
+    );
+  });
+
+  it("shows why saving the setup failed and keeps what was typed", async () => {
+    asOwner();
+    vi.mocked(saveGoogleSignIn).mockRejectedValue(
+      new ApiError("Paste the client ID Google shows. It ends with .apps.googleusercontent.com.", 422),
+    );
+    const { user } = setup([fullGoogle(false)]);
+    await user.click(await screen.findByRole("button", { name: "Set up Google sign-in" }));
+    const dialog = screen.getByRole("dialog");
+    await fill(user, within(dialog).getByLabelText("Client ID"), "not-a-client-id");
+    await fill(user, within(dialog).getByLabelText("Client secret"), "GOCSPX-test");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("It ends with .apps.googleusercontent.com.");
+    expect(within(dialog).getByLabelText("Client ID")).toHaveValue("not-a-client-id");
+  });
+
+  it("anyone but the owner is told to ask the owner, with no setup form", async () => {
+    const { user } = setup([fullGoogle(false)]);
+    const card = await screen.findByRole("article", { name: "Google Workspace" });
+    expect(within(card).getByText("Ask the owner to set up Google sign-in.")).toBeInTheDocument();
+    expect(within(card).queryByRole("button", { name: "Set up Google sign-in" })).not.toBeInTheDocument();
+    const dialog = await openConnect(user, "Google Workspace");
+    expect(within(dialog).getByText(/Ask the owner to set up Google sign-in/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Client secret")).not.toBeInTheDocument();
+  });
+
+  it("Choose what Crawler can access opens the dialog with the permissions showing", async () => {
+    const { user } = setup([fullGoogle()]);
+    const dialog = await openGoogleDialog(user);
+    expect(within(dialog).getByRole("button", { name: "Choose what Crawler can access" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(within(dialog).getByRole("group", { name: "Write permissions" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
+  });
+
+  it("the Add Connector dialog leads with Continue with Google, permissions folded away", async () => {
+    const { user } = setup([fullGoogle()]);
+    await user.click(await screen.findByRole("button", { name: "Add Connector" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Choose what Crawler can access" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(within(dialog).queryByRole("group", { name: "Write permissions" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Continue with Google" })).toBeEnabled();
+  });
+
+  it("pasting a code is under Other ways to connect", async () => {
+    const { user } = setup([fullGoogle()]);
+    const card = await screen.findByRole("article", { name: "Google Workspace" });
+    await user.click(within(card).getByRole("button", { name: "Other ways to connect" }));
+    await user.click(within(card).getByRole("button", { name: "Paste a code from Google instead" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByLabelText("Google code")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Connect" })).toBeInTheDocument();
   });
 });
 

@@ -173,9 +173,31 @@ export function hasScopes(entry: ConnectorTypeInfo | undefined): boolean {
   return allScopes(entry).length > 0;
 }
 
-/** Least privilege: read scopes start selected, write scopes are opt-in. */
+/** Where a one-click sign-in starts with more than the reads. Google's is a personal assistant's
+ *  everyday access: read mail, write and send it, read and edit calendar events, read Drive, Docs,
+ *  Sheets and contacts. Sending and editing still ask first, on an approval card. */
+const DEFAULT_ACCESS: Record<string, readonly string[]> = {
+  google_workspace: [
+    "gmail.read",
+    "gmail.compose",
+    "gmail.send",
+    "calendar.read",
+    "calendar.write",
+    "drive.read",
+    "docs.read",
+    "sheets.read",
+    "contacts.read",
+  ],
+};
+
+/** Least privilege: read scopes start selected, write scopes are opt-in (except the everyday
+ *  access in DEFAULT_ACCESS, limited to what the catalog offers). */
 export function defaultScopes(entry: ConnectorTypeInfo): string[] {
-  return entry.scopes.read.map((s) => s.scope);
+  const preset = DEFAULT_ACCESS[entry.key];
+  if (!preset) return entry.scopes.read.map((s) => s.scope);
+  return allScopes(entry)
+    .map((s) => s.scope)
+    .filter((s) => preset.includes(s));
 }
 
 export function toggleScope(selected: readonly string[], scope: string): string[] {

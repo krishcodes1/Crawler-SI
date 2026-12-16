@@ -11,11 +11,14 @@
  * reputation need no key screen of their own. A key travels one way only: it is typed into a
  * password field, sent once in a request body through services/api (same origin; the browser never
  * calls a service itself), and never prefilled, echoed or shown again. The server answers with
- * booleans, and the server's sentences are shown as they come.
+ * booleans, and the server's sentences are shown as they come. A row with no key also offers
+ * "Have Crawler get it": Chat opens with a request to fetch the key in the owner's Chrome, and the
+ * agent saves it from the clipboard (service_keys.save_from_clipboard), so it never shows here.
  */
 
 import { Fragment, useCallback, useEffect, useId, useState, type CSSProperties, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ExternalAnchor from "@/components/ExternalAnchor";
 import { ErrorAlert, ResultLine } from "@/components/FormFeedback";
@@ -37,6 +40,7 @@ import {
   saveSecurityKey,
   testSecurityKey,
 } from "@/services/api";
+import { askInChat } from "@/services/chatAsk";
 import type {
   LinkReputationProblem,
   LinkReputationStatus,
@@ -64,6 +68,18 @@ const GOOGLE_LABELS: Record<"safe_browsing" | "web_risk", string> = {
   safe_browsing: "Google Safe Browsing",
   web_risk: "Google Web Risk",
 };
+
+// Services whose key exists only after the owner pays for it: Crawler never subscribes or pays.
+const PAID_FIRST: Partial<Record<SecurityServiceName, string>> = {
+  hibp: "Needs a paid Have I Been Pwned subscription that you set up first.",
+  web_risk: "Needs billing on your Google Cloud project that you turn on first.",
+};
+
+/** What "Have Crawler get it" asks in Chat for this row. */
+function fetchKeyPrompt(row: SecurityServiceKey): string {
+  const site = new URL(row.console_url).hostname.replace(/^www\./, "");
+  return `Get my ${row.label} API key from ${site} in Chrome and save it.`;
+}
 
 // Fixed locale, as usageFormat does: the counts are read beside Settings' own limits.
 const counts = new Intl.NumberFormat("en-US");
@@ -207,6 +223,7 @@ function KeyRow({
   onChanged: (row: SecurityServiceKey) => void;
 }) {
   const ids = useId();
+  const navigate = useNavigate();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState<Busy>("idle");
   const [outcome, setOutcome] = useState<Outcome>(null);
@@ -218,6 +235,11 @@ function KeyRow({
   const canTest = busy === "idle" && (key !== "" || configured);
   const canSave = busy === "idle" && key !== "" && !row.key_from_env;
   const badge = badgeFor(row);
+
+  const askCrawler = () => {
+    askInChat(fetchKeyPrompt(row));
+    navigate("/chat");
+  };
 
   const test = async () => {
     setBusy("testing");
@@ -324,6 +346,18 @@ function KeyRow({
       )}
 
       <div className="flex items-center gap-3 flex-wrap mt-3">
+        {!configured && (
+          <button
+            type="button"
+            onClick={askCrawler}
+            disabled={busy !== "idle"}
+            aria-label={`Have Crawler get the ${row.label} key`}
+            className={primaryCls}
+            style={primaryStyle}
+          >
+            Have Crawler get it
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void test()}
@@ -363,6 +397,11 @@ function KeyRow({
         )}
         {outcome && <ResultLine ok={outcome.ok}>{outcome.text}</ResultLine>}
       </div>
+      {!configured && PAID_FIRST[row.name] && (
+        <p className="text-xs mt-2" style={{ color: "var(--text-muted)" }}>
+          {PAID_FIRST[row.name]}
+        </p>
+      )}
 
       <ConfirmDialog
         open={confirming}
@@ -477,6 +516,12 @@ export default function ServiceKeysTab() {
   } else {
     const services = load.data.services;
     const lastGoogle = services.reduce((last, s, i) => (GOOGLE_ROWS.has(s.name) ? i : last), -1);
+    // Blocked only means no Google key yet ("Add a Google … key in Security → Service keys"),
+    // which the Google rows right above already say.
+    const googleKeySet = services.some(
+      (s) => GOOGLE_ROWS.has(s.name) && (s.key_stored || s.key_from_env),
+    );
+    const showStatus = status && !(status.capability === "blocked" && !googleKeySet);
     body = (
       <>
         {load.data.secrets_unreadable && <ErrorAlert>{UNREADABLE}</ErrorAlert>}
@@ -484,7 +529,7 @@ export default function ServiceKeysTab() {
           {services.map((row, i) => (
             <Fragment key={row.name}>
               <KeyRow row={row} removeMessage={removeConsequence(row, services)} onChanged={replaceRow} />
-              {i === lastGoogle && status && <LinkCheckStatus status={status} />}
+              {i === lastGoogle && showStatus && <LinkCheckStatus status={status} />}
             </Fragment>
           ))}
         </div>

@@ -246,10 +246,10 @@ async def test_a_browser_or_desktop_turn_gets_the_task_budget_and_chat_keeps_eig
 
 @pytest.mark.asyncio
 async def test_the_extra_rounds_stop_at_the_task_spend_cap():
-    # 50,000 in per call on Flash-Lite is $0.015 a round: 16 rounds are
-    # $0.24, the 17th takes the turn to $0.255, past the cap, so no 18th.
-    assert TASK_MAX_USD == 0.25
-    provider = GreedyProvider("desktop.observe", usage={"input_tokens": 50_000})
+    # 200,000 in per call on Flash-Lite is $0.06 a round: 16 rounds are
+    # $0.96, the 17th takes the turn to $1.02, past the cap, so no 18th.
+    assert TASK_MAX_USD == 1.00
+    provider = GreedyProvider("desktop.observe", usage={"input_tokens": 200_000})
     executor = RecordingExecutor()
     runtime, _ = runtime_with(provider, executor)
     use_provider(runtime, provider, pair=FLASH_LITE)

@@ -25,7 +25,7 @@ from services.capabilities.scheduled_tasks import SCHEDULE_SETTINGS_DEFAULTS
 from tests.conftest import make_user
 
 CHAT = ("anthropic", "claude-sonnet-4-6")
-CHEAP = "claude-haiku-4-5"
+CHEAP = "claude-haiku-5-5"
 
 
 class Runtime:

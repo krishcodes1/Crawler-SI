@@ -93,7 +93,7 @@ const PERMISSION_TIERS = [
 // Keep in step with backend/services/usage/pricing.py so what can be
 // picked can also be priced.
 const LLM_MODELS: Record<string, string[]> = {
-  anthropic: ["claude-sonnet-5", "claude-opus-5-5", "claude-haiku-4-5"],
+  anthropic: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
   openai: ["gpt-5.4-nano", "gpt-5-mini", "gpt-6-luna"],
   gemini: ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
   grok: ["grok-4.3"],

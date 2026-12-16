@@ -25,7 +25,7 @@ def test_capability_is_registered_on_by_default():
 
 def test_settings_defaults():
     assert settings_defaults(KEY) == TEAM_SETTINGS_DEFAULTS == {
-        "live_limit_cents": 25,
+        "live_limit_cents": 100,
         "background_limit_cents": 15,
         "cheap_model": "",
         "standard_model": "",

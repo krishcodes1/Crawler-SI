@@ -171,7 +171,7 @@ class Settings(BaseSettings):
     # on 2026-06-15; it was users.llm_model's server_default until migration
     # 0009 made the column nullable, and core/database.py moves untouched
     # accounts off it (to NULL, "follow the install default") at startup.
-    LLM_MODEL: str = "claude-sonnet-5"
+    LLM_MODEL: str = "claude-opus-5-5"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     # A local Ollama model for the mail scam check's AI reviews; empty uses
     # each person's own provider.

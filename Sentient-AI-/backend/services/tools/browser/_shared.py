@@ -68,7 +68,7 @@ except ImportError:  # the capability reports the missing install; the module mu
 logger = structlog.get_logger(__name__)
 
 BROWSER_MAX_ACTIONS = 60
-BROWSER_MAX_USD = 0.25
+BROWSER_MAX_USD = 1.00  # Opus 5.5 ($4/$20 per MTok) needs room for a full checkout
 OUTLINE_CHARS = 8000
 FULL_OUTLINE_CHARS = 24000
 NAVIGATION_TIMEOUT_MS = 20_000

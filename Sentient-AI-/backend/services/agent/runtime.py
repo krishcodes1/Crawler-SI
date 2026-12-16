@@ -1105,7 +1105,7 @@ WRAP_UP_CLOSING_LINE = (
 # model that ran them: the browser task's spend cap
 # (services.tools.browser._shared.BROWSER_MAX_USD), which a desktop turn
 # has no toolkit of its own to enforce.
-TASK_MAX_USD = 0.25
+TASK_MAX_USD = 1.00
 
 
 def round_limit_note(rounds: int) -> str:

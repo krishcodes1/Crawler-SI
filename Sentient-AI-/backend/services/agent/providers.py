@@ -539,6 +539,7 @@ class AnthropicProvider(LLMProvider):
     _THINKS_BY_DEFAULT_PREFIXES = (
         "claude-sonnet-5",
         "claude-opus-5",
+        "claude-haiku-5",
         "claude-fable-",
         "claude-mythos-",
     )

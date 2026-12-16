@@ -167,7 +167,7 @@ async def test_spend_cap_returns_a_resume_hint():
     kit, sessions, _ = fake_kit()
     sessions.session.task.spend_usd = BROWSER_MAX_USD
     result = await call(kit, "note", text="x")
-    assert result["cap"] == "spend" and "$0.25" in result["resume_hint"]
+    assert result["cap"] == "spend" and "$1.00" in result["resume_hint"]
 
 
 @pytest.mark.asyncio

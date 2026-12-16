@@ -4,7 +4,7 @@ from services.agent.team.tiers import Tiers, bump
 
 def test_cheap_uses_the_provider_default_and_others_the_chat_model():
     t = Tiers("anthropic", "claude-opus-4-8", {})
-    assert t.model("cheap") == "claude-haiku-4-5"
+    assert t.model("cheap") == "claude-haiku-5-5"
     assert t.model("standard") == t.model("strong") == "claude-opus-4-8"
 
 

@@ -73,6 +73,9 @@ _PRICES: dict[tuple[str, str], ModelPrice] = {
     # Anthropic.
     ("anthropic", "claude-sonnet-5"): ModelPrice(2.00, 0.20, 10.00),
     ("anthropic", "claude-opus-5-5"): ModelPrice(4.00, 0.20, 20.00),
+    ("anthropic", "claude-sonnet-5-5"): ModelPrice(2.00, 0.10, 10.00),
+    # Haiku 5.5: prompts up to 100K tokens ($0.50/$2.50 beyond); no published cached rate.
+    ("anthropic", "claude-haiku-5-5"): ModelPrice(0.10, None, 0.50),
     ("anthropic", "claude-haiku-4-5"): ModelPrice(1.00, 0.10, 5.00),
     ("anthropic", "claude-haiku-4-5-20251001"): ModelPrice(1.00, 0.10, 5.00),
     # OpenAI.

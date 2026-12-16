@@ -97,7 +97,7 @@ SUGGESTED_MODELS: dict[str, list[str]] = {
     # users"), so it is not offered. Each id here has a price in
     # services/usage/pricing.py.
     "gemini": ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    "anthropic": ["claude-sonnet-5", "claude-haiku-4-5-20251001"],
+    "anthropic": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     "openai": ["gpt-6-luna", "gpt-5.4-nano", "gpt-5.6-luna"],
     "grok": ["grok-4.3"],
     "deepseek": ["deepseek-flash"],

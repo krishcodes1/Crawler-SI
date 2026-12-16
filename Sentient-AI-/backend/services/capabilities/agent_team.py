@@ -17,7 +17,7 @@ KEY = "agent_team"
 
 # Budgets in cents for one team task; model overrides "" mean automatic.
 TEAM_SETTINGS_DEFAULTS = {
-    "live_limit_cents": 25,
+    "live_limit_cents": 100,
     "background_limit_cents": 15,
     "cheap_model": "",
     "standard_model": "",

@@ -44,6 +44,33 @@ from services.agent import cancel as agent_cancel
 logger = structlog.get_logger(__name__)
 
 
+# Anthropic and OpenAI accept only [A-Za-z0-9_-] in a tool name; Crawler's
+# names carry a dot ("gmail.read", "github__1a2b3c4d.get_pr_diff").
+_UNSAFE_TOOL_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def wire_tool_names(tools: list[dict[str, Any]] | None, limit: int) -> dict[str, str]:
+    """Crawler tool name -> a name the provider accepts, unique per request.
+
+    Disallowed characters become "_" ("gmail.read" -> "gmail_read"); a
+    collision gets a numeric suffix. The caller maps the model's calls back
+    with the inverse, so the runtime only ever sees Crawler's own names.
+    """
+    names: dict[str, str] = {}
+    used: set[str] = set()
+    for tool in tools or ():
+        name = str(tool["name"])
+        base = _UNSAFE_TOOL_NAME_CHARS.sub("_", name)[:limit] or "tool"
+        wire, n = base, 2
+        while wire in used:
+            suffix = f"_{n}"
+            wire = base[: limit - len(suffix)] + suffix
+            n += 1
+        used.add(wire)
+        names[name] = wire
+    return names
+
+
 # ---------------------------------------------------------------------------
 # Common response types
 # ---------------------------------------------------------------------------
@@ -576,13 +603,18 @@ class AnthropicProvider(LLMProvider):
     async def aclose(self) -> None:
         await self._client.close()
 
-    @staticmethod
-    def _convert_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    _TOOL_NAME_LIMIT = 128
+
+    @classmethod
+    def _convert_tools(
+        cls, tools: list[dict[str, Any]] | None, names: dict[str, str] | None = None
+    ) -> list[dict[str, Any]] | None:
         if not tools:
             return None
+        names = names or wire_tool_names(tools, cls._TOOL_NAME_LIMIT)
         converted = [
             {
-                "name": t["name"],
+                "name": names[t["name"]],
                 "description": t.get("description", ""),
                 "input_schema": t.get("parameters", {"type": "object", "properties": {}}),
             }
@@ -685,11 +717,14 @@ class AnthropicProvider(LLMProvider):
         return usage
 
     @staticmethod
-    def _parse_tool_calls(content_blocks: list[Any]) -> list[ToolCall]:
+    def _parse_tool_calls(
+        content_blocks: list[Any], unwire: dict[str, str] | None = None
+    ) -> list[ToolCall]:
         calls: list[ToolCall] = []
         for block in content_blocks:
             if getattr(block, "type", None) == "tool_use":
-                calls.append(ToolCall(id=block.id, name=block.name, arguments=block.input or {}))
+                name = (unwire or {}).get(block.name, block.name)
+                calls.append(ToolCall(id=block.id, name=name, arguments=block.input or {}))
         return calls
 
     @property
@@ -698,7 +733,10 @@ class AnthropicProvider(LLMProvider):
         return self._model.lower().startswith(self._THINKS_BY_DEFAULT_PREFIXES)
 
     def _build_kwargs(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        names: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         system, msgs = self._convert_messages(messages)
         thinks = self.thinks_by_default
@@ -709,7 +747,7 @@ class AnthropicProvider(LLMProvider):
         }
         if system:
             kwargs["system"] = self._system_blocks(system)
-        anthropic_tools = self._convert_tools(tools)
+        anthropic_tools = self._convert_tools(tools, names)
         if anthropic_tools:
             kwargs["tools"] = anthropic_tools
         # Deliberately never sent: temperature/top_p/top_k (a non-default
@@ -727,7 +765,8 @@ class AnthropicProvider(LLMProvider):
 
     async def complete(self, messages, tools=None) -> LLMResponse:
         self._reject_audio(messages)
-        kwargs = self._build_kwargs(messages, tools)
+        names = wire_tool_names(tools, self._TOOL_NAME_LIMIT)
+        kwargs = self._build_kwargs(messages, tools, names)
         if self.thinks_by_default:
             # Per request, not on the client: the other models, and every
             # stream, keep the shared 120s budget.
@@ -744,7 +783,7 @@ class AnthropicProvider(LLMProvider):
         # (and, on Opus 5.5, the text it writes between tool calls, which
         # comes back as a thinking block) are never shown or stored.
         text_parts = [b.text for b in resp.content if getattr(b, "type", None) == "text"]
-        tool_calls = self._parse_tool_calls(resp.content)
+        tool_calls = self._parse_tool_calls(resp.content, {w: n for n, w in names.items()})
         if getattr(resp, "stop_reason", None) == "max_tokens" and (
             tool_calls or not "".join(text_parts).strip()
         ):
@@ -815,15 +854,20 @@ class OpenAICompatibleProvider(LLMProvider):
     async def aclose(self) -> None:
         await self._client.close()
 
-    @staticmethod
-    def _convert_tools(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    _TOOL_NAME_LIMIT = 64
+
+    @classmethod
+    def _convert_tools(
+        cls, tools: list[dict[str, Any]] | None, names: dict[str, str] | None = None
+    ) -> list[dict[str, Any]] | None:
         if not tools:
             return None
+        names = names or wire_tool_names(tools, cls._TOOL_NAME_LIMIT)
         return [
             {
                 "type": "function",
                 "function": {
-                    "name": t["name"],
+                    "name": names[t["name"]],
                     "description": t.get("description", ""),
                     "parameters": t.get("parameters", {"type": "object", "properties": {}}),
                 },
@@ -904,7 +948,7 @@ class OpenAICompatibleProvider(LLMProvider):
         return usage
 
     @staticmethod
-    def _parse_tool_calls(choices: Any) -> list[ToolCall]:
+    def _parse_tool_calls(choices: Any, unwire: dict[str, str] | None = None) -> list[ToolCall]:
         calls: list[ToolCall] = []
         if not choices:
             return calls
@@ -915,7 +959,8 @@ class OpenAICompatibleProvider(LLMProvider):
                     args = json.loads(tc.function.arguments)
                 except (json.JSONDecodeError, TypeError):
                     args = {}
-                calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
+                name = (unwire or {}).get(tc.function.name, tc.function.name)
+                calls.append(ToolCall(id=tc.id, name=name, arguments=args))
         return calls
 
     def _model_fields(self, has_tools: bool) -> dict[str, Any]:
@@ -937,6 +982,7 @@ class OpenAICompatibleProvider(LLMProvider):
         tools: list[dict[str, Any]] | None,
         *,
         stream: bool = False,
+        names: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """The chat-completions request shared by complete() and stream().
 
@@ -945,7 +991,7 @@ class OpenAICompatibleProvider(LLMProvider):
         models accept only the default while they reason). Leaving both
         out is valid for every model on every vendor here.
         """
-        oai_tools = self._convert_tools(tools)
+        oai_tools = self._convert_tools(tools, names)
         self._check_tools_supported(bool(oai_tools))
         kwargs: dict[str, Any] = {
             "model": self._model,
@@ -967,7 +1013,8 @@ class OpenAICompatibleProvider(LLMProvider):
     async def complete(self, messages, tools=None) -> LLMResponse:
         self._reject_images(messages)
         self._reject_audio(messages)
-        kwargs = self._request_kwargs(messages, tools)
+        names = wire_tool_names(tools, self._TOOL_NAME_LIMIT)
+        kwargs = self._request_kwargs(messages, tools, names=names)
 
         import openai
         try:
@@ -990,7 +1037,7 @@ class OpenAICompatibleProvider(LLMProvider):
         self._log_cache_usage(usage)
         return LLMResponse(
             content=choice.message.content or "",
-            tool_calls=self._parse_tool_calls(resp.choices),
+            tool_calls=self._parse_tool_calls(resp.choices, {w: n for n, w in names.items()}),
             model=resp.model or self._model,
             usage=usage,
         )

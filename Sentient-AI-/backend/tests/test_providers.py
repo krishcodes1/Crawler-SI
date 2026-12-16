@@ -1628,3 +1628,60 @@ def test_a_misconfigured_base_url_is_not_unreachable():
         with pytest.raises(ProviderError) as excinfo:
             providers._raise_transport_error("ollama", exc)
         assert excinfo.value.unreachable is unreachable, type(exc).__name__
+
+
+# ---------------------------------------------------------------------------
+# Tool names: Anthropic and OpenAI accept only [A-Za-z0-9_-]
+# ---------------------------------------------------------------------------
+
+_DOTTED_TOOLS = [
+    {"name": "gmail.read", "description": "", "parameters": {"type": "object", "properties": {}}},
+    {"name": "github__1a2b3c4d.get_pr_diff", "description": "", "parameters": {"type": "object"}},
+    {"name": "gmail_read", "description": "a different tool", "parameters": {"type": "object"}},
+]
+
+
+@pytest.mark.asyncio
+async def test_anthropic_sends_safe_tool_names_and_maps_calls_back(fake_anthropic):
+    import re
+
+    provider = AnthropicProvider(api_key="sk-ant-secret")
+    provider._client.response = _AnthropicResponse(
+        content=[
+            _ToolUseBlock(id="t1", name="gmail_read", input={}),
+            _ToolUseBlock(id="t2", name="github__1a2b3c4d_get_pr_diff", input={"n": 1}),
+            _ToolUseBlock(id="t3", name="gmail_read_2", input={}),
+        ]
+    )
+    resp = await provider.complete([{"role": "user", "content": "hi"}], tools=_DOTTED_TOOLS)
+
+    sent = [t["name"] for t in provider._client.create_calls[0]["tools"]]
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,128}", n) for n in sent)
+    assert len(set(sent)) == 3
+    assert [c.name for c in resp.tool_calls] == [
+        "gmail.read",
+        "github__1a2b3c4d.get_pr_diff",
+        "gmail_read",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openai_sends_safe_tool_names_and_maps_calls_back(fake_openai):
+    import re
+
+    provider = OpenAIProvider(api_key="sk-secret")
+    provider._client.response = _OAIResponse(
+        choices=[
+            _OAIChoice(
+                _OAIMessage(
+                    content="",
+                    tool_calls=[_OAIToolCall("c1", _OAIFunction("gmail_read", "{}"))],
+                )
+            )
+        ]
+    )
+    resp = await provider.complete([{"role": "user", "content": "hi"}], tools=_DOTTED_TOOLS)
+
+    sent = [t["function"]["name"] for t in provider._client.create_calls[0]["tools"]]
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", n) for n in sent)
+    assert [c.name for c in resp.tool_calls] == ["gmail.read"]

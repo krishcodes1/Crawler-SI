@@ -24,6 +24,7 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from services import activity
 from services.imessage import chatdb
 from services.imessage.autopilot import IMESSAGE
 from services.notifications.sweeper import Gate, SweepLoop, backoff_minutes
@@ -147,6 +148,7 @@ class IMessagePoller:
             )
             try:
                 await session.commit()
+                activity.note(row.user_id, "Got a new text from someone you're watching")
                 return 1
             except IntegrityError:
                 await session.rollback()

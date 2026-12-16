@@ -1,8 +1,9 @@
 //! Proves the two trust levels end to end, with Tauri's mock runtime and this app's real
 //! capabilities (capabilities/setup.json + the ACL build.rs generates): the setup window
-//! reaches Tauri's core APIs, the Crawler AI window and the Quick Ask panel reach nothing —
-//! not core, not a single app command — whether the page claims the remote origin it really
-//! has or a local one.
+//! reaches Tauri's core APIs, the Crawler AI window, the Quick Ask panel and the buddy's card
+//! reach nothing — not core, not a single app command — whether the page claims the remote
+//! origin it really has or a local one; the buddy pill may only be dragged, and only by its own
+//! page (capabilities/buddy.json).
 //!
 //! App commands are only ever invoked from the Crawler AI window, where the ACL rejects them
 //! before they run, so no command body (and no `docker`) ever executes in these tests.
@@ -80,6 +81,34 @@ fn quick_ask_window_reaches_nothing() {
     assert_reaches_nothing(crawler_ai_desktop::windows::QUICK_ASK_WINDOW);
 }
 
+/// The buddy pill gets one thing on top of nothing: being dragged by the page it loads.
+#[test]
+fn buddy_window_may_only_be_dragged() {
+    use crawler_ai_desktop::buddy::BUDDY_WINDOW;
+    assert_reaches_nothing(BUDDY_WINDOW);
+
+    let app = app();
+    let buddy = window(&app, BUDDY_WINDOW);
+    let drag = invoke(&buddy, DRAG, CRAWLER_ORIGIN);
+    assert!(
+        !drag.as_ref().is_err_and(|e| e.contains("not allowed")),
+        "{drag:?}"
+    );
+    let err = invoke(&buddy, DRAG, LOCAL_ORIGIN).expect_err("a local page");
+    assert!(err.contains("not allowed"), "{err}");
+    // The grant is the buddy's alone.
+    let crawler = window(&app, crawler_ai_desktop::windows::CRAWLER_WINDOW);
+    let err = invoke(&crawler, DRAG, CRAWLER_ORIGIN).expect_err("the Crawler AI window");
+    assert!(err.contains("not allowed"), "{err}");
+}
+
+#[test]
+fn buddy_card_reaches_nothing() {
+    assert_reaches_nothing(crawler_ai_desktop::buddy::BUDDY_PEEK_WINDOW);
+}
+
+const DRAG: &str = "plugin:window|start_dragging";
+
 fn assert_reaches_nothing(label: &str) {
     let app = app();
     let crawler = window(&app, label);
@@ -89,6 +118,8 @@ fn assert_reaches_nothing(label: &str) {
     for origin in [CRAWLER_ORIGIN, LOCAL_ORIGIN] {
         let err = invoke(&crawler, "plugin:app|version", origin).expect_err(origin);
         assert!(err.contains("not allowed"), "core from {origin}: {err}");
+        let err = invoke(&crawler, "plugin:event|listen", origin).expect_err(origin);
+        assert!(err.contains("not allowed"), "events from {origin}: {err}");
         for cmd in &commands {
             let err = invoke(&crawler, cmd, origin).expect_err(cmd);
             assert!(err.contains("not allowed"), "{cmd} from {origin}: {err}");

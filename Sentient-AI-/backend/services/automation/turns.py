@@ -35,6 +35,7 @@ from typing import Any, Awaitable, Callable, Optional
 import structlog
 from sqlalchemy import select
 
+from services import activity
 from services.agent import cancel as agent_cancel
 from services.agent.team.tiers import Tiers
 from services.agent.unattended import ERRAND_ORIGIN_PREFIX, UNATTENDED_TASK_PREFIX, UnattendedRun
@@ -191,7 +192,10 @@ class UnattendedTurnRunner:
             logger.info("unattended_run_no_slot", run_id=request.run_id)
             return UnattendedOutcome(status="skipped_busy", run_id=request.run_id)
         try:
-            return await self._run(request)
+            with activity.run(request.user_id, request.origin, request.label) as work:
+                outcome = await self._run(request)
+                activity.run_done(work, outcome.status)
+                return outcome
         finally:
             self._slots.release()
 

@@ -75,6 +75,8 @@ PROTECTED_ROUTES = [
     ("POST", "/api/triggers/imessage"),
     ("PUT", f"/api/triggers/{SOME_ID}/autopilot"),
     ("GET", f"/api/triggers/{SOME_ID}/runs"),
+    # What Crawler is doing right now (the desktop buddy, the status chip).
+    ("GET", "/api/activity/now"),
     # Security wave (security10): the Security page's routes, one group per
     # module (WAVE 0 mounts every one, stubs answer 501 behind their auth).
     # S4: link-check status and the owner's service keys.

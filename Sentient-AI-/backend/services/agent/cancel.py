@@ -55,6 +55,8 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Iterator, NamedTuple, Optional
 
+from services import activity
+
 
 class _Stop(NamedTuple):
     """A user's latest stop request: its place in the shared order, and
@@ -84,6 +86,7 @@ def request_cancel(user_id: str) -> None:
     answers stopped at its next check. Work accepted later is not affected."""
     with _lock:
         _last_stop[str(user_id)] = _Stop(next(_order), datetime.now(timezone.utc))
+    activity.stopped(user_id)
 
 
 def mark(user_id: str) -> int:

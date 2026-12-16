@@ -496,3 +496,416 @@ input:-webkit-autofill:focus {
     scroll-behavior: auto !important;
   }
 }
+
+/* ============================================================
+   Crawler buddy (pages/Buddy.tsx, components/CrawlerStatus.tsx)
+
+   The worm has one animation per state: working crawls (a wave runs down
+   its segments), waiting_for_you bounces, watching breathes and glances
+   about, idle blinks, paused and off sleep. The buddy window is transparent
+   around a 52px pill; its hover card is a second small window.
+   ============================================================ */
+.worm {
+  overflow: visible;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.worm * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.worm__skin {
+  stroke: rgba(122, 38, 6, 0.28);
+  stroke-width: 0.8;
+}
+.worm__shadow {
+  fill: rgba(0, 0, 0, 0.14);
+}
+.worm__eyes,
+.worm__lids {
+  transform-origin: center;
+}
+
+/* working: a wave down the body, the head nodding along. */
+.worm--working .worm__seg {
+  animation: worm-hump 0.9s ease-in-out infinite;
+}
+.worm--working .worm__seg--3 {
+  animation-delay: 0s;
+}
+.worm--working .worm__seg--2 {
+  animation-delay: 0.12s;
+}
+.worm--working .worm__seg--1 {
+  animation-delay: 0.24s;
+}
+.worm--working .worm__head {
+  animation: worm-nod 0.9s ease-in-out 0.36s infinite;
+}
+.worm--working .worm__body {
+  animation: worm-crawl 1.8s ease-in-out infinite;
+}
+
+/* waiting_for_you: a hop, squashing a little as it lands. */
+.worm--waiting_for_you .worm__body {
+  transform-origin: 50% 100%;
+  animation: worm-hop 1.3s cubic-bezier(0.3, 0, 0.3, 1) infinite;
+}
+.worm--waiting_for_you .worm__eyes {
+  animation: worm-blink 3s ease-in-out infinite;
+}
+
+/* watching: slow breathing, eyes glancing left and right, a blink. */
+.worm--watching .worm__body {
+  transform-origin: 50% 100%;
+  animation: worm-breathe 3.2s ease-in-out infinite;
+}
+.worm--watching .worm__eyes {
+  animation:
+    worm-glance 6s ease-in-out infinite,
+    worm-blink 4.2s ease-in-out infinite;
+}
+
+/* idle: relaxed, an occasional blink and sway. */
+.worm--idle .worm__body {
+  transform-origin: 50% 100%;
+  animation: worm-sway 6s ease-in-out infinite;
+}
+.worm--idle .worm__eyes {
+  animation: worm-blink 5s ease-in-out infinite;
+}
+
+/* paused / off: asleep, breathing slowly, z's drifting up. */
+.worm--paused,
+.worm--off {
+  filter: saturate(0.55);
+}
+.worm--paused .worm__body,
+.worm--off .worm__body {
+  transform-origin: 50% 100%;
+  animation: worm-breathe 4.5s ease-in-out infinite;
+}
+.worm__zzz text {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  animation: worm-zzz 2.6s ease-out infinite;
+}
+.worm__zzz text + text {
+  animation-delay: 1.3s;
+}
+
+@keyframes worm-hump {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3.5px); }
+}
+@keyframes worm-nod {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-2.5px) rotate(-4deg); }
+}
+@keyframes worm-crawl {
+  0%, 100% { transform: translateX(-1.5px); }
+  50% { transform: translateX(1.5px); }
+}
+@keyframes worm-hop {
+  0%, 60%, 100% { transform: translateY(0) scale(1, 1); }
+  20% { transform: translateY(-5px) scale(0.97, 1.04); }
+  45% { transform: translateY(0) scale(1.05, 0.93); }
+}
+@keyframes worm-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.015, 1.045); }
+}
+@keyframes worm-sway {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-1.5deg); }
+}
+@keyframes worm-glance {
+  0%, 30%, 100% { transform: translateX(0); }
+  40%, 55% { transform: translateX(-1.1px); }
+  65%, 80% { transform: translateX(1.1px); }
+}
+@keyframes worm-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.1); }
+}
+@keyframes worm-zzz {
+  0% { opacity: 0; transform: translate(0, 3px); }
+  30% { opacity: 0.9; }
+  100% { opacity: 0; transform: translate(3px, -5px); }
+}
+
+/* The amber count of cards waiting for the owner's OK. */
+.buddy-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: #f59e0b;
+  color: #1f1300;
+  font: 700 11px/18px var(--font-sans);
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--claw-panel);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The buddy window: a transparent page around one pill. */
+html.buddy-window,
+html.buddy-window body {
+  background: transparent !important;
+  min-height: 0;
+  overflow: hidden;
+}
+html.buddy-window #root {
+  min-height: 0;
+}
+.buddy {
+  height: 100vh;
+  padding: 6px;
+  display: flex;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.buddy__pill {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px 0 10px;
+  border-radius: var(--radius-pill);
+  background: light-dark(rgba(255, 253, 249, 0.97), rgba(27, 24, 21, 0.95));
+  border: 1px solid var(--claw-border);
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.05));
+}
+.buddy__handle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  cursor: grab;
+}
+.buddy__handle:active {
+  cursor: grabbing;
+}
+.buddy__handle .buddy-badge {
+  position: absolute;
+  top: -8px;
+  right: 2px;
+}
+.buddy__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.buddy__label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: var(--tracking-eyebrow-narrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.buddy__headline {
+  font-size: 13px;
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-state="working"] .buddy__label,
+[data-state="working"] .status-chip__label {
+  color: var(--accent-primary);
+}
+[data-state="waiting_for_you"] .buddy__label,
+[data-state="waiting_for_you"] .status-chip__label {
+  color: var(--accent-warning);
+}
+[data-state="watching"] .buddy__label,
+[data-state="watching"] .status-chip__label {
+  color: var(--accent-success);
+}
+
+/* The buddy's hover card, a window of its own (/buddy?peek=1). */
+.buddy-peek {
+  height: calc(100vh - 12px);
+  margin: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  overflow: hidden;
+  border-radius: var(--radius-xl);
+  background: light-dark(rgba(255, 253, 249, 0.98), rgba(27, 24, 21, 0.97));
+  border: 1px solid var(--claw-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  color: var(--text-primary);
+  text-decoration: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.buddy-peek > span {
+  flex-shrink: 0;
+}
+.buddy-peek .activity-details {
+  min-height: 0;
+  overflow: hidden;
+}
+.buddy-peek__headline {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* "Watching" and "Recent". */
+.activity-details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.activity-details ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+.activity-details li {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.activity-details__title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: var(--tracking-eyebrow-narrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.activity-details__what {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-details__when,
+.activity-details time {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.activity-details__empty {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The sidebar's status chip and its panel. */
+.status-chip {
+  width: 100%;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
+  border-radius: var(--radius-lg);
+  background: var(--claw-surface);
+  border: 1px solid var(--claw-border);
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.status-chip:hover,
+.status-chip[aria-expanded="true"] {
+  background: var(--claw-surface-active);
+}
+.status-chip__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.status-chip__label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: var(--tracking-eyebrow-narrow);
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.status-chip__headline {
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-chip__chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.status-chip[aria-expanded="true"] .status-chip__chevron {
+  transform: rotate(180deg);
+}
+.status-panel {
+  margin-top: 6px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--claw-panel);
+  border: 1px solid var(--claw-border);
+}
+/* The sidebar is narrow: each line gets its own row and may wrap. */
+.status-panel .activity-details li {
+  flex-direction: column;
+  gap: 0;
+}
+.status-panel .activity-details__what {
+  white-space: normal;
+}
+.status-panel .activity-details__when,
+.status-panel .activity-details time {
+  font-size: 11px;
+}
+.status-panel__title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.status-panel__headline {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.status-panel__link {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .worm,
+  .worm * {
+    animation: none !important;
+  }
+}

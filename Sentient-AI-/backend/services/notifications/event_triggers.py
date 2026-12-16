@@ -52,6 +52,7 @@ import structlog
 from sqlalchemy import delete, func, null, select, update
 from sqlalchemy.exc import IntegrityError
 
+from services import activity
 from services.agent.unattended import SeedResult
 from services.automation.ledger import AutomationLedger
 from services.automation.runner import FAILED_STATUSES, UnattendedOutcome, UnattendedRequest
@@ -287,7 +288,8 @@ class TriggerService:
             # unchecked is retried an interval later.
             if checked and not await self._on():
                 break
-            await self._check(claim)
+            with activity.working(claim.user_id, activity.checking(claim.source, claim.label)):
+                await self._check(claim)
             checked += 1
         return checked
 
@@ -467,6 +469,7 @@ class TriggerService:
             queued=queued,
             more=outcome.more,
         )
+        activity.note(claim.user_id, activity.checked(claim.source, claim.label, queued, outcome.baseline))
 
     async def _record_failure(self, claim: _Claim, reason: str) -> None:
         from models.event_trigger import ERROR_MAX_CHARS, EventTrigger
@@ -474,6 +477,7 @@ class TriggerService:
         now = self._clock()
         failures = claim.consecutive_errors + 1
         reason = reason[:ERROR_MAX_CHARS]
+        activity.note(claim.user_id, f'Couldn\'t check "{activity.clip(claim.label)}": {reason}')
         values: dict[str, Any] = {
             "last_checked_at": now,
             "consecutive_errors": failures,
@@ -640,6 +644,7 @@ class TriggerService:
         events = await (autopilot.claim(self, trig) if trig.source == autopilot.IMESSAGE else self._claim_events(trig.id))
         if not events:
             return
+        activity.note(trig.user_id, f'Trigger "{activity.clip(trig.label)}" fired')
         if trig.mode != "run_task":
             await self._notify(trig, events)
             return

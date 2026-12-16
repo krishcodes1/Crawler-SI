@@ -6,7 +6,8 @@
 //! - "crawler" loads Crawler AI itself from http://localhost:3000 and is in no capability, so
 //!   the web app can never start/stop the stack or read files. "quick-ask", the small floating
 //!   panel the global hotkey toggles, loads the same web app's chat (compact) with the same
-//!   rules and is in no capability either.
+//!   rules and is in no capability either. The Crawler buddy (buddy.rs) loads its /buddy page
+//!   and may only ask to be dragged.
 //!
 //! Why it lives in the library: the setup UI's "Open" command (commands.rs) and the app shell
 //! (main.rs, tray.rs) must open the same windows the same way. Links that leave a window's own
@@ -97,7 +98,27 @@ pub fn open_crawler_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> 
     if let Some(setup) = app.get_webview_window(SETUP_WINDOW) {
         setup.hide()?;
     }
+    crate::buddy::show_unless_hidden(app);
     Ok(())
+}
+
+/// Opens Crawler AI at `url` (a link in the buddy): the window as it is for the home page,
+/// otherwise that page.
+fn open_crawler_at<R: Runtime>(app: &AppHandle<R>, url: &Url) -> tauri::Result<()> {
+    open_crawler_window(app)?;
+    match app.get_webview_window(CRAWLER_WINDOW) {
+        Some(window) if url.path() != "/" => window.navigate(url.clone()),
+        _ => Ok(()),
+    }
+}
+
+/// Is the Crawler AI window or the setup/status window showing? (The buddy and Quick Ask
+/// float over other apps and do not count.)
+pub fn main_window_showing<R: Runtime>(app: &AppHandle<R>) -> bool {
+    [CRAWLER_WINDOW, SETUP_WINDOW].into_iter().any(|label| {
+        app.get_webview_window(label)
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    })
 }
 
 /// The global hotkey and the tray's "Quick Ask": hides the panel when it is showing; otherwise
@@ -110,13 +131,9 @@ pub fn toggle_quick_ask<R: Runtime>(app: &AppHandle<R>) {
         if panel.is_visible().unwrap_or(false) {
             let _ = panel.hide();
             // Hand the keyboard back to the app that was in front, as Spotlight does, unless
-            // another Crawler AI window is showing.
+            // another Crawler AI window is showing. (The buddy stays: buddy.rs.)
             #[cfg(target_os = "macos")]
-            if !app
-                .webview_windows()
-                .values()
-                .any(|w| w.label() != QUICK_ASK_WINDOW && w.is_visible().unwrap_or(false))
-            {
+            if !main_window_showing(app) {
                 let _ = app.hide();
             }
             return;
@@ -209,18 +226,30 @@ pub fn crawler_is_up() -> bool {
 
 /// What a window does with a navigation request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Nav {
+pub(crate) enum Nav {
     /// Load it in the window.
     Stay,
+    /// Cancel it and open it in the Crawler AI window instead (a link in the buddy).
+    OpenInApp,
     /// Cancel it and hand the URL to the default browser / mail app.
     OpenInBrowser,
     /// Cancel it.
     Block,
 }
 
-fn follow<R: Runtime>(app: &AppHandle<R>, url: &Url, nav: Nav) -> bool {
+pub(crate) fn follow<R: Runtime>(app: &AppHandle<R>, url: &Url, nav: Nav) -> bool {
     match nav {
         Nav::Stay => true,
+        Nav::OpenInApp => {
+            // Not from inside the navigation callback, which runs on the main thread.
+            let (app, url) = (app.clone(), url.clone());
+            std::thread::spawn(move || {
+                if let Err(err) = open_crawler_at(&app, &url) {
+                    eprintln!("crawler-ai: could not open Crawler AI: {err}");
+                }
+            });
+            false
+        }
         Nav::OpenInBrowser => {
             let _ = app.opener().open_url(url.as_str(), None::<&str>);
             false
@@ -231,7 +260,10 @@ fn follow<R: Runtime>(app: &AppHandle<R>, url: &Url, nav: Nav) -> bool {
 
 /// `target="_blank"` links and `window.open` never create app windows: web links go to the
 /// default browser, anything else is dropped.
-fn open_popup_in_browser<R: Runtime>(app: &AppHandle<R>, url: &Url) -> NewWindowResponse<R> {
+pub(crate) fn open_popup_in_browser<R: Runtime>(
+    app: &AppHandle<R>,
+    url: &Url,
+) -> NewWindowResponse<R> {
     if external_nav(url) == Nav::OpenInBrowser {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
@@ -240,14 +272,18 @@ fn open_popup_in_browser<R: Runtime>(app: &AppHandle<R>, url: &Url) -> NewWindow
 
 /// Navigations inside the Crawler AI window: Crawler AI itself stays, the rest leaves the app.
 fn crawler_nav(url: &Url) -> Nav {
-    let is_crawler = url.scheme() == "http"
-        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
-        && url.port_or_known_default() == Some(CRAWLER_PORT);
-    if is_crawler {
+    if is_crawler(url) {
         Nav::Stay
     } else {
         external_nav(url)
     }
+}
+
+/// A page of the local stack's frontend.
+pub(crate) fn is_crawler(url: &Url) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+        && url.port_or_known_default() == Some(CRAWLER_PORT)
 }
 
 /// Navigations inside the setup window: only the bundled UI (or, in dev, the dev server).
@@ -268,7 +304,7 @@ fn setup_nav(url: &Url, dev_url: Option<&Url>) -> Nav {
 
 /// A URL that is not the window's own content: blank frames and blob downloads stay, web and
 /// mail links go to the system, anything else (file:, javascript:, custom schemes) is dropped.
-fn external_nav(url: &Url) -> Nav {
+pub(crate) fn external_nav(url: &Url) -> Nav {
     match url.scheme() {
         "about" | "blob" => Nav::Stay,
         "http" | "https" | "mailto" => Nav::OpenInBrowser,

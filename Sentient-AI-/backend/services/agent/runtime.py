@@ -34,6 +34,7 @@ import structlog
 
 from core.config import PROVIDER_KEY_FIELDS, Settings
 from services import action_text
+from services import activity
 from services.agent import cancel as agent_cancel
 from services.agent import steering
 from services.agent.app_approvals import (
@@ -3949,7 +3950,12 @@ class AgentRuntime:
             return await self._over_daily_budget(user_id, budget, approved_step)
         # Everything below, the computer toolkit's own checks included,
         # answers "stopped?" for this turn's mark.
-        with agent_cancel.watching(user_id, stop_mark):
+        with agent_cancel.watching(user_id, stop_mark), activity.turn(
+            user_id,
+            channel,
+            background=unattended is not None or team_member or scripted is not None,
+            resumed=approved_step is not None,
+        ):
             # The agent team (services/agent/team) may answer a bigger
             # request instead of this loop; None from it means "go direct".
             team_settings = await self._team_settings_for(
@@ -4515,6 +4521,7 @@ class AgentRuntime:
         async def emit(event: dict[str, Any]) -> None:
             """Best-effort progress emission for the streaming path. A sink
             error must never break the turn, so failures are swallowed."""
+            activity.on_event(user_id, event)
             if event_sink is None:
                 return
             try:

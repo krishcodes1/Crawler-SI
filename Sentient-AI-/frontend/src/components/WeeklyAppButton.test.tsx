@@ -27,7 +27,7 @@ const CARD: PendingApproval = {
 
 const ALLOW = "Allow Calendar for 7 days";
 const HELPER =
-  "For the next 7 days I'll scroll and click around in Calendar without asking, for requests from this browser. I'll still ask before typing or pressing anything that sends or changes something. You can turn this off in Settings.";
+  "For 7 days I'll scroll and click in Calendar without asking; typing and sending still ask.";
 
 describe("WeeklyAppButton", () => {
   it.each([undefined, null, "", "   "])("renders nothing when weekly_app is %j", (weekly_app) => {
@@ -53,7 +53,7 @@ describe("WeeklyAppButton", () => {
     );
 
     expect(screen.getByRole("button", { name: "Allow Reminders for 7 days" })).toBeInTheDocument();
-    expect(screen.getByText(/^For the next 7 days I'll scroll and click around in Reminders without asking/)).toBeInTheDocument();
+    expect(screen.getByText(/^For 7 days I'll scroll and click in Reminders without asking/)).toBeInTheDocument();
   });
 
   it("reports a press, and none while the card is busy or expired", () => {
@@ -120,7 +120,7 @@ describe("HourlySiteButton", () => {
     const button = screen.getByRole("button", { name: ALLOW_SITE });
     expect(button).toBeEnabled();
     expect(button).toHaveAccessibleDescription(
-      /^For the next hour I'll click, pick options and tick boxes on tickets\.example\.com without asking, for requests from this browser\. I'll still ask before typing, sending a form, or pressing anything that changes, cancels, sends, agrees to or pays for something\./,
+      /^For 1 hour I'll click around tickets\.example\.com without asking; typing, forms and payments still ask\./,
     );
   });
 

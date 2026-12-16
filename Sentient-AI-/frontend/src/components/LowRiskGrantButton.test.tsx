@@ -26,7 +26,7 @@ const CARD: PendingApproval = {
 
 const ALLOW = "Allow low-risk changes on School Gmail for 7 days";
 const HELPER =
-  "For the next 7 days I'll make small changes on this account without asking. I'll still ask before I send, delete or share anything, and before anything other people can see. You can turn this off in Settings.";
+  "For 7 days I'll make small changes here without asking; sends, deletes and sharing still ask.";
 
 describe("LowRiskGrantButton", () => {
   it.each([undefined, null, "", "   "])("renders nothing when low_risk_account is %j", (low_risk_account) => {

@@ -61,9 +61,7 @@ export default function WeeklyAppButton({
         Allow {app} for 7 days
       </button>
       <p id={hintId} className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>
-        For the next 7 days I'll scroll and click around in {app} without asking, for requests
-        from this browser. I'll still ask before typing or pressing anything that sends or changes
-        something. You can turn this off in Settings.
+        For 7 days I'll scroll and click in {app} without asking; typing and sending still ask.
       </p>
     </div>
   );
@@ -105,10 +103,7 @@ export function HourlySiteButton({
         Allow clicks on {site} for 1 hour
       </button>
       <p id={hintId} className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>
-        For the next hour I'll click, pick options and tick boxes on {site} without asking, for
-        requests from this browser. I'll still ask before typing, sending a form, or pressing
-        anything that changes, cancels, sends, agrees to or pays for something. You can turn this
-        off in Settings.
+        For 1 hour I'll click around {site} without asking; typing, forms and payments still ask.
       </p>
     </div>
   );

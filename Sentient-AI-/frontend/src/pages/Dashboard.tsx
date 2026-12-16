@@ -49,12 +49,7 @@ import {
 } from "@/services/api";
 import ApprovalPicture from "@/components/ApprovalPicture";
 import PurchaseApproval from "@/components/PurchaseApproval";
-import {
-  ApprovalAsk,
-  ApprovalCheckCode,
-  ApprovalDetailList,
-  ApprovalTechnicalDetails,
-} from "@/components/ApprovalDetails";
+import { ApprovalAsk, ApprovalDetailList, ApprovalMoreOptions } from "@/components/ApprovalDetails";
 import SecurityNotes from "@/components/SecurityNotes";
 import WeeklyAppButton, {
   HourlySiteButton,
@@ -219,28 +214,28 @@ function ApprovalRow({
           </button>
         </div>
       </div>
-      <WeeklyAppButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "week")}
-      />
-      <HourlySiteButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "site")}
-      />
-      <LowRiskGrantButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => void decide(true, "low_risk")}
-      />
       {error && (
         <p role="alert" className="text-xs mt-2" style={{ color: "var(--accent-danger)" }}>
           {error}
         </p>
       )}
-      <ApprovalCheckCode approval={approval} className="mt-3" />
-      <ApprovalTechnicalDetails approval={approval} showArguments={isDetailsCard(approval)} className="mt-2" />
+      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="mt-2">
+        <WeeklyAppButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "week")}
+        />
+        <HourlySiteButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "site")}
+        />
+        <LowRiskGrantButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => void decide(true, "low_risk")}
+        />
+      </ApprovalMoreOptions>
     </div>
   );
 }

@@ -56,9 +56,7 @@ export default function LowRiskGrantButton({
         Allow low-risk changes on {account} for 7 days
       </button>
       <p id={hintId} className="text-xs mt-1.5" style={{ color: "var(--text-muted)" }}>
-        For the next 7 days I'll make small changes on this account without asking. I'll still ask
-        before I send, delete or share anything, and before anything other people can see. You can
-        turn this off in Settings.
+        For 7 days I'll make small changes here without asking; sends, deletes and sharing still ask.
       </p>
     </div>
   );

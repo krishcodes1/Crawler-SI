@@ -56,12 +56,7 @@ import ToolScreenshot from "@/components/ToolScreenshot";
 import { hasDroppedScreenshot } from "@/components/toolScreenshots";
 import ApprovalPicture from "@/components/ApprovalPicture";
 import PurchaseApproval from "@/components/PurchaseApproval";
-import {
-  ApprovalAsk,
-  ApprovalCheckCode,
-  ApprovalDetailList,
-  ApprovalTechnicalDetails,
-} from "@/components/ApprovalDetails";
+import { ApprovalAsk, ApprovalDetailList, ApprovalMoreOptions } from "@/components/ApprovalDetails";
 import SecurityNotes from "@/components/SecurityNotes";
 import WeeklyAppButton, {
   HourlySiteButton,
@@ -421,27 +416,23 @@ function ApprovalCard({
           Deny
         </button>
       </div>
-      <WeeklyAppButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "week")}
-      />
-      <HourlySiteButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "site")}
-      />
-      <LowRiskGrantButton
-        approval={approval}
-        disabled={pending || expired}
-        onAllow={() => handle(true, "low_risk")}
-      />
-      <ApprovalCheckCode approval={approval} className="mt-3" />
-      <ApprovalTechnicalDetails
-        approval={approval}
-        showArguments={isDetailsCard(approval)}
-        className="mt-2"
-      />
+      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="mt-2">
+        <WeeklyAppButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "week")}
+        />
+        <HourlySiteButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "site")}
+        />
+        <LowRiskGrantButton
+          approval={approval}
+          disabled={pending || expired}
+          onAllow={() => handle(true, "low_risk")}
+        />
+      </ApprovalMoreOptions>
     </div>
   );
 }

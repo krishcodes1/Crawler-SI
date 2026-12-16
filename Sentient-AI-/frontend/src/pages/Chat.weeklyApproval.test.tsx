@@ -47,7 +47,7 @@ const ASK = "What am I doing on the 15th?";
 const UNTIL = "2026-10-02T15:14:00Z";
 const ALLOW = "Allow Calendar for 7 days";
 const HELPER =
-  "For the next 7 days I'll scroll and click around in Calendar without asking, for requests from this browser. I'll still ask before typing or pressing anything that sends or changes something. You can turn this off in Settings.";
+  "For 7 days I'll scroll and click in Calendar without asking; typing and sending still ask.";
 
 const ME = {
   id: "u1",
@@ -133,6 +133,12 @@ describe("Chat's weekly button on an approval card", () => {
     expect(screen.getByText(HELPER)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
+    // The card's first look is the sentence and Approve / Deny; the grant and the check code
+    // are one click away under a closed "More options".
+    const more = allow.closest("details")!;
+    expect(more).not.toHaveAttribute("open");
+    expect(more.querySelector("summary")).toHaveTextContent("More options");
+    expect(more).not.toContainElement(screen.getByRole("button", { name: "Approve" }));
 
     vi.mocked(decideApproval).mockResolvedValue({
       action_id: "a7",

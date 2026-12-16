@@ -2,9 +2,10 @@
  * The plain parts of an approval card that Chat's ApprovalCard and Dashboard's ApprovalRow share:
  * ApprovalDetailList (every value the action will use as "Label: value" rows), ApprovalAsk ("Okay
  * to go ahead? This expires in 14 minutes.", or what to do once it ran out of time),
- * ApprovalCheckCode (the quiet "Check code 6d3b dfca 7bf8 cfc5" line) and ApprovalTechnicalDetails
+ * ApprovalCheckCode (the quiet "Check code 6d3b dfca 7bf8 cfc5" line), ApprovalTechnicalDetails
  * (a closed "Technical details" disclosure with the tool id and, where the card lists values, the
- * raw arguments).
+ * raw arguments) and ApprovalMoreOptions (the closed "More options" row holding those two and the
+ * timed-grant buttons).
  *
  * Why it exists: the cards used to read "Tool google_workspace.send_email wants to run" over a
  * JSON dump of the arguments. The person approving is not a developer (docs/bot-message-style.md),
@@ -14,7 +15,7 @@
  * clipped or ellipsized.
  */
 
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { PendingApproval } from "@/types";
 import { approvalDetails, shownArguments } from "@/pages/approvalArguments";
 import { expiresInWords } from "@/pages/approvalCountdown";
@@ -76,7 +77,7 @@ export function ApprovalAsk({
     );
   }
   return (
-    <p className={`text-sm ${className}`.trim()} style={{ color: "var(--text-primary)" }}>
+    <p className={`text-xs ${className}`.trim()} style={{ color: "var(--text-primary)" }}>
       Okay to go ahead?
       {remaining !== null && (
         <span style={{ color: "var(--text-secondary)" }}> This expires in {expiresInWords(remaining)}.</span>
@@ -142,6 +143,32 @@ export function ApprovalTechnicalDetails({
           </pre>
         )}
       </div>
+    </details>
+  );
+}
+
+/** Everything under Approve / Deny, closed: the "allow for a while" buttons a card was offered
+ *  (children), the check code and the technical details. A card's first look is its sentence,
+ *  its picture and the two buttons; these are one click away, never removed. */
+export function ApprovalMoreOptions({
+  approval,
+  showArguments,
+  children,
+  className = "",
+}: {
+  approval: PendingApproval;
+  showArguments: boolean;
+  children?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <details className={`text-xs ${className}`.trim()}>
+      <summary className="cursor-pointer select-none w-fit py-1" style={{ color: "var(--text-muted)" }}>
+        More options
+      </summary>
+      {children}
+      <ApprovalCheckCode approval={approval} className="mt-3" />
+      <ApprovalTechnicalDetails approval={approval} showArguments={showArguments} className="mt-2" />
     </details>
   );
 }

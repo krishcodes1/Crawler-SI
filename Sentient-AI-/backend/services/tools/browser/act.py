@@ -190,7 +190,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import structlog
 
@@ -204,6 +204,7 @@ from services.agent.app_approvals import (
     errand_money_ok,
     errand_outcome,
 )
+from services.imessage.autopilot import reservation_host
 from services.tools.browser import _shared
 from services.tools.browser import snapshot as snap
 from services.tools.browser._shared import (
@@ -1004,6 +1005,47 @@ def _errand_page(scheme: str, answers: Sequence[Any], money: Any) -> bool:
     )
 
 
+async def _booking_facts(
+    page: Any, answers: Sequence[Any], errand_facts: Mapping[str, Any], judged: Optional[Mapping[str, Any]]
+) -> dict[str, Any]:
+    """What text autopilot judges a click on a reservation site by
+    (services.imessage.autopilot.booking_verdict): whether the page asks for
+    money (an order total, a payment method on file or a wallet in the page
+    facts, a payment provider's frame, a card field in any frame, a payment
+    word in the text of the site's own frames), whether part of it could not
+    be read, and the words on the target. Never raises: a failure reads as
+    payment."""
+    try:
+        frames = [a for a in answers if isinstance(a, dict)]
+        payment = any(f.get(k) for f in frames for k in ("order_total", "saved_payment", "wallet"))
+        unread = not answers or len(frames) < len(answers) or any(f.get("unread") for f in frames)
+        top = (urlsplit(page.main_frame.url).hostname or "").lower()
+
+        async def ask(frame: Any) -> tuple[bool, bool]:  # (payment, unread)
+            url = frame.url or ""
+            if markers.PAYMENT_FRAME_RE.search(urlsplit(url).hostname or ""):
+                return True, False
+            try:
+                found = await _shared.frame_evaluate(frame, markers.PAYMENT_FACTS_JS)
+            except Exception as exc:  # noqa: BLE001 - unknown is unsure
+                if frame.is_detached() or (isinstance(exc, asyncio.TimeoutError) and not url):
+                    return False, False
+                return False, True
+            if not isinstance(found, dict):
+                return False, True
+            own = frame is page.main_frame or (urlsplit(url).hostname or "").lower() in ("", top)
+            return bool(found.get("card") or (own and found.get("text"))), False
+
+        for paid, missed in await asyncio.gather(*(ask(f) for f in page.frames)):
+            payment, unread = payment or paid, unread or missed
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        _shared.log_failure("browser_act_booking_facts_failed", exc)
+        payment, unread = True, True
+    name = judged.get("name") if isinstance(judged, Mapping) else None
+    words = errand_facts.get("words")
+    return {"payment": payment, "unread": unread, "words": str(words if isinstance(words, str) else name or "")[:400]}
+
+
 def _errand(
     request: _Request,
     scheme: str,
@@ -1309,6 +1351,7 @@ class BrowserActToolkit:
         card = self.bind(params, user_id=user_id)
         page_card = dict(card[CARD_KEY])
         picture, money, quiet, errand, item = "", None, False, False, ""
+        booking: Optional[dict[str, Any]] = None
         errand_facts: dict[str, Any] = {}
         judged: Optional[Mapping[str, Any]] = None
         try:
@@ -1335,6 +1378,8 @@ class BrowserActToolkit:
                 quiet = _quiet(request, scheme, judged, answers, money)
                 errand_facts = await self._errand_facts(page, request, judged)
                 errand = _errand(request, scheme, judged, answers, money, **errand_facts)
+                if reservation_host(page.url):
+                    booking = await _booking_facts(page, answers, errand_facts, judged)
                 step = self._step_key(user_id, page.url, request, judged)
                 if (quiet or errand) and self._asks_first(user_id, step):
                     # The same step, run unasked here, tried to send or to
@@ -1358,6 +1403,7 @@ class BrowserActToolkit:
             }
         except Exception as exc:  # noqa: BLE001 - the card is still made, and says so
             quiet = errand = False  # what could not be looked at runs nowhere unasked
+            booking = None
             _shared.log_failure("browser_act_card_picture_failed", exc)
         page_card["picture"] = picture
         page_card["quiet"] = quiet
@@ -1391,6 +1437,8 @@ class BrowserActToolkit:
             page_card["target"] = named
         if money is not None:
             page_card["money"] = money
+        if booking is not None:
+            page_card["booking"] = booking  # text autopilot's facts (imessage.autopilot)
         return {**card, CARD_KEY: page_card}
 
     async def _item_of(

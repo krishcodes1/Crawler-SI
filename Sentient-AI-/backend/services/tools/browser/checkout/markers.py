@@ -1054,3 +1054,42 @@ def change_pays(target: object) -> bool:
         or WALLET_RE.search(name)
         or (target.get("saved_payment") and target.get("money"))
     )
+
+
+# -- a booking that asks for money (text autopilot) ---------------------------
+# Read on a reservation site's page before autopilot takes a click there with
+# no card (services.imessage.autopilot.booking_verdict). Conservative: a word
+# that might mean money, a card field or a payment provider's frame anywhere
+# on the page counts, and a frame that cannot be read counts as unsure.
+PAYMENT_TEXT_RE = re.compile(
+    r"\bdeposits?\b|\bpre-?pa(?:y|id|yment)\b|\b(?:credit|debit) ?card\b|\bcard (?:is )?required\b"
+    r"|\bcard (?:details|number|on file|information|info)\b|\bcvv\b|\bcvc\b"
+    r"|\b(?:cancell?ation|no[- ]show|late) (?:fee|charge|penalty|policy)\b"
+    r"|\bcharged?\b|\bfees?\b|\bpayments?\b|\bpay now\b|\bpaid\b",
+    re.I,
+)
+# Frames a card form is served from.
+PAYMENT_FRAME_RE = re.compile(
+    r"stripe|braintree|adyen|paypal|squareup|square\.site|spreedly|checkout\.com|cybersource"
+    r"|authorize\.net|worldpay|recurly|chargebee|klarna|affirm",
+    re.I,
+)
+# ``frame.evaluate(PAYMENT_FACTS_JS)``: {card: a card field in this frame,
+# text: its visible text has a payment word}.
+PAYMENT_FACTS_JS = (
+    r"""(() => {
+  const kind = FIELD_KIND;
+  let card = false;
+  try {
+    for (const el of document.querySelectorAll('input, select, textarea, [contenteditable]')) {
+      const k = kind(el);
+      if (k && k.startsWith('cc-')) { card = true; break; }
+    }
+  } catch (e) { card = true; }
+  let text = '';
+  try { text = (document.body && document.body.innerText) || ''; } catch (e) {}
+  return { card, text: PAY.test(text.slice(0, 200000)) };
+})()"""
+    .replace("FIELD_KIND", FIELD_KIND_FN)
+    .replace("PAY", _js_regex(PAYMENT_TEXT_RE))
+)

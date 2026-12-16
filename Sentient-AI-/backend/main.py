@@ -162,6 +162,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # top10:event_triggers
     await app.state.triggers.start()
+    await app.state.imessage_poller.start()
 
     # top10:permission_tiers
 
@@ -189,6 +190,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # top10:permission_tiers
 
     # top10:event_triggers
+    await app.state.imessage_poller.stop()
     await app.state.triggers.stop()
 
     # top10:flashcards_quizzes
@@ -971,6 +973,39 @@ async def wire_services(
     app.state.page_watches.on_change = app.state.triggers.enqueue_page_change
     trigger_commands.configure(
         trigger_commands.TriggerBackend(toolkit=trigger_toolkit, session_factory=session_factory)
+    )
+
+    # Text autopilot (services/imessage): new iMessages from people an
+    # iMessage trigger lists queue events (the poller reads chat.db read-only
+    # every few seconds while "Text autopilot" and "Event triggers" are on);
+    # the trigger sweeper runs them on the errand runner's twin with the
+    # autopilot budgets. The runner is wired only when the unattended one is.
+    from services.capabilities.text_autopilot import KEY as TEXT_AUTOPILOT
+    from services.imessage import autopilot as text_autopilot
+    from services.imessage.poller import IMessagePoller
+    from services.notifications.sweeper import capability_gate as _autopilot_gate
+
+    async def _autopilot_settings() -> dict[str, Any]:
+        return await installation.capability_settings(TEXT_AUTOPILOT)
+
+    autopilot_on = _autopilot_gate(installation, TEXT_AUTOPILOT)
+    unattended_runner = getattr(app.state, "unattended_runner", None)
+    text_autopilot.configure(
+        # ponytail: the errand ledger (origin "errand:") also counts these
+        # runs, so autopilot spend shares the errands' 24-hour sum; a ledger
+        # partition of its own if both are used heavily.
+        runner=unattended_runner.errand_runner(_autopilot_settings)
+        if unattended_runner is not None
+        else None,
+        enabled=autopilot_on,
+        session_factory=session_factory,
+    )
+
+    async def _poll_imessages() -> bool:
+        return await autopilot_on() and await _triggers_enabled()
+
+    app.state.imessage_poller = IMessagePoller(
+        session_factory, triggers=app.state.triggers, enabled=_poll_imessages
     )
 
     # top10:permission_tiers

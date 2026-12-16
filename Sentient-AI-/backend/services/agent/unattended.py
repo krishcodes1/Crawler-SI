@@ -55,6 +55,8 @@ from urllib.parse import unquote_plus, urlsplit
 
 UNATTENDED_TASK_PREFIX = "unattended:"
 ERRAND_ORIGIN_PREFIX = "errand:"
+# A text autopilot run (services.imessage.autopilot): an errand-style run.
+AUTOPILOT_ORIGIN_PREFIX = "errand:autopilot:"
 # A team worker's or checker's fence (services/agent/team/fence.py).
 TEAM_ORIGIN_PREFIX = "team:"
 
@@ -215,6 +217,8 @@ class UnattendedRun:
     def card_note(self) -> str:
         """The risk note on every card this turn parks: who suggested it,
         and that nothing has happened yet."""
+        if self.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
+            return f"Text autopilot: {self.label}. Nothing has been booked or sent yet."
         if self.errand:
             return f"Errand: {self.label}. Nothing has been paid yet."
         kind = "trigger" if self.origin.startswith("trigger:") else "scheduled task"
@@ -224,6 +228,10 @@ class UnattendedRun:
         )
 
     def system_block(self) -> str:
+        if self.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
+            from services.imessage.autopilot import SYSTEM_PROMPT
+
+            return SYSTEM_PROMPT
         return ERRAND_SYSTEM_PROMPT if self.errand else UNATTENDED_SYSTEM_PROMPT
 
 
@@ -260,6 +268,12 @@ def fence_refusal(
             else "do what you picked when you set it up"
         )
         return f"This {_kind(run)} can't {plain_action(canonical)}. It can only {given}."
+    if run.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
+        from services.imessage.autopilot import site_refusal
+
+        refused = site_refusal(canonical, arguments)
+        if refused is not None:
+            return refused
     if run.errand and canonical == _ERRAND_READ:
         if _action(arguments) == "click":
             return ERRAND_READ_CLICK_REFUSAL
@@ -336,7 +350,13 @@ def card_refusal(run: UnattendedRun, canonical: str) -> Optional[str]:
     """Why a call this run reached the card path with may not park a card,
     or None: an errand step its errand rule did not cover is refused in the
     run (``ERRAND_STEP_REFUSAL``), since an errand's one card is its
-    payment."""
+    payment. A text autopilot run parks a card for such a step instead (the
+    booking, when it asks for payment), and refuses what its rules say
+    (services.imessage.autopilot.card_refusal)."""
+    if run.origin.startswith(AUTOPILOT_ORIGIN_PREFIX):
+        from services.imessage.autopilot import card_refusal as autopilot_refusal
+
+        return autopilot_refusal(canonical)
     return ERRAND_STEP_REFUSAL if takes_steps(run, canonical) else None
 
 

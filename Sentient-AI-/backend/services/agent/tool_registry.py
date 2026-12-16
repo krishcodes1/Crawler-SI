@@ -1775,6 +1775,39 @@ register_default_policies(
 )
 register_core_tools("skills.read")
 
+# Text autopilot (capability "text_autopilot", services/imessage/autopilot.py):
+# imessage.reply texts back the one person whose text started the run, in
+# the same chat. A WRITE behind a card every time; only the autopilot's own
+# rule runs it unasked (services.imessage.autopilot.uncarded), and the
+# toolkit pins the recipient in code (services/tools/imessage.py).
+from services.tools.imessage import IMESSAGE_RULE_POLICY, IMessageToolkit  # noqa: E402
+
+CONNECTOR_CATALOG["imessage"] = [
+    ToolSpec(
+        "reply",
+        "Text back the person whose iMessage started this run, in the same chat: to confirm "
+        "a booking or ask one missing detail. Short plain text, no links. Only in a text "
+        "autopilot run.",
+        ActionCategory.WRITE,
+        _schema(
+            text={"type": "string", "description": "The text (max 320 chars)", "required": True},
+            to={"type": "string", "description": "Optional: the person who texted (no one else)"},
+        ),
+        always_confirm=True,
+    ),
+]
+BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "imessage")
+_BUILTIN_STANCE["imessage"] = "user_confirm"
+register_default_policies(
+    {
+        ("imessage", ActionCategory.READ): PermissionTier.HARD_BLOCKED,
+        ("imessage", ActionCategory.WRITE): PermissionTier.USER_CONFIRM,
+        ("imessage", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
+        ("imessage", ActionCategory.EXECUTE): PermissionTier.HARD_BLOCKED,
+        ("imessage", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
+    }
+)
+
 # Built-ins the prompt's playbooks rely on, offered ahead of the rest when
 # the tool array is over its cap (build_tools sets Tool.starter). Connector
 # starters come from their ToolSpec.starter instead. The browser, desktop
@@ -2932,6 +2965,7 @@ class ConnectorToolExecutor:
         watch = watch_toolkit or WatchToolkit(session_factory)
         self._watch = watch
         skills = SkillToolkit(session_factory)
+        self._imessage = IMessageToolkit(session_factory)
         system = system_toolkit or SystemToolkit()
         desktop = desktop_toolkit or DesktopToolkit()
         # Never a real backend by default: main.py hands in the toolkit built
@@ -3130,6 +3164,15 @@ class ConnectorToolExecutor:
                 lambda a, p, uid, ok: skills.execute(a, p, uid),
                 frozenset({read}),
             ),
+            # A text back runs only with approved=True: after its card, or
+            # the text autopilot's own rule (the toolkit checks the recipient).
+            "imessage": _Builtin(
+                "Messages",
+                lambda a, p, uid, ok: self._imessage.execute(a, p, uid, approved=ok),
+                frozenset({write}),
+                confirm=frozenset({write}),
+                confirm_note="texts someone back",
+            ),
         }
         # Returns the owner's capability report by key. Unwired, the
         # registry defaults apply (see _gate_refusal), so an off-by-default
@@ -3304,6 +3347,8 @@ class ConnectorToolExecutor:
         if key is not None and key[0] == "triggers":
             # The whole rule, from the bound arguments (the account's label).
             return self._triggers.describe(key[1], params, user_id)
+        if key == ("imessage", "reply"):
+            return self._imessage.describe(params, user_id)
 
         # top10:permission_tiers
 
@@ -3350,6 +3395,9 @@ class ConnectorToolExecutor:
             return self._act.bind(arguments, user_id=user_id)
         if key == _MEMORY_REMEMBER:
             return self._memory.card_arguments(_without_confirmation(arguments))
+        if key == ("imessage", "reply"):
+            # The recipient and trigger, from the run (never the model).
+            return self._imessage.bind(_without_confirmation(arguments), user_id)
         # top10:secret_pii_redaction
 
         # top10:file_extraction
@@ -3562,6 +3610,13 @@ class ConnectorToolExecutor:
         # top10:event_triggers
         if key is not None and key[0] == "triggers":
             return self._triggers_precheck(key[1], params, user_id)
+        if key == ("imessage", "reply"):
+            refusal = self._imessage.precheck(params, user_id)
+            if refusal is None:
+                return None
+            return PrecheckRefusal(
+                reason=str(refusal["error"]), policy=IMESSAGE_RULE_POLICY, result=refusal, rule=str(refusal["rule"])
+            )
 
         # top10:permission_tiers
 

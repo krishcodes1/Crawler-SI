@@ -158,6 +158,8 @@ _LENGTH_ONLY_ARGUMENTS: dict[tuple[str, str], frozenset[str]] = {
     # Security wave (S10): the card's file facts (its name) are kept in the
     # card row, not in the append-only log.
     ("security", "upload_to_virustotal"): frozenset({"_upload"}),
+    # Text autopilot: a text back and its recipient (the log keeps lengths).
+    ("imessage", "reply"): frozenset({"text", "to", "_reply"}),
 
 }
 

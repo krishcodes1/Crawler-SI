@@ -877,6 +877,7 @@ TRIGGER_EVENTS = {
     "calendar.starting_soon": "an event is about to start",
     "files.new_in_folder": "a new file lands in a folder",
     "page.changed": "a watched page changes",
+    "imessage.received": "someone you listed texts you",
 }
 
 
@@ -1856,6 +1857,7 @@ _FAMILY_APPS: dict[str, str] = {
     "triggers": "your triggers",
     "reminders": "your reminders",
     "tutor": "tutor mode",
+    "imessage": "Messages",
     "video": "video transcripts",
     "tools": "Crawler",
     "security": "Crawler's safety checks",
@@ -2114,6 +2116,11 @@ _TOOLS: dict[str, _Entry] = {
     "video.transcript": _Entry("get a video's transcript"),
     "video.list": _Entry("list your saved transcripts"),
     "tools.find": _Entry("look up what I can do"),
+    "imessage.reply": _Entry(
+        "text back the person who texted you",
+        lambda a: f'Text back: "{a.text("text")}"' if a.text("text") else "Text back the person who texted you",
+        labels={"text": "Text", "to": "To"},
+    ),
     # Security wave (security10): the safety checks' own actions (S3, S10).
     # An upload card's sentence comes from the file reputation toolkit's
     # describer (it names the file and what VirusTotal does with it).

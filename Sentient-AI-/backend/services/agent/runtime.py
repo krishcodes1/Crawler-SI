@@ -95,6 +95,7 @@ from services.agent.taint import TaintTracker, plain_place, read_place
 from services.tools.memory import READ_FROM_KEY as MEMORY_READ_FROM_KEY
 from services.agent import turn_context
 from services.agent.unattended import (
+    AUTOPILOT_ORIGIN_PREFIX,
     BUDGET_STOP_REPLY,
     ERRAND_STEP_POLICY,
     SEED_CLOSING_LINE,
@@ -5362,6 +5363,13 @@ class AgentRuntime:
                             else canonical_tool_name(tc.name) == SITE_TOOL
                             and (may_run_errand if errands else may_run_site)(tc.arguments)
                         )
+                    ) or (
+                        # a text autopilot run's reply and booking click may
+                        # run unasked below, so the checks judge them as such
+                        permission == "requires_approval"
+                        and unattended is not None
+                        and unattended.origin.startswith(AUTOPILOT_ORIGIN_PREFIX)
+                        and canonical_tool_name(tc.name) in ("imessage.reply", SITE_TOOL)
                     )
                     checks = await self._call_checks.run(self._call_facts(
                         stage="turn", tool_name=tc.name, arguments=tc.arguments, user_id=user_id,
@@ -5447,6 +5455,27 @@ class AgentRuntime:
                         await self._log_call_check_escalated(user_id, tc, checks)
                     if weekly is not None:
                         permission = "approved"
+                # Text autopilot (services/imessage/autopilot.py): a free
+                # booking's click on a reservation site and a text back to the
+                # person who texted run with no card while the owner's "Book
+                # without asking" is on; never once a result was flagged or a
+                # check asked for a card.
+                if (
+                    weekly is None
+                    and permission == "requires_approval"
+                    and unattended is not None
+                    and unattended.origin.startswith(AUTOPILOT_ORIGIN_PREFIX)
+                    and not escalated_auto_run
+                    and not checks.escalated
+                    and not consent.suspended
+                ):
+                    from services.imessage.autopilot import uncarded as autopilot_uncarded
+
+                    unasked = await autopilot_uncarded(
+                        unattended, canonical_tool_name(tc.name), tc.arguments, prebound
+                    )
+                    if unasked is not None:
+                        weekly, permission = _WeeklyRun(approval=None, arguments=unasked), "approved"
 
                 if permission == "requires_approval":
                     # Stop boundary again: the checks above can wait on the

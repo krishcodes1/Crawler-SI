@@ -45,6 +45,14 @@ function renderAt(path: string) {
 }
 
 describe("SetupGate", () => {
+  it("leaves the desktop buddy window (/buddy) alone", async () => {
+    vi.mocked(getSetupStatus).mockResolvedValue(status(true, false));
+    renderAt("/buddy");
+    // No activity API in this mock: the buddy reads as "not answering yet".
+    expect(await screen.findByText("Crawler is starting…", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Create the owner account" })).not.toBeInTheDocument();
+  });
+
   it.each(["/", "/login", "/settings"])("sends %s to /setup while the server needs setup", async (path) => {
     vi.mocked(getSetupStatus).mockResolvedValue(status(true, false));
     renderAt(path);

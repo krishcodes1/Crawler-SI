@@ -32,7 +32,7 @@ LABEL_MAX = 60
 # How long the buddy reads "paused" after the owner pressed Stop.
 STOP_SHOWS_FOR = timedelta(minutes=2)
 IDLE_HEADLINE = "Nothing to do. Ask me anything."
-STOPPED_HEADLINE = "Stopped. Send me a message to start again."
+STOPPED_HEADLINE = "Stopped, as you asked"
 
 def _now() -> datetime:
     """The clock (a test seam)."""

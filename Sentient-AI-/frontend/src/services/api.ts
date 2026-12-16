@@ -56,6 +56,7 @@ import type {
   ProviderChoice,
   VaultItemView,
   VaultItems,
+  ActivityNow,
 } from "@/types";
 // Every request below, the raw fetches included, names this browser in
 // X-Crawler-Device, so an app allowed for a week from here applies only to
@@ -629,6 +630,23 @@ export async function streamMessage(
       "The response stream was interrupted — the reply may not have been saved. Reload to see the saved conversation.",
     );
   }
+}
+
+/**
+ * What Crawler is doing right now, for the buddy window and the status chip,
+ * which poll it. Unlike `request`, a 401 never redirects to /login: the
+ * buddy is a small always-on-top window that shows "Sign in to Crawler"
+ * instead. No token answers 401 without a request.
+ */
+export async function getActivityNow(): Promise<ActivityNow> {
+  await ensureFreshToken();
+  const token = localStorage.getItem("auth_token");
+  if (!token) throw new ApiError("Not signed in", 401);
+  const response = await fetch(`${API_BASE}/activity/now`, {
+    headers: { Authorization: `Bearer ${token}`, ...deviceHeader() },
+  });
+  if (!response.ok) throw new ApiError(`Request failed: ${response.statusText}`, response.status);
+  return response.json();
 }
 
 export async function getPendingApprovals(): Promise<PendingApproval[]> {

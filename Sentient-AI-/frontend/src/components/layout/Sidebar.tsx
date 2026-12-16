@@ -1,6 +1,6 @@
 /**
- * Navigation sidebar: the brand, the nav links, the theme toggle, and the signed-in user with a
- * sign-out button.
+ * Navigation sidebar: the brand, what Crawler is doing right now (StatusChip), the nav links, the
+ * theme toggle, and the signed-in user with a sign-out button.
  *
  * Why it exists: It becomes a focus-trapped dialog only while it overlays the page, and only an
  * actual 401/403 from getMe signs the user out; Layout renders it in both modes.
@@ -27,6 +27,7 @@ import type { User } from "@/types";
 import { getMe, logout } from "@/services/api";
 import Brand, { Wordmark } from "@/components/Brand";
 import ThemeToggle from "@/components/ThemeToggle";
+import { StatusChip } from "@/components/CrawlerStatus";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 
 // What most people need, in the order they need it. Chat is the home page.
@@ -214,8 +215,13 @@ export default function Sidebar({
         </button>
       </div>
 
+      {/* What Crawler is doing right now; opens the details. */}
+      <div className="mt-4">
+        <StatusChip />
+      </div>
+
       {/* Nav */}
-      <nav aria-label="Main navigation" className="mt-5 flex flex-col gap-1">
+      <nav aria-label="Main navigation" className="mt-4 flex flex-col gap-1">
         {navItems.map((item) => (
           <NavItemLink key={item.to} item={item} />
         ))}

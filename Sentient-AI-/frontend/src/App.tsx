@@ -29,6 +29,8 @@ const AutomationsPage = lazy(() => import("./pages/Automations"));
 const SkillsPage = lazy(() => import("./pages/Skills"));
 // Seen once per install, so it never belongs in the main bundle.
 const Setup = lazy(() => import("./pages/Setup"));
+// The desktop app's always-on-top buddy window (and its hover card).
+const Buddy = lazy(() => import("./pages/Buddy"));
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = localStorage.getItem("auth_token");
@@ -94,6 +96,15 @@ function SetupGate({ children }: { children: React.ReactNode }) {
 }
 
 export default function App() {
+  // The buddy is its own tiny window: no setup gate, no sign-in redirect,
+  // no spinner on its transparent background.
+  if (useLocation().pathname === "/buddy") {
+    return (
+      <Suspense fallback={null}>
+        <Buddy />
+      </Suspense>
+    );
+  }
   return (
     <Suspense fallback={<RouteFallback />}>
       <SetupGate>

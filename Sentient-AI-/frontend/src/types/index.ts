@@ -1488,3 +1488,27 @@ export interface Skill {
   created_at: string;
   updated_at: string;
 }
+
+// What Crawler is doing right now (GET /activity/now): the desktop buddy and
+// the sidebar's status chip.
+export type ActivityState =
+  | "working"
+  | "waiting_for_you"
+  | "watching"
+  | "idle"
+  | "paused"
+  | "off";
+
+export interface ActivityWatch {
+  text: string;
+  every: string;
+  next_at: string | null;
+}
+
+export interface ActivityNow {
+  state: ActivityState;
+  headline: string;
+  pending_approvals: number;
+  watching: ActivityWatch[];
+  recent: { at: string; text: string }[];
+}

@@ -67,7 +67,13 @@ def test_ordinary_sites_are_not_sensitive(host):
 
 
 def test_web_mail_chat_and_social_sites_send_as_the_owner():
-    for host in ("mail.google.com", "web.telegram.org", "app.slack.com", "x.com", "www.facebook.com"):
+    for host in (
+        "mail.google.com",
+        "web.telegram.org",
+        "app.slack.com",
+        "x.com",
+        "www.facebook.com",
+    ):
         assert sends_as_owner(host), host
     for host in ("www.amazon.com", "localhost", None):
         assert not sends_as_owner(host), host

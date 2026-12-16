@@ -132,6 +132,7 @@ def test_the_capability_is_a_mac_only_switch_off_by_default():
     assert cap.default_enabled is False and cap.risk == "high"
     assert cap.tools == () and cap.requires == ("computer_control",)
     assert capabilities.settings_defaults("my_browser") == {"browser": "default"}
+
     def ctx(**kw):
         return ReportContext(telegram_configured=False, browser_installed=False, **kw)
 
@@ -143,7 +144,10 @@ def test_the_capability_is_a_mac_only_switch_off_by_default():
 
 @pytest.mark.asyncio
 async def test_the_picker_lists_installed_browsers_for_the_owner_only(
-    client, owner, guest, monkeypatch  # noqa: F811
+    client,
+    owner,
+    guest,
+    monkeypatch,  # noqa: F811
 ):
     headers, _ = owner
     monkeypatch.setattr(my_browser, "installed", lambda: [my_browser.by_key("arc")])

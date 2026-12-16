@@ -46,6 +46,18 @@ While the owner has any approval card waiting, no input goes into the Telegram
 or Slack app, nor into a window titled like Telegram Web or Slack (rule
 ``approval_waiting``, services.agent.approval_chats): an Approve tap there is
 the owner's. The cards are looked up when an act runs, not before its card.
+
+Browser mode ("Use my browser", services/capabilities/my_browser.py): when the
+executor names the owner's chosen browser (``browser``) and the outlined app is
+that browser, the outline is the page only (``build_web_outline``: controls,
+headings, prices and short text near controls, capped at WEB_MAX_CHARS), the
+page settles before it is read, and the snapshot keeps the active tab's
+address and the page's money lines. ``open_url`` opens a page there in a new
+tab. ``bind`` adds what the runtime's policy reads (``web``: the browser, the
+host, and for a step that places an order the checkout facts: total and item
+lines read from the page). An act there refuses when the tab moved to another
+site since the outline (rule ``page_changed``), and an approved order step
+refuses when the page's total changed since the card (rule ``order_changed``).
 """
 
 from __future__ import annotations
@@ -64,7 +76,10 @@ import structlog
 
 from services.agent import approval_chats
 from services.agent import cancel as agent_cancel
+from services.tools.browser.checkout import markers
+from services.tools.browser.checkout.amounts import fmt_usd, usd
 from services.tools.computer import keys as keymod
+from services.tools.computer import my_browser as web
 from services.tools.computer import rules
 from services.tools.computer.backend import (
     AppNotFoundError,
@@ -83,8 +98,12 @@ from services.tools.computer.outline import (
     DEFAULT_MAX_CHARS,
     MAX_CHARS_LIMIT,
     MIN_MAX_CHARS,
+    WEB_MAX_CHARS,
     build_outline,
+    build_web_outline,
     clean_text,
+    page_texts,
+    web_area,
 )
 
 logger = structlog.get_logger(__name__)
@@ -147,6 +166,7 @@ ACT_ACTIONS: tuple[str, ...] = (
     "scroll",
     "open_app",
     "focus_window",
+    "open_url",
 )
 _OBSERVE_PARAMS = frozenset({"action", "app", "max_chars", "for_model_image"})
 _ACT_PARAMS: dict[str, frozenset[str]] = {
@@ -157,8 +177,19 @@ _ACT_PARAMS: dict[str, frozenset[str]] = {
     "scroll": frozenset({"action", "direction"}),
     "open_app": frozenset({"action", "app"}),
     "focus_window": frozenset({"action", "app", "index"}),
+    "open_url": frozenset({"action", "url"}),
 }
 _APP_ACTIONS = frozenset({"open_app", "focus_window"})
+# Acts that need no outline first: they bring an app (or a page) forward.
+_OPENS = _APP_ACTIONS | {"open_url"}
+# Browser mode: how long a page may take to settle after an act.
+WEB_SETTLE_MAX_S = 3.0
+# Reads of a page before its outline, waiting for it to stop changing.
+WEB_STABLE_READS = 3
+_MY_BROWSER_OFF = (
+    "open_url works only with 'Use my browser' on (Settings, under Permissions). "
+    "Use the browser tools for this page instead."
+)
 _REF = re.compile(r"d[1-9]\d{0,8}")
 # An app's name, not a path, URL or command-line flag.
 _APP_NAME = re.compile(r"(?![.\-])[\w .&'()+,!\-]{1,100}")
@@ -240,6 +271,11 @@ class _Snapshot:
     window_title: str
     refs: Mapping[str, Node]
     outline: str = ""
+    # Browser mode: the owner's browser (its app name), the active tab's
+    # address when it could be read, and the page's money lines.
+    browser: str = ""
+    url: str = ""
+    money: tuple[str, ...] = ()
 
 
 @dataclass
@@ -263,6 +299,7 @@ class _Request:
     direction: str = ""
     app: str = ""
     index: int = 0
+    url: str = ""
 
 
 def _error(message: str, **extra: Any) -> dict[str, Any]:
@@ -366,6 +403,11 @@ def _parse_act(params: Mapping[str, Any]) -> _Request:
         if direction not in ("up", "down"):
             raise _Failed("scroll needs direction 'up' or 'down'.")
         return _Request(action, direction=str(direction))
+    if action == "open_url":
+        try:
+            return _Request(action, url=web.check_url(params.get("url")))
+        except ValueError as exc:
+            raise _Failed(str(exc))
     app = _app_arg(params.get("app"), "app")
     index = params.get("index", 0) if action == "focus_window" else 0
     if not _is_int(index) or not 0 <= index <= MAX_WINDOW_INDEX:
@@ -456,6 +498,9 @@ def _facts(request: _Request, app: Optional[str], *, with_role: bool) -> str:
         return f"scroll {request.direction}{where}"
     if action == "open_app":
         return f"open {_label(request.app)}"
+    if action == "open_url":
+        where = f" in {_label(request.app)}" if request.app else " in your browser"
+        return f"open {web.host_of(request.url) or 'a web page'}{where}, in a new tab"
     # index 0 is the app's front window, so index 1 is its 2nd window.
     if request.index:
         return f"switch to the {_ordinal(request.index + 1)} window of {_label(request.app)}"
@@ -525,6 +570,116 @@ def _bound_screen(card: Any) -> Optional[tuple[str, str]]:
     return app, outline
 
 
+def _page_roots(nodes: list[Node]) -> list[Node]:
+    """The page inside a browser window, or the window when it shows none."""
+    area = web_area(nodes)
+    return [area] if area is not None else nodes
+
+
+_ENTER_KEYS = frozenset({"enter", "return"})
+
+
+def _places_order(params: Mapping[str, Any], node: Optional[Node], snapshot: _Snapshot) -> str:
+    """The words of a step on a page in the owner's browser that places an
+    order, pays or subscribes ("Place your order"), or "" for any other
+    step. A button (or any control but a plain link) by its own words
+    (``markers.PURCHASE_RE``; adding to a cart never); a link only when its
+    words order by themselves (``markers.link_orders``) and the page shows
+    an order total; Enter (a key, or a line break typed) while the page
+    shows an order total and a control worded like an order."""
+    action = params.get("action")
+    total = web.order_total(snapshot.money) is not None
+    if action in ("click", "double_click") and node is not None:
+        words = clean_text(node.name, 200)
+        if not words or markers.adds_to_cart(words):
+            return ""
+        if _role_of(node) == "link":
+            return words if total and markers.link_orders(words) else ""
+        return words if markers.PURCHASE_RE.search(words) else ""
+    enter = (action == "key" and str(params.get("keys", "")).strip().lower() in _ENTER_KEYS) or (
+        action == "type" and "\n" in str(params.get("text", ""))
+    )
+    if not enter or not total:
+        return ""
+    for other in snapshot.refs.values():
+        words = clean_text(other.name, 200)
+        if words and _role_of(other) != "link" and markers.PURCHASE_RE.search(words):
+            return words
+    return ""
+
+
+def _web_facts(
+    params: Mapping[str, Any],
+    snapshot: Optional[_Snapshot],
+    node: Optional[Node],
+    browser: Optional[str],
+) -> Optional[dict[str, Any]]:
+    """What a card (or the runtime's no-card policy) knows of a step in the
+    owner's chosen *browser*: the browser, the site's host and address, the
+    tab's title, and for a step that places an order the checkout facts
+    read from the page (``checkout``: its words, the total, the item lines,
+    whether the page shows any price, and a random id that pairs the
+    purchase rows). None when the step is not in that browser."""
+    spec = web.by_app(browser) if browser else None
+    if spec is None:
+        return None
+    action = params.get("action")
+    if action == "open_url":
+        url = params.get("url")
+        url = url.strip() if isinstance(url, str) else ""
+        return {
+            "browser": spec.app,
+            "label": spec.label,
+            "url": url[:300],
+            "host": web.host_of(url),
+        }
+    if action in _APP_ACTIONS:
+        app = params.get("app")
+        if isinstance(app, str) and rules.same_app(app, spec.app):
+            return {"browser": spec.app, "label": spec.label}
+        return None
+    if snapshot is None or not snapshot.browser or not rules.same_app(snapshot.app, spec.app):
+        return None
+    facts: dict[str, Any] = {
+        "browser": spec.app,
+        "label": spec.label,
+        "url": snapshot.url[:300],
+        "host": web.host_of(snapshot.url),
+        "title": clean_text(snapshot.window_title, 120),
+    }
+    words = _places_order(params, node, snapshot)
+    if words:
+        total = web.order_total(snapshot.money)
+        amount = usd(total)
+        shown = ""
+        if total is not None:
+            shown = (
+                f"${fmt_usd(amount)}" if amount is not None else f"{total.amount} {total.currency}"
+            )
+        facts["checkout"] = {
+            "id": secrets.token_hex(8),
+            "words": words[:120],
+            "total": shown,
+            "amount_usd": fmt_usd(amount) if amount is not None else None,
+            "items": web.order_items(snapshot.money),
+            "priced": any(markers.MONEY_RE.search(line) for line in snapshot.money),
+        }
+    return facts
+
+
+def _checkout_sentence(page: Mapping[str, Any], checkout: Mapping[str, Any]) -> str:
+    """The first words of an order step's card: where, the total and the
+    item lines, as the page showed them."""
+    where = f"on {page.get('host')} " if page.get("host") else ""
+    label = page.get("label") or "your browser"
+    total = checkout.get("total")
+    if not total:
+        return f"Place this order {where}in {label}. No order total was shown on the page."
+    items = [str(i) for i in checkout.get("items") or [] if isinstance(i, str)]
+    listed = f" ({'; '.join(items)})" if items else ""
+    return f"Place this order {where}in {label}: total {total}{listed}."
+
+
 class ComputerToolkit:
     """desktop.observe / desktop.act over one ComputerBackend.
 
@@ -564,8 +719,12 @@ class ComputerToolkit:
         *,
         user_id: str,
         approved: bool = False,
+        browser: Optional[str] = None,
     ) -> dict[str, Any]:
         """Run ``desktop.observe`` or ``desktop.act``. Never raises.
+
+        ``browser`` is the owner's chosen browser (its app name) while "Use my
+        browser" is on for this owner, from the executor; None otherwise.
 
         ``approved`` means the act comes from an approval card the owner
         accepted (the executor's own flag, never the model's), or from a
@@ -580,7 +739,7 @@ class ComputerToolkit:
             self._pending_approvals, user_id
         )
         return await asyncio.to_thread(
-            self._execute, action_family, params, user_id, approved, waiting
+            self._execute, action_family, params, user_id, approved, waiting, browser
         )
 
     def describe(
@@ -620,14 +779,26 @@ class ComputerToolkit:
                 snapshot = None
         if request.ref is not None and snapshot is not None:
             request = dataclasses.replace(request, node=snapshot.refs.get(request.ref))
+        page = card.get("web") if isinstance(card, Mapping) else None
+        if request.action == "open_url" and isinstance(page, Mapping):
+            request = dataclasses.replace(request, app=str(page.get("browser") or ""))
         text = _facts(request, app, with_role=False)
         text = text[:1].upper() + text[1:]
+        checkout = page.get("checkout") if isinstance(page, Mapping) else None
+        if isinstance(page, Mapping) and isinstance(checkout, Mapping):
+            text = f"{_checkout_sentence(page, checkout)} {text}."
         if request.action == "type" and not (request.ref is not None and request.node is None):
             # The words to be typed are the card's details below it, whole.
             text += ". The full text is below."
         return text
 
-    def bind(self, params: Optional[Mapping[str, Any]], *, user_id: str) -> dict[str, Any]:
+    def bind(
+        self,
+        params: Optional[Mapping[str, Any]],
+        *,
+        user_id: str,
+        browser: Optional[str] = None,
+    ) -> dict[str, Any]:
         """*params* as a desktop.act approval card stores them: with the
         screen the card is made from under ``CARD_KEY`` (the app and the id
         of *user_id*'s latest outline, both empty when there is none),
@@ -635,7 +806,11 @@ class ComputerToolkit:
         when the call is parked; the approved act then runs only on that
         screen. A ref that the outline holds adds its element's role and
         name (``target``), which say whether a weekly app approval covers a
-        click on it (services.agent.app_approvals). Calls no backend."""
+        click on it (services.agent.app_approvals). In the owner's chosen
+        *browser* ("Use my browser") it adds ``web``: the browser, the page's
+        host and address, and for a step that places an order the checkout
+        facts read from the page (``_checkout_facts``), for the runtime's
+        policy (services.agent.my_browser). Calls no backend."""
         params = dict(params or {})
         snapshot = self._snapshot(user_id)
         screen: dict[str, Any] = {
@@ -649,6 +824,9 @@ class ComputerToolkit:
                 "role": clean_text(node.role, 40),
                 "name": clean_text(node.name, 200),
             }
+        page = _web_facts(params, snapshot, node, browser)
+        if page is not None:
+            screen["web"] = page
         return {**params, CARD_KEY: screen}
 
     def precheck(
@@ -715,7 +893,13 @@ class ComputerToolkit:
     # ── dispatch ────────────────────────────────────────────────────────
 
     def _execute(
-        self, family: str, params: Any, user_id: str, approved: bool, waiting: bool = False
+        self,
+        family: str,
+        params: Any,
+        user_id: str,
+        approved: bool,
+        waiting: bool = False,
+        browser: Optional[str] = None,
     ) -> dict[str, Any]:
         if family not in ("observe", "act"):
             return _error(f"Unknown desktop tool '{clean_text(family, 40)}'.")
@@ -733,8 +917,10 @@ class ComputerToolkit:
         try:
             with self._op_lock:
                 if family == "observe":
-                    return self._observe(params, user_id)
-                return self._act(params, user_id, approved=approved, card=card, waiting=waiting)
+                    return self._observe(params, user_id, browser)
+                return self._act(
+                    params, user_id, approved=approved, card=card, waiting=waiting, browser=browser
+                )
         except _Refused as refusal:
             logger.info(
                 "computer_refused",
@@ -818,7 +1004,9 @@ class ComputerToolkit:
 
     # ── observe ─────────────────────────────────────────────────────────
 
-    def _observe(self, params: dict[str, Any], user_id: str) -> dict[str, Any]:
+    def _observe(
+        self, params: dict[str, Any], user_id: str, browser: Optional[str] = None
+    ) -> dict[str, Any]:
         _check_keys(params, _OBSERVE_PARAMS, "desktop.observe")
         action = params.get("action")
         if action not in OBSERVE_ACTIONS:
@@ -836,7 +1024,7 @@ class ComputerToolkit:
             return self._apps()
         if action == "windows":
             return self._windows(app)
-        result = self._outline(user_id, app=app, max_chars=max_chars)
+        result = self._outline(user_id, app=app, max_chars=max_chars, browser=browser)
         if for_image:
             self._attach_image(result)
         return result
@@ -910,6 +1098,7 @@ class ComputerToolkit:
         app: Optional[str],
         max_chars: int,
         read: Optional[tuple[str, str, list[Node]]] = None,
+        browser: Optional[str] = None,
     ) -> dict[str, Any]:
         """Outline *app* (the frontmost app when None) and make its refs the
         user's current ones. The old refs are dropped first, so a failure
@@ -943,6 +1132,17 @@ class ComputerToolkit:
             raise _Refused(
                 "secret_app",
                 f"{secret} holds passwords, so Crawler does not read its windows. {_OWNER_STEP}",
+            )
+        spec = web.by_app(browser) if browser and rules.same_app(target, browser) else None
+        if spec is not None:
+            return self._web_outline(
+                state,
+                spec,
+                target,
+                (front_app, front_title),
+                nodes if read is not None and app is None else [],
+                max_chars=max_chars,
+                ref_start=ref_start,
             )
         if read is None or app is not None:
             nodes = self._read_tree(target)
@@ -1006,6 +1206,106 @@ class ComputerToolkit:
             result["note"] = " ".join(notes)
         return result
 
+    def _web_outline(
+        self,
+        state: _UserState,
+        spec: web.Browser,
+        target: str,
+        front: tuple[str, str],
+        nodes: list[Node],
+        *,
+        max_chars: int,
+        ref_start: int,
+    ) -> dict[str, Any]:
+        """The outline of the page in the owner's browser (browser mode): the
+        page only, small (``build_web_outline``), read once it stopped
+        changing, with the active tab's address. The browser's own toolbars,
+        tabs and menus are left out: open_url opens a page."""
+        front_app, front_title = front
+        if spec.chromium:
+            self._enable_web(target)
+        if not nodes or web_area(nodes) is None:
+            nodes = self._stable_tree(target)
+        nodes, modal = _modal_first(nodes)
+        area = web_area(nodes)
+        if rules.same_app(target, front_app):
+            title = front_title
+        else:
+            title = nodes[0].name if nodes else ""
+        roots = [n for n in (modal, area) if n is not None] or nodes[:1]
+        out = build_web_outline(roots, max_chars=min(max_chars, WEB_MAX_CHARS), ref_start=ref_start)
+        tab = web.active_tab(spec)
+        url = tab[0] if tab else ""
+        money = tuple(web.money_lines(page_texts([area] if area is not None else nodes)))
+        with self._state_lock:
+            state.next_ref = out.next_ref
+            state.snapshot = _Snapshot(
+                app=target,
+                window_title=title,
+                refs=dict(out.refs),
+                outline=secrets.token_hex(6),
+                browser=spec.app,
+                url=url,
+                money=money,
+            )
+        notes = [
+            f"The page in {spec.label} (your browser). open_url opens another page in a new tab."
+        ]
+        if modal is not None:
+            notes.append(
+                f"A {_role_of(modal)} is open over the page and is listed first: deal with it first."
+            )
+        if out.truncated:
+            notes.append("More of the page is below: scroll down, then read the fresh outline.")
+        if area is None:
+            notes.append(f"{spec.label} shows no web page here yet: observe again in a moment.")
+        if not url:
+            notes.append(
+                f"Crawler could not read this tab's address: macOS asks the owner once to let "
+                f"Crawler control {spec.label} (System Settings, Privacy & Security, Automation). "
+                "Until then every step here waits for the owner's OK."
+            )
+        return {
+            "ok": True,
+            "frontmost_app": _label(front_app),
+            "app": _label(target),
+            "window_title": clean_text(title, 120),
+            "browser": spec.label,
+            "url": clean_text(url, 300),
+            "outline": list(out.lines),
+            "refs": len(out.refs),
+            "truncated": out.truncated,
+            "secure_fields_redacted": out.secure_fields_redacted,
+            "note": " ".join(notes),
+        }
+
+    def _enable_web(self, app: str) -> None:
+        """Ask a Chromium browser to show its pages to Accessibility (the
+        backend does it once per process); a backend without it is left be."""
+        enable = getattr(self._backend, "enable_web_access", None)
+        if not callable(enable):
+            return
+        try:
+            enable(app)
+        except Exception as exc:
+            _log_failure("computer_web_access_failed", exc)
+
+    def _stable_tree(self, app: str) -> list[Node]:
+        """*app*'s window, read until its page stops changing (two reads in a
+        row alike, at most WEB_STABLE_READS), so refs are not handed out for
+        a page that is still drawing itself."""
+        previous: Optional[tuple[tuple[str, str, bool], ...]] = None
+        nodes: list[Node] = []
+        for reads in range(WEB_STABLE_READS):
+            nodes = self._read_tree(app)
+            current = _fingerprint(_page_roots(nodes))
+            if current == previous:
+                break
+            previous = current
+            if reads + 1 < WEB_STABLE_READS:
+                _pause(SETTLE_POLL_S)
+        return nodes
+
     def _menus(self, app: str) -> list[Node]:
         """*app*'s menu bar nodes from the backend (``menu_bar``: macOS keeps
         menus outside the window); [] when the backend has none to add, or
@@ -1058,9 +1358,15 @@ class ComputerToolkit:
         approved: bool = False,
         card: Any = None,
         waiting: bool = False,
+        browser: Optional[str] = None,
     ) -> dict[str, Any]:
         request = _parse_act(params)
         self._check_cancel(user_id)
+        if request.action == "open_url":
+            spec = web.by_app(browser)
+            if spec is None:
+                raise _Refused("my_browser_off", _MY_BROWSER_OFF)
+            request = dataclasses.replace(request, app=spec.app)
         snapshot = self._snapshot(user_id)
         weekly = approved and isinstance(card, Mapping) and card.get(WEEKLY_MARK) is True
         if approved:
@@ -1068,7 +1374,7 @@ class ComputerToolkit:
         # Static rules: no backend call of any kind before these pass.
         request = self._static_rules(request, snapshot, waiting=waiting)
         self._preflight()
-        if request.action in _APP_ACTIONS:
+        if request.action in _OPENS:
             if weekly:
                 self._check_front_free(request)
         else:
@@ -1076,6 +1382,8 @@ class ComputerToolkit:
             if approved and not weekly:
                 self._bring_forward(snapshot)
             self._live_rules(request, snapshot, waiting=waiting)
+            if snapshot.browser:
+                self._check_page(snapshot, card if approved else None, unasked=weekly)
         # The last word before input is sent: the user may have hit Stop
         # (or grabbed the mouse) while the screen was being checked.
         self._check_cancel(user_id)
@@ -1084,9 +1392,50 @@ class ComputerToolkit:
             self._perform(request, user_id)
         finally:
             self._note_pointer(user_id)
-        settled = self._settle(request)
+        settled = self._settle(request, browser)
         did = _facts(request, snapshot.app if snapshot else None, with_role=True)
-        return {"ok": True, "did": did, "then": self._then(user_id, settled)}
+        return {"ok": True, "did": did, "then": self._then(user_id, settled, browser)}
+
+    def _check_page(self, snapshot: _Snapshot, card: Any, *, unasked: bool) -> None:
+        """Browser mode, before any input: the active tab is still on the site
+        the outline showed (a page that navigated to a bank since is not the
+        page the act was judged on: rule ``page_changed``), and an approved
+        order step's page still shows the total its card showed (rule
+        ``order_changed``). A tab whose address could not be read at outline
+        time passes only for an act the owner approved on its card."""
+        spec = web.by_app(snapshot.browser)
+        label = spec.label if spec else _label(snapshot.app)
+        if not snapshot.url:
+            if unasked:
+                raise _Refused(
+                    "page_changed",
+                    f"Could not tell which site is open in {label}, so nothing was done "
+                    "without the owner's OK.",
+                )
+            return
+        tab = web.active_tab(spec) if spec else None
+        if tab is None or web.host_of(tab[0]) != web.host_of(snapshot.url):
+            raise _Refused(
+                "page_changed",
+                f"The page in {label} changed since I last looked, so nothing was done. "
+                "Call desktop.observe again.",
+            )
+        page = card.get("web") if isinstance(card, Mapping) else None
+        checkout = page.get("checkout") if isinstance(page, Mapping) else None
+        if not isinstance(checkout, Mapping) or not checkout.get("amount_usd"):
+            return
+        try:
+            nodes = list(self._backend.outline(snapshot.app, MAX_NODES) or [])
+        except Exception as exc:
+            _log_failure("computer_order_check_failed", exc)
+            nodes = []
+        live = usd(web.order_total(web.money_lines(page_texts(_page_roots(nodes)))))
+        if live is None or fmt_usd(live) != checkout.get("amount_usd"):
+            raise _Refused(
+                "order_changed",
+                f"The order total in {label} is not the one you approved, so the order was "
+                "not placed. Look at the page again first.",
+            )
 
     def _pointer(self) -> Optional[Point]:
         try:
@@ -1127,7 +1476,9 @@ class ComputerToolkit:
         agent_cancel.request_cancel(user_id)
         raise _Refused("owner_took_over", _TOOK_OVER)
 
-    def _settle(self, request: _Request) -> Optional[tuple[str, str, list[Node]]]:
+    def _settle(
+        self, request: _Request, browser: Optional[str] = None
+    ) -> Optional[tuple[str, str, list[Node]]]:
         """Wait, reading only, for the app to finish what the act started,
         so the fresh outline shows a sheet or dialog it opened: the front
         window is read until two reads in a row match (bounded by
@@ -1136,12 +1487,15 @@ class ComputerToolkit:
         SETTLE_MIN_AFTER_OPEN_S. Returns the last read, (app, title, nodes),
         for the fresh outline; None when there is none to reuse (a password
         manager is in front, whose windows are never read, or the front app
-        could not be read). Never raises: the act has happened."""
-        opening = request.action in _APP_ACTIONS
+        could not be read). Never raises: the act has happened. In the
+        owner's browser (browser mode) a page gets WEB_SETTLE_MAX_S, and only
+        the page is compared (the browser's own spinner is not the page)."""
+        opening = request.action in _OPENS
         start = time.monotonic()
-        deadline = start + (OPEN_SETTLE_MAX_S if opening else SETTLE_MAX_S)
+        longest = WEB_SETTLE_MAX_S if browser else SETTLE_MAX_S
+        deadline = start + (max(OPEN_SETTLE_MAX_S, longest) if opening else longest)
         earliest = start + (SETTLE_MIN_AFTER_OPEN_S if opening else 0.0)
-        max_reads = SETTLE_MAX_READS * (2 if opening else 1)
+        max_reads = SETTLE_MAX_READS * (2 if opening or browser else 1)
         previous: Optional[tuple[tuple[str, str, bool], ...]] = None
         try:
             for reads in range(1, max_reads + 1):
@@ -1150,7 +1504,8 @@ class ComputerToolkit:
                     return None
                 nodes = list(self._backend.outline(front_app, MAX_NODES) or [])
                 ready = not opening or (bool(nodes) and rules.same_app(front_app, request.app))
-                current = _fingerprint(nodes) if ready else None
+                page = bool(browser) and rules.same_app(front_app, str(browser))
+                current = _fingerprint(_page_roots(nodes) if page else nodes) if ready else None
                 now = time.monotonic()
                 if (current is not None and current == previous and now >= earliest) or (
                     now >= deadline or reads == max_reads
@@ -1173,7 +1528,7 @@ class ComputerToolkit:
         bound = _bound_screen(card)
         if bound is None:
             raise _Refused("unbound_approval", _UNBOUND)
-        if request.action in _APP_ACTIONS:
+        if request.action in _OPENS:
             return
         app, outline = bound
         if (
@@ -1189,6 +1544,8 @@ class ComputerToolkit:
         """Rules decided from the request and the user's last outline alone.
         *waiting*: an approval card waits (the precheck, before the card,
         never says so)."""
+        if request.action == "open_url":
+            return request
         if request.action in _APP_ACTIONS:
             blocked = rules.blocked_app(request.app)
             if blocked:
@@ -1391,6 +1748,10 @@ class ComputerToolkit:
                 backend.scroll(request.direction, SCROLL_AMOUNT)
             elif action == "open_app":
                 backend.open_app(request.app)
+            elif action == "open_url":
+                spec = web.by_app(request.app)
+                assert spec is not None  # _act refuses open_url without the owner's browser
+                web.open_url(spec, request.url)
             else:
                 backend.focus_window(request.app, request.index)
         # The backend's own hard-rule checks (defence in depth): it saw what
@@ -1445,13 +1806,18 @@ class ComputerToolkit:
             )
 
     def _then(
-        self, user_id: str, settled: Optional[tuple[str, str, list[Node]]] = None
+        self,
+        user_id: str,
+        settled: Optional[tuple[str, str, list[Node]]] = None,
+        browser: Optional[str] = None,
     ) -> dict[str, Any]:
         """The fresh outline an act returns, from the settled read when
         there is one (``_settle``). The act already happened, so a failure
         here is reported inside ``then`` and never as the act's."""
         try:
-            return self._outline(user_id, app=None, max_chars=DEFAULT_MAX_CHARS, read=settled)
+            return self._outline(
+                user_id, app=None, max_chars=DEFAULT_MAX_CHARS, read=settled, browser=browser
+            )
         except _Refused as refusal:
             return {"ok": False, "withheld": True, "error": refusal.message}
         except _Failed as failure:

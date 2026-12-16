@@ -77,7 +77,9 @@ _NAME_WORDS = re.compile(
 )
 # Labels that make a government address: example.gov, gov.uk, example.gc.ca.
 _GOV_LABELS = frozenset({"gov", "mil", "gouv", "gob", "govt", "gc", "go"})
-_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
+_HOST = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+"
+)
 
 
 def _domains(text: str) -> frozenset[str]:

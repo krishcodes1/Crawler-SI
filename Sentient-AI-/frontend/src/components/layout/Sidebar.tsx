@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
   MessageSquare,
@@ -19,6 +19,7 @@ import {
   ShieldAlert,
   Settings as SettingsIcon,
   LogOut,
+  ChevronRight,
   X,
 } from "lucide-react";
 import clsx from "clsx";
@@ -28,18 +29,106 @@ import Brand, { Wordmark } from "@/components/Brand";
 import ThemeToggle from "@/components/ThemeToggle";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 
-const navItems = [
-  { to: "/", icon: LayoutDashboard, label: "Gateway", end: true },
-  { to: "/chat", icon: MessageSquare, label: "Chat" },
+// What most people need, in the order they need it. Chat is the home page.
+const navItems: NavItem[] = [
+  { to: "/", icon: MessageSquare, label: "Chat", end: true },
+  { to: "/automations", icon: CalendarClock, label: "Automations" },
+  // The Connectors page; "Apps" is the word people use for it.
+  { to: "/connectors", icon: Plug, label: "Apps" },
   { to: "/memory", icon: Brain, label: "Memory" },
   { to: "/skills", icon: Sparkles, label: "Skills" },
-  { to: "/automations", icon: CalendarClock, label: "Automations" },
-  { to: "/connectors", icon: Plug, label: "Connectors" },
+  { to: "/settings", icon: SettingsIcon, label: "Settings" },
+];
+
+// Monitoring and compliance pages, one click deeper under "Advanced".
+const advancedItems: NavItem[] = [
+  { to: "/activity", icon: LayoutDashboard, label: "Activity" },
   // Security wave (security10): the Security page.
   { to: "/security", icon: ShieldAlert, label: "Security" },
   { to: "/audit", icon: Shield, label: "Audit logs" },
-  { to: "/settings", icon: SettingsIcon, label: "Settings" },
 ];
+
+interface NavItem {
+  to: string;
+  icon: typeof MessageSquare;
+  label: string;
+  end?: boolean;
+}
+
+function NavItemLink({ item }: { item: NavItem }) {
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      className={({ isActive }) =>
+        clsx(
+          "group relative flex items-center gap-3 px-3 rounded-[10px] text-sm transition-colors",
+          isActive ? "font-medium" : "font-normal"
+        )
+      }
+      style={({ isActive }) => ({
+        // A 44px row is the tap target; the nav is the most-used
+        // control on the page and the hardest to hit on a phone.
+        minHeight: 44,
+        // backgroundColor, not the `background` shorthand: jsdom
+        // cannot re-parse a shorthand holding a var() when it clones
+        // a node, which it does to compute an accessible name — every
+        // role query touching these links would throw.
+        backgroundColor: isActive
+          ? "var(--claw-surface-active)"
+          : "transparent",
+        border: `1px solid ${
+          isActive ? "var(--claw-border)" : "transparent"
+        }`,
+        color: isActive
+          ? "var(--text-primary)"
+          : "var(--text-secondary)",
+        boxShadow: isActive ? "var(--shadow-bevel)" : "none",
+      })}
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && (
+            <span
+              aria-hidden
+              style={{
+                position: "absolute",
+                left: -14,
+                top: 10,
+                bottom: 10,
+                width: 2,
+                background: "var(--accent-primary)",
+                borderRadius: "0 2px 2px 0",
+              }}
+            />
+          )}
+          <item.icon
+            size={16}
+            strokeWidth={isActive ? 2 : 1.75}
+            aria-hidden
+            style={{
+              color: isActive
+                ? "var(--text-primary)"
+                : "var(--text-muted)",
+            }}
+          />
+          <span className="flex-1">{item.label}</span>
+          {isActive && (
+            <span
+              aria-hidden
+              style={{
+                width: 4,
+                height: 4,
+                borderRadius: 999,
+                background: "var(--accent-primary)",
+              }}
+            />
+          )}
+        </>
+      )}
+    </NavLink>
+  );
+}
 
 export default function Sidebar({
   open = false,
@@ -53,6 +142,7 @@ export default function Sidebar({
 }) {
   const [me, setMe] = useState<User | null>(null);
   const asideRef = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
   const trapped = isDrawer && open;
 
   useFocusTrap(trapped, asideRef, onClose);
@@ -112,9 +202,6 @@ export default function Sidebar({
         <Brand size={44} rounded={0} alt="" />
         <div className="flex flex-col leading-none min-w-0">
           <Wordmark height={26} />
-          <span className="eyebrow mt-2" style={{ letterSpacing: "0.14em" }}>
-            Control UI
-          </span>
         </div>
         <button
           type="button"
@@ -129,80 +216,36 @@ export default function Sidebar({
 
       {/* Nav */}
       <nav aria-label="Main navigation" className="mt-5 flex flex-col gap-1">
-        <div className="eyebrow px-2.5 pb-2">Workspace</div>
         {navItems.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            className={({ isActive }) =>
-              clsx(
-                "group relative flex items-center gap-3 px-3 rounded-[10px] text-sm transition-colors",
-                isActive ? "font-medium" : "font-normal"
-              )
-            }
-            style={({ isActive }) => ({
-              // A 44px row is the tap target; the nav is the most-used
-              // control on the page and the hardest to hit on a phone.
-              minHeight: 44,
-              // backgroundColor, not the `background` shorthand: jsdom
-              // cannot re-parse a shorthand holding a var() when it clones
-              // a node, which it does to compute an accessible name — every
-              // role query touching these links would throw.
-              backgroundColor: isActive
-                ? "var(--claw-surface-active)"
-                : "transparent",
-              border: `1px solid ${
-                isActive ? "var(--claw-border)" : "transparent"
-              }`,
-              color: isActive
-                ? "var(--text-primary)"
-                : "var(--text-secondary)",
-              boxShadow: isActive ? "var(--shadow-bevel)" : "none",
-            })}
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && (
-                  <span
-                    aria-hidden
-                    style={{
-                      position: "absolute",
-                      left: -14,
-                      top: 10,
-                      bottom: 10,
-                      width: 2,
-                      background: "var(--accent-primary)",
-                      borderRadius: "0 2px 2px 0",
-                    }}
-                  />
-                )}
-                <item.icon
-                  size={16}
-                  strokeWidth={isActive ? 2 : 1.75}
-                  aria-hidden
-                  style={{
-                    color: isActive
-                      ? "var(--text-primary)"
-                      : "var(--text-muted)",
-                  }}
-                />
-                <span className="flex-1">{item.label}</span>
-                {isActive && (
-                  <span
-                    aria-hidden
-                    style={{
-                      width: 4,
-                      height: 4,
-                      borderRadius: 999,
-                      background: "var(--accent-primary)",
-                    }}
-                  />
-                )}
-              </>
-            )}
-          </NavLink>
+          <NavItemLink key={item.to} item={item} />
         ))}
+        {/* Collapsed unless the page on screen lives here, so its link is
+            never hidden; a native <details> brings keyboard and screen-reader
+            support with it. */}
+        <details
+          className="group mt-3"
+          open={advancedItems.some((item) => item.to === pathname) || undefined}
+        >
+          <summary
+            // list-none and the webkit marker rule: Safari (the Mac app's
+            // web view) draws its own triangle next to the chevron otherwise.
+            className="flex items-center gap-2 px-3 rounded-[10px] text-xs cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden"
+            style={{ minHeight: 44, color: "var(--text-muted)" }}
+          >
+            <ChevronRight
+              size={14}
+              strokeWidth={1.75}
+              aria-hidden
+              className="transition-transform group-open:rotate-90"
+            />
+            Advanced
+          </summary>
+          <div className="flex flex-col gap-1">
+            {advancedItems.map((item) => (
+              <NavItemLink key={item.to} item={item} />
+            ))}
+          </div>
+        </details>
       </nav>
 
       {/* Footer */}

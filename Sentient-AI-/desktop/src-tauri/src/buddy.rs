@@ -424,6 +424,9 @@ fn show_peek<R: Runtime>(
             Rect::of(*monitor.work_area()),
         );
         peek.set_position(PhysicalPosition::new(x, y))?;
+        // The card sits at the end of its window nearest the worm.
+        let side = if y < pill.y { "above" } else { "below" };
+        peek.eval(format!("document.documentElement.dataset.side = '{side}';"))?;
     }
     peek.show()
 }

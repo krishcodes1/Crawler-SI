@@ -26,23 +26,25 @@ export default function Buddy() {
   if (peek) {
     // A div, not one big link: the card holds its own links and "Check now" buttons.
     return (
-      <div className="buddy-peek" data-state={status.state}>
-        <a className="buddy-peek__top" href={status.href}>
-          <span className="buddy__label">{status.label}</span>
-          <span className="buddy-peek__headline">
-            {/* The list below says what is watched; the line need not. */}
-            {view.kind === "ok" && status.state === "watching"
-              ? `Keeping an eye on ${view.data.watching.length === 1 ? "1 thing" : `${view.data.watching.length} things`}`
-              : status.headline}
-          </span>
-        </a>
-        {view.kind === "ok" ? (
-          <ActivityDetails data={view.data} recent={3} />
-        ) : (
-          <span className="activity-details__empty">
-            {view.kind === "signed_out" ? "Open Crawler to sign in." : "I'll show what I'm doing once I'm up."}
-          </span>
-        )}
+      <div className="buddy-peek-frame">
+        <div className="buddy-peek" data-state={status.state}>
+          <a className="buddy-peek__top" href={status.href}>
+            <span className="buddy__label">{status.label}</span>
+            <span className="buddy-peek__headline">
+              {/* The list below says what is watched; the line need not. */}
+              {view.kind === "ok" && status.state === "watching"
+                ? `Keeping an eye on ${view.data.watching.length === 1 ? "1 thing" : `${view.data.watching.length} things`}`
+                : status.headline}
+            </span>
+          </a>
+          {view.kind === "ok" ? (
+            <ActivityDetails data={view.data} recent={3} />
+          ) : (
+            <span className="activity-details__empty">
+              {view.kind === "signed_out" ? "Open Crawler to sign in." : "I'll show what I'm doing once I'm up."}
+            </span>
+          )}
+        </div>
       </div>
     );
   }

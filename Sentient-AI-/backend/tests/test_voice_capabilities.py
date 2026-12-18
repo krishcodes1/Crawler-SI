@@ -99,11 +99,12 @@ def test_default_context_fills_both_facts(monkeypatch):
     ctx = capabilities.default_context(default_provider="anthropic")
     assert ctx.speech_local_installed is False and ctx.default_provider_audio is False
     # The two facts sit together after default_provider (wave order); only
-    # a later wave's facts come after them (the security wave's service_keys).
+    # a later wave's facts come after them (the security wave's service_keys,
+    # then Find a site's API's site_api_installed).
     names = list(ReportContext.__dataclass_fields__)
     first = names.index("speech_local_installed")
     assert names[first : first + 2] == ["speech_local_installed", "default_provider_audio"]
-    assert names[first + 2 :] == ["service_keys"]
+    assert names[first + 2 :] == ["service_keys", "site_api_installed"]
     assert names.index("default_provider") < first
 
 

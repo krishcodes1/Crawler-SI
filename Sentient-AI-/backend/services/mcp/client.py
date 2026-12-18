@@ -46,6 +46,30 @@ logger = structlog.get_logger(__name__)
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
+# Freefall's MCP server (`freefall mcp --http 127.0.0.1:8766`) listens only on
+# 127.0.0.1 and refuses any request without its bearer token. This exact URL is
+# the one loopback address an MCP connector may reach, only with such a token,
+# and only where settings.FREEFALL_MCP is on (the native Mac app). A literal IP,
+# so there is no DNS to rebind. Every other MCP rule still applies to it: a card
+# for every call, tool pins, sanitised results, no financial tools.
+FREEFALL_MCP_URL = "http://127.0.0.1:8766/mcp"
+_MIN_TOKEN = 32  # Freefall's own minimum for FREEFALL_MCP_TOKEN
+
+
+def is_local_freefall(url: str, headers: Mapping[str, str]) -> bool:
+    """True only for FREEFALL_MCP_URL with one ``Authorization: Bearer`` of
+    32+ characters, while settings.FREEFALL_MCP is on."""
+    from core.config import settings
+
+    if not settings.FREEFALL_MCP or url != FREEFALL_MCP_URL:
+        return False
+    auth = [v for k, v in headers.items() if k.lower() == "authorization"]
+    return (
+        len(auth) == 1
+        and auth[0].startswith("Bearer ")
+        and len(auth[0].removeprefix("Bearer ").strip()) >= _MIN_TOKEN
+    )
+
 
 class MCPError(Exception):
     """Raised for transport failures or JSON-RPC error responses."""
@@ -135,6 +159,10 @@ class HttpMCPTransport:
         original host's clearance.
         """
         from core.network_security import check_ssrf
+
+        if is_local_freefall(str(request.url), self._headers):
+            pin_for_request(self._pins, request, ("127.0.0.1",))
+            return
 
         # getaddrinfo is a blocking syscall and this hook runs on the event
         # loop, once per request and again per redirect hop. A slow or

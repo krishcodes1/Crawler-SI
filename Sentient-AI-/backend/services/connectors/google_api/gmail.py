@@ -162,12 +162,17 @@ GMAIL_ACTIONS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "send_email",
-        "Send an email via Gmail.",
+        "Send an email via Gmail. To attach one of the user's files, pass its path from "
+        "documents.find as attachment.",
         ActionCategory.WRITE,
         _schema(
             to={"type": "string", "required": True},
             subject={"type": "string", "required": True},
             body={"type": "string", "required": True},
+            attachment={
+                "type": "string",
+                "description": "Optional: a file's path from documents.find",
+            },
         ),
         policy_key="gmail",
         required_scope="gmail.send",
@@ -660,6 +665,7 @@ class GmailActions(GoogleBase):
         to: str,
         subject: str,
         body: str,
+        attachment: Optional[str] = None,
         *,
         user_confirmed: bool = False,
     ) -> dict[str, Any]:
@@ -668,23 +674,39 @@ class GmailActions(GoogleBase):
         No Gmail draft is staged for the preview, deliberately: the approval
         flow re-invokes this method with the same arguments plus
         ``user_confirmed=True``, so a draft id minted here could not survive
-        the round trip, and on denial nothing would clean it up.
+        the round trip, and on denial nothing would clean it up. An
+        *attachment* is a ~/Documents file, checked (documents.resolve) both
+        for the card and again when it sends.
         """
+        from services.tools.documents import resolve
+
         to = require_addresses(to, "to")
         subject = require_line(subject, "subject")
         body = require_text(body, "body")
+        file = None
+        if attachment:
+            file, problem = resolve(attachment)
+            if file is None:
+                raise ConnectorError(problem or "That file can't be attached.")
         if not user_confirmed:
+            attached = (
+                f"Attached: {file.name} ({max(1, round(file.stat().st_size / 1024))} KB)\n"
+                if file is not None
+                else ""
+            )
             raise UserConfirmationRequired(
                 action="send_email",
                 details=(
                     f"Send email to '{to}' with subject '{subject}'?\n"
+                    f"{attached}"
                     f"Body:\n{_preview(body)}\n"
                     "Nothing has been created or sent yet; confirm to send."
                 ),
             )
-        sent = await self._call_object(
-            "POST", f"{GMAIL_API}/messages/send", json={"raw": build_raw(to, subject, body)}
+        raw = build_raw(
+            to, subject, body, attachment=(file.name, file.read_bytes()) if file else None
         )
+        sent = await self._call_object("POST", f"{GMAIL_API}/messages/send", json={"raw": raw})
         return {
             "status": "sent",
             "message_id": scalar(sent.get("id")),

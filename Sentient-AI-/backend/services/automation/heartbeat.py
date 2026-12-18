@@ -1,0 +1,283 @@
+"""The heartbeat: every ``HEARTBEAT_SECONDS`` (0 = off) Crawler goes through the
+owner's HEARTBEAT.md on its own, so the owner never has to tell it what to
+check.
+
+Why it exists: the owner wants Crawler to notice what needs doing (a friend's
+text asking for a file, an email that needs an answer, a meeting about to
+start) and come to them with "should I do this?", without setting up a rule
+for each.
+
+How, kept fast and cheap: every beat first looks, with no model call, at what
+is new: one-on-one texts since the last beat (Messages' chat.db, read-only;
+texts an iMessage trigger already takes are left to it). News, or a full
+check due every ``HEARTBEAT_FULL_SECONDS``, starts one unattended run: its
+trusted prompt is HEARTBEAT.md, the new texts are untrusted seed data, it
+reads (mail, calendar, file names, web search) and only proposes: its one
+write, a Gmail send, is always an approval card. A run with nothing to say
+answers HEARTBEAT_OK and leaves no trace; otherwise its answer goes to the
+owner's linked chats and the Mac shows a notification.
+
+Never two runs at once, never while the owner has a turn in flight, only
+while "Scheduled tasks" is on, recorded in the automation ledger and paid
+from the same budget as every scheduled run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Optional
+
+import structlog
+from sqlalchemy import select
+
+from services.agent import cancel as agent_cancel
+from services.agent.unattended import SeedResult
+from services.automation.runner import QUIET_RULE, UnattendedRequest
+from services.imessage import autopilot, chatdb
+from services.notifications.sweeper import Gate, SweepLoop
+
+logger = structlog.get_logger(__name__)
+
+ORIGIN = "schedule:heartbeat"
+LABEL = "Heartbeat"
+MIN_SECONDS = 15
+MAX_CHECKLIST_CHARS = 6000
+MAX_USD = 0.50
+MAX_ROUNDS = 8
+DEADLINE_S = 150.0
+READS = (
+    "google_workspace.list_new_message_ids",
+    "google_workspace.get_messages",
+    "google_workspace.search_emails",
+    "google_workspace.get_message",
+    "google_workspace.get_events",
+    "documents.find",
+    "web.search",
+)
+WRITES = ("google_workspace.send_email",)
+
+TEMPLATE = """\
+# Crawler heartbeat
+
+Crawler reads this file on every heartbeat and checks each item below on its
+own, without being asked. Edit it to change what Crawler watches; the next
+heartbeat uses your changes.
+
+## Check every time
+- New texts: if someone asks me for something (a file like my resume, an
+  answer, a plan), find what they need and ask me before sending anything.
+- New emails from real people (not newsletters or promotions) that need a
+  reply or an action today: tell me who and what, and draft the reply as an
+  email for my OK.
+- My calendar: a meeting or class starting in the next 30 minutes. Remind me
+  with the time and the link or place.
+- Anything I asked to be reminded about that is due now.
+
+## Rules
+- Never send, pay, book or delete anything without my OK. Propose it and wait.
+- Tell me each thing once. If nothing new needs me, stay quiet.
+- Keep it short: who, what they want, and what is waiting for my OK.
+"""
+
+
+def default_path() -> Path:
+    return Path.home() / "Library" / "Application Support" / "Crawler AI" / "HEARTBEAT.md"
+
+
+def read_checklist(path: Path) -> str:
+    """HEARTBEAT.md's text, written from the template the first time."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(TEMPLATE, encoding="utf-8")
+        path.chmod(0o600)
+    return path.read_text(encoding="utf-8", errors="replace")[:MAX_CHECKLIST_CHARS]
+
+
+def prompt_for(checklist: str, has_texts: bool) -> str:
+    """The run's trusted text: the owner's own checklist."""
+    news = (
+        "New texts that came in since the last heartbeat follow as data."
+        if has_texts
+        else "No new texts came in since the last heartbeat."
+    )
+    return (
+        "This is your heartbeat: nobody asked you anything. Go through the owner's "
+        "checklist below (their HEARTBEAT.md) and do what it says, using your tools to "
+        "look. Everything that would send or change something becomes a card for the "
+        f"owner's OK.\n\n<checklist>\n{checklist.strip()}\n</checklist>\n\n{news}"
+        + QUIET_RULE
+    )
+
+
+class Heartbeat:
+    """``send(user_id, text)`` reaches the owner's linked chats; ``runner``
+    is the unattended runner; ``ledger`` the automation ledger."""
+
+    def __init__(
+        self,
+        session_factory: Callable[[], Any],
+        *,
+        runner: Any,
+        ledger: Any,
+        send: Callable[[str, str], Awaitable[Any]],
+        seconds: int,
+        full_seconds: int,
+        enabled: Optional[Gate] = None,
+        path: Optional[Path] = None,
+        chat_path: str = chatdb.DEFAULT_PATH,
+        clock: Callable[[], float] = time.monotonic,
+        notify: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._runner = runner
+        self._ledger = ledger
+        self._send = send
+        self._full_s = max(MIN_SECONDS, full_seconds)
+        self._path = path or default_path()
+        self._chat_path = chat_path
+        self._clock = clock
+        self._notify = notify or autopilot.tell_mac
+        self._rowid: Optional[int] = None
+        self._last_full: Optional[float] = None
+        self._conversation_id: Optional[str] = None
+        self.loop = SweepLoop(
+            name="heartbeat",
+            interval_seconds=max(MIN_SECONDS, seconds),
+            sweep=self.beat,
+            enabled=enabled,
+        )
+
+    async def start(self) -> None:
+        await self.loop.start()
+
+    async def stop(self) -> None:
+        await self.loop.stop()
+
+    async def _owner(self) -> Optional[Any]:
+        from models.user import User
+
+        async with self._session_factory() as session:
+            return (
+                await session.execute(
+                    select(User.id)
+                    .where(User.is_admin.is_(True), User.is_active.is_(True))
+                    .order_by(User.created_at)
+                    .limit(1)
+                )
+            ).scalar()
+
+    async def _taken(self, owner: Any) -> list[Any]:
+        """The filters of the owner's active iMessage triggers: their texts
+        are theirs."""
+        from models.event_trigger import EventTrigger
+
+        async with self._session_factory() as session:
+            return list(
+                (
+                    await session.execute(
+                        select(EventTrigger.filters).where(
+                            EventTrigger.user_id == owner,
+                            EventTrigger.source == autopilot.IMESSAGE,
+                            EventTrigger.status == "active",
+                        )
+                    )
+                ).scalars()
+            )
+
+    async def _new_texts(self, owner: Any) -> list[chatdb.Incoming]:
+        """One-on-one texts since the last beat (none on the first: it only
+        notes where it starts), minus those an iMessage trigger takes."""
+        try:
+            top = await asyncio.to_thread(chatdb.max_rowid, self._chat_path)
+            after, self._rowid = self._rowid, top
+            if after is None or after >= top:
+                return []
+            texts = await asyncio.to_thread(chatdb.new_incoming, after, top, self._chat_path)
+        except chatdb.Unavailable:
+            return []
+        taken = await self._taken(owner)
+        return [t for t in texts if not any(autopilot.listens_to(f, t.sender) for f in taken)]
+
+    async def beat(self) -> int:
+        """One beat; 1 when it ran the model, else 0."""
+        owner = await self._owner()
+        if owner is None or agent_cancel.busy(str(owner)):
+            return 0
+        texts = await self._new_texts(owner)
+        now = self._clock()
+        if not texts and self._last_full is not None and now - self._last_full < self._full_s:
+            return 0
+        self._last_full = now
+        await self._run(owner, texts)
+        return 1
+
+    async def _run(self, owner: Any, texts: list[chatdb.Incoming]) -> None:
+        from services.triggers import facts as shape
+
+        checklist = await asyncio.to_thread(read_checklist, self._path)
+        seed = (
+            (
+                SeedResult(
+                    "imessage.new",
+                    {
+                        "texts": [
+                            {"from": t.sender, "at": shape.iso(t.at), "text": t.text}
+                            for t in texts
+                        ]
+                    },
+                ),
+            )
+            if texts
+            else ()
+        )
+        run_id = await self._ledger.start_run(owner, ORIGIN, "schedule")
+        try:
+            outcome = await self._runner.run(
+                UnattendedRequest(
+                    user_id=str(owner),
+                    origin=ORIGIN,
+                    label=LABEL,
+                    prompt=prompt_for(checklist, bool(texts)),
+                    reads=READS,
+                    writes=WRITES,
+                    seed_results=seed,
+                    conversation_id=self._conversation_id,
+                    conversation_title=LABEL,
+                    max_usd=MAX_USD,
+                    max_rounds=MAX_ROUNDS,
+                    deadline_s=DEADLINE_S,
+                    run_id=run_id,
+                    quiet=True,
+                )
+            )
+        except Exception as exc:
+            logger.error("heartbeat_run_error", error_type=type(exc).__name__)
+            if run_id is not None:
+                await self._ledger.finish_run(run_id, status="failed")
+            return
+        if outcome.conversation_id and not outcome.quiet:
+            self._conversation_id = outcome.conversation_id
+        delivered: list[str] = []
+        if not outcome.quiet and outcome.reply and outcome.status == "ok":
+            if await self._send(str(owner), f"💓 Heartbeat\n{outcome.reply}"):
+                delivered.append("chat")
+            waiting = autopilot.waiting_line(outcome.cards) if outcome.cards else ""
+            await self._notify("Heartbeat", waiting or "Crawler has an update for you.")
+        if run_id is not None:
+            await self._ledger.finish_run(
+                run_id,
+                status=outcome.status,
+                input_tokens=int(outcome.usage.get("input_tokens") or 0),
+                output_tokens=int(outcome.usage.get("output_tokens") or 0),
+                cost_usd=float(outcome.cost_usd or 0.0),
+                delivered=delivered,
+            )
+        logger.info(
+            "heartbeat_ran",
+            status=outcome.status,
+            quiet=outcome.quiet,
+            texts=len(texts),
+            cards=outcome.cards,
+        )

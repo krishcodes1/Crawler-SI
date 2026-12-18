@@ -48,6 +48,8 @@ NEVER_TYPES: frozenset[str] = frozenset(
         "shortcuts",
         # Saving the key on the owner's clipboard: only with the owner there.
         "service_keys",
+        # reverse-api-engineer starts an agent and a browser on this computer.
+        "site_api",
     }
 )
 NEVER_TOOLS: frozenset[str] = frozenset(

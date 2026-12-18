@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 
 from services import activity
 from services.imessage import chatdb
-from services.imessage.autopilot import IMESSAGE
+from services.imessage.autopilot import EVERYONE_KEY, IMESSAGE
 from services.notifications.sweeper import Gate, SweepLoop, backoff_minutes
 
 logger = structlog.get_logger(__name__)
@@ -111,12 +111,19 @@ class IMessagePoller:
         self._errors, self._retry_at = 0, None
         ACCESS.update(state="granted", detail="")
         queued = 0
+        # A sender a person-by-person trigger lists is that trigger's, never
+        # also "Ask me about every text"'s: one run per text.
+        listed: dict[Any, set[str]] = {}
+        for row in rows:
+            listed.setdefault(row.user_id, set()).update((row.filters or {}).get("senders") or ())
         for row in rows:
             cursor = cursors[row.id]
+            everyone = (row.filters or {}).get(EVERYONE_KEY) is True
             allow = set((row.filters or {}).get("senders") or ())
             if cursor is not None and cursor <= top:
                 for text in texts:
-                    if text.rowid > cursor and text.sender in allow:
+                    takes = text.sender not in listed[row.user_id] if everyone else text.sender in allow
+                    if text.rowid > cursor and takes:
                         queued += await self._queue(row, text, now)
             if cursor != top:
                 await self._save_cursor(row.id, top, now, baseline=cursor is None)

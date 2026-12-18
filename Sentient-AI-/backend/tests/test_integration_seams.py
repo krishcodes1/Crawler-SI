@@ -445,13 +445,14 @@ def test_report_context_carries_the_default_provider_last():
     assert (field.name, field.default) == ("default_provider", "")
     # Later top10 facts are appended after it, in wave order
     # (top10:knowledge_base added embedding_backend), then the security
-    # wave's service_keys.
+    # wave's service_keys, then site_api_installed (Find a site's API).
     later_order = (
         "local_ocr_installed",
         "embedding_backend",
         "speech_local_installed",
         "default_provider_audio",
         "service_keys",
+        "site_api_installed",
     )
     later = names[names.index("default_provider") + 1 :]
     assert later == [name for name in later_order if name in later]

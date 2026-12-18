@@ -1,0 +1,151 @@
+"""Tests for the heartbeat (services/automation/heartbeat.py): HEARTBEAT.md is
+written from the template once and is the run's trusted prompt; a beat with
+no news only runs the model when a full check is due; a new one-on-one text
+starts a run at once, as untrusted seed data, unless an iMessage trigger
+takes it; a quiet run sends nothing; anything else reaches the owner's chats
+and the Mac; the owner's own turn in flight skips the beat. No real chat.db,
+model or osascript.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+import pytest_asyncio
+
+from services.automation import heartbeat as hb
+from services.automation.runner import QUIET_RULE, UnattendedOutcome
+from services.imessage import autopilot
+from tests.conftest import make_user
+from tests.test_text_autopilot import FRIEND, STRANGER, add_message, add_trigger, make_chat_db
+
+
+class Ledger:
+    def __init__(self) -> None:
+        self.finished: list[dict[str, Any]] = []
+
+    async def start_run(self, user_id, origin, trigger, **_kw):
+        assert origin == hb.ORIGIN
+        return "run-1"
+
+    async def finish_run(self, run_id, **fields):
+        self.finished.append(fields)
+
+
+class Runner:
+    def __init__(self, reply: str = "HEARTBEAT_OK", quiet: bool = True, cards: int = 0) -> None:
+        self.requests: list[Any] = []
+        self.reply, self.quiet, self.cards = reply, quiet, cards
+
+    async def run(self, request):
+        self.requests.append(request)
+        return UnattendedOutcome(
+            status="ok", reply=self.reply, quiet=self.quiet, cards=self.cards, run_id=request.run_id
+        )
+
+
+@pytest_asyncio.fixture
+async def owner(session_factory):
+    from sqlalchemy import update
+
+    from models.user import User
+
+    user, _ = await make_user(session_factory, "beat@example.com")
+    async with session_factory() as session:
+        await session.execute(update(User).where(User.id == user.id).values(is_admin=True))
+        await session.commit()
+    return user
+
+
+def make(session_factory, tmp_path, runner, clock, *, sent=None, told=None):
+    path = str(tmp_path / "chat.db")
+    db = make_chat_db(path)
+
+    async def send(user_id, text):
+        (sent if sent is not None else []).append(text)
+        return True
+
+    async def notify(subtitle, text):
+        (told if told is not None else []).append((subtitle, text))
+        return True
+
+    beat = hb.Heartbeat(
+        session_factory,
+        runner=runner,
+        ledger=Ledger(),
+        send=send,
+        seconds=30,
+        full_seconds=300,
+        path=tmp_path / "HEARTBEAT.md",
+        chat_path=path,
+        clock=lambda: clock["t"],
+        notify=notify,
+    )
+    return beat, db
+
+
+def test_the_checklist_is_written_once_and_kept(tmp_path):
+    path = tmp_path / "Crawler AI" / "HEARTBEAT.md"
+    assert hb.read_checklist(path) == hb.TEMPLATE
+    path.write_text("- only check my calendar\n")
+    assert hb.read_checklist(path) == "- only check my calendar\n"
+    prompt = hb.prompt_for("- only check my calendar", has_texts=False)
+    assert "<checklist>\n- only check my calendar\n</checklist>" in prompt
+    assert prompt.endswith(QUIET_RULE)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_beat_waits_for_news_or_the_full_check(session_factory, tmp_path, owner):
+    runner, clock, sent = Runner(), {"t": 1000.0}, []
+    beat, _db = make(session_factory, tmp_path, runner, clock, sent=sent)
+
+    assert await beat.beat() == 1  # the first beat is a full check
+    request = runner.requests[0]
+    assert request.quiet and request.reads == hb.READS and request.writes == hb.WRITES
+    assert request.seed_results == () and "No new texts" in request.prompt
+    assert hb.TEMPLATE.strip() in request.prompt
+
+    clock["t"] += 30
+    assert await beat.beat() == 0  # no news, full check not due
+    clock["t"] += 300
+    assert await beat.beat() == 1
+    assert sent == []  # HEARTBEAT_OK is never delivered
+
+
+@pytest.mark.asyncio
+async def test_a_new_text_runs_at_once_as_seed_data_unless_a_trigger_takes_it(
+    session_factory, tmp_path, owner
+):
+    runner, clock, sent, told = Runner("Rafi wants your resume.", quiet=False, cards=1), {"t": 0.0}, [], []
+    beat, db = make(session_factory, tmp_path, runner, clock, sent=sent, told=told)
+    await beat.beat()  # baseline + first full check
+    runner.requests.clear()
+    sent.clear()
+    told.clear()
+
+    add_message(db, 2, 2, "can you send me your resume at pal@example.com")
+    clock["t"] += 30
+    assert await beat.beat() == 1
+    [request] = runner.requests
+    [seed] = request.seed_results
+    assert seed.data["texts"][0]["from"] == STRANGER and "resume" in seed.data["texts"][0]["text"]
+    assert "pal@example.com" not in request.prompt  # the text is data, never the prompt
+    assert sent == ["💓 Heartbeat\nRafi wants your resume."]
+    assert told == [("Heartbeat", "Crawler has something waiting for your OK.")]
+
+    # A sender an active trigger takes is that trigger's.
+    await add_trigger(session_factory, owner)
+    runner.requests.clear()
+    add_message(db, 1, 1, "dinner at 7?")
+    clock["t"] += 30
+    assert await beat.beat() == 0 and runner.requests == []
+    assert autopilot.listens_to({"senders": [FRIEND]}, FRIEND)
+
+
+@pytest.mark.asyncio
+async def test_the_owners_own_turn_skips_the_beat(session_factory, tmp_path, owner, monkeypatch):
+    runner, clock = Runner(), {"t": 0.0}
+    beat, _db = make(session_factory, tmp_path, runner, clock)
+    monkeypatch.setattr(hb.agent_cancel, "busy", lambda user_id: True)
+    assert await beat.beat() == 0 and runner.requests == []

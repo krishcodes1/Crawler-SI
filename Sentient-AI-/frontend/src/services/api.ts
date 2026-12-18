@@ -1817,6 +1817,11 @@ export async function createIMessageTrigger(body: { label: string; senders: stri
   await request("/triggers/imessage", { method: "POST", body: JSON.stringify(body) });
 }
 
+// "Ask me about every text": one trigger for every one-on-one text; it only ever proposes.
+export async function askAboutEveryText(): Promise<void> {
+  await request("/triggers/imessage/everyone", { method: "POST" });
+}
+
 export async function setTriggerAutopilot(id: string, on: boolean): Promise<void> {
   await request(`/triggers/${id}/autopilot`, { method: "PUT", body: JSON.stringify({ on }) });
 }

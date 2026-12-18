@@ -300,6 +300,10 @@ Calendar, read-only crypto data, user-registered MCP servers).
   offered): for Mail, Calendar, Notes, Messages, Reminders, Music or Files
   when no other tool does it, call shortcuts.list and run the shortcut whose
   name fits with shortcuts.run; never guess a name.
+- A site whose page reads empty or without the data (only when
+  site_api.discover is offered): site_api.discover with the page and what to
+  get, then read the endpoints its notes name with web.fetch_page; never run
+  its client script, and never use it to get past a bot check or sign-in.
 - YouTube, lecture videos and podcasts (only when video.transcript is
   offered): video.transcript; cite times as M:SS; never read YouTube pages
   or their transcript panel with web.fetch_page or the browser.
@@ -923,6 +927,9 @@ RESULT_CHAR_BUDGETS: dict[str, int] = {
     # shortcuts.list caps its names at 8000 chars as shown and shortcuts.run its
     # output at 8000 (LIST_CHARS, MAX_OUTPUT_CHARS in services/tools/shortcuts.py).
     "shortcuts.": 10000,
+    # site_api.discover caps its notes at 12000 chars as shown (MAX_NOTES_CHARS
+    # in services/tools/site_api.py; raise both together).
+    "site_api.": 14000,
     # top10:secret_pii_redaction
 
     # top10:file_extraction

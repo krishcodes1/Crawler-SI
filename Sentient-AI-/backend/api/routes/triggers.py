@@ -178,6 +178,20 @@ async def create_imessage_trigger(
     return {"trigger_id": trigger_id, "label": label, "status": "active", "autopilot": False}
 
 
+@router.post("/imessage/everyone", status_code=status.HTTP_201_CREATED)
+async def ask_me_about_every_text(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> dict[str, Any]:
+    """Turn on "Ask me about every text": every one-on-one text starts a run
+    that only ever proposes (services/imessage/autopilot.py)."""
+    from services.imessage import autopilot
+
+    trigger_id = await autopilot.ask_everyone(db, current_user.id)
+    await _audit(db, current_user, "trigger_created", "/api/triggers/imessage/everyone", trigger_id)
+    return {"trigger_id": trigger_id, "label": autopilot.EVERYONE_LABEL, "status": "active", "autopilot": False}
+
+
 @router.put("/{trigger_id}/autopilot")
 async def put_autopilot(
     trigger_id: str,
@@ -191,6 +205,8 @@ async def put_autopilot(
     result = await autopilot.set_autopilot(db, current_user.id, trigger_id, body.on)
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such iMessage trigger.")
+    if "refused" in result:
+        raise HTTPException(status_code=422, detail=result["refused"])
     await _audit(
         db,
         current_user,

@@ -16,6 +16,8 @@ Which site a call is about:
 - ``web.fetch_page``, ``web.screenshot`` and ``browser.read`` ``open``: the
   ``url`` argument (the web toolkit's resolver and the guard judge every
   later hop);
+- ``site_api.discover``: the ``url`` argument, refused before its card (the
+  start page only: reverse-api-engineer's own browser is not guarded);
 - ``watch.create`` and a ``knowledge.add`` that saves a web page (it has a
   ``url``): the ``url`` argument, so the call is refused before its card
   (their own resolvers judge every hop, and every later background check
@@ -82,7 +84,9 @@ AUDIT_EVENT = "site_rule_blocked"
 _OPEN_PAGE_ACTIONS = frozenset(
     {"snapshot", "find", "text", "scroll", "click", "wait", "screenshot", "handoff"}
 )
-_URL_TOOLS = frozenset({"web.fetch_page", "web.screenshot", "watch.create", "knowledge.add"})
+_URL_TOOLS = frozenset(
+    {"web.fetch_page", "web.screenshot", "watch.create", "knowledge.add", "site_api.discover"}
+)
 _WRITE_TOOLS = {"browser.act": "_page", "browser.checkout": "_checkout"}
 # Judged only when it saves a web page; its other sources open no site.
 _WEB_IMPORT = "knowledge.add"
@@ -103,6 +107,7 @@ class SiteRulesCallCheck:
             "web.fetch_page",
             "web.screenshot",
             "watch.create",
+            "site_api.discover",
             _WEB_IMPORT,
         }
     )

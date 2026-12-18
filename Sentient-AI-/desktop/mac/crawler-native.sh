@@ -189,7 +189,8 @@ cmd_start() {
   check_port
   (
     cd "$BACKEND"
-    FRONTEND_DIST="$CRAWLER_STACK/frontend-dist" \
+    FRONTEND_DIST="$CRAWLER_STACK/frontend-dist" FREEFALL_MCP=1 \
+      HEARTBEAT_SECONDS="${HEARTBEAT_SECONDS:-30}" HEARTBEAT_FULL_SECONDS="${HEARTBEAT_FULL_SECONDS:-120}" \
       nohup "$VENV/bin/uvicorn" main:app --host 127.0.0.1 --port "$PORT" \
       >>"$LOGS/backend.log" 2>&1 </dev/null &
     echo $! >"$RUN/backend.pid"

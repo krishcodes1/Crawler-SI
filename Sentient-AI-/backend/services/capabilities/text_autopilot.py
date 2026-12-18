@@ -62,9 +62,11 @@ CAPABILITY = Capability(
     description=(
         "When someone you listed on an iMessage trigger texts you, Crawler reads the chat and "
         "does your task for it, like booking a restaurant table, then texts them back. It only "
-        "books without asking where you turned that on, and never pays."
+        "books without asking where you turned that on, and never pays. With 'Ask me about "
+        "every text' on Automations, any one-on-one text gets read, and Crawler gets what they "
+        "asked for ready (like your resume from Documents) and asks you before sending anything."
     ),
-    tools=("imessage.reply",),
+    tools=("imessage.reply", "documents.find"),
     default_enabled=False,
     risk="high",
     when_denied=(

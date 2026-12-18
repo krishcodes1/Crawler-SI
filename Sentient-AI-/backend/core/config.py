@@ -223,6 +223,17 @@ class Settings(BaseSettings):
     # nginx and no Node: the backend then serves the page and /api on one origin.
     # Empty = API only (Docker, dev).
     FRONTEND_DIST: str = ""
+    # Lets an MCP connector reach Freefall (github.com/walidboulanouar/freefall) at
+    # services.mcp.client.FREEFALL_MCP_URL, the one loopback MCP address allowed, and
+    # only with a bearer token. Set by the native Mac app; off in Docker and hosted.
+    FREEFALL_MCP: bool = False
+    # The heartbeat (services/automation/heartbeat.py): every this many seconds
+    # (0 = off, at least 15) Crawler checks the owner's HEARTBEAT.md on its own;
+    # a model run starts only on news or every HEARTBEAT_FULL_SECONDS.
+    HEARTBEAT_SECONDS: int = 0
+    HEARTBEAT_FULL_SECONDS: int = 300
+    # Where HEARTBEAT.md lives ("" = ~/Library/Application Support/Crawler AI/).
+    HEARTBEAT_FILE: str = ""
     # Client ids (and Google's Desktop-app secret, which Google treats as
     # non-confidential) of the OAuth apps registered for this install.
     # Empty = that provider's "Sign in" button is unavailable; pasting a

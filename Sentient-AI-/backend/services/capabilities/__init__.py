@@ -102,6 +102,9 @@ from services.capabilities import text_autopilot
 # Use my browser (off; macOS; needs computer_control).
 from services.capabilities import my_browser
 
+# Find a site's API with reverse-api-engineer (off; installed, not in a container).
+from services.capabilities import site_api
+
 # isort: on
 
 logger = structlog.get_logger(__name__)
@@ -184,6 +187,8 @@ REGISTRY: tuple[Capability, ...] = (
     text_autopilot.CAPABILITY,
     # Use my browser (off by default, high risk, macOS only).
     my_browser.CAPABILITY,
+    # Find a site's API (off by default, high risk; reverse-api-engineer installed).
+    site_api.CAPABILITY,
 )
 
 # Owner-editable settings a capability carries, by key, with their defaults
@@ -322,6 +327,7 @@ def default_context(
     # without the toolkit or the platform package.
     from services import platform as platform_layer
     from services.agent.providers import provider_hears_audio
+    from services.tools.site_api import find_binary as site_api_binary
     from services.tools.system import browser_installed, playwright_installed
     from services.tools.transcribe import local_engine_installed
 
@@ -347,6 +353,7 @@ def default_context(
         default_provider_audio=provider_hears_audio(default_provider),
         # Security wave: frozen, so the context stays hashable (probe cache).
         service_keys=frozenset(service_keys),
+        site_api_installed=site_api_binary() is not None,
     )
 
 

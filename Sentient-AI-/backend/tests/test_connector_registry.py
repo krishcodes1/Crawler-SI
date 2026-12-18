@@ -853,7 +853,16 @@ OLD_CATALOG: dict[str, list[tuple[str, ActionCategory, str, Optional[str], dict,
         ("search_emails", R, "gmail.read", "gmail", {"query": {"type": "string"}}, ["query"]),
         (
             "send_email", W, "gmail.send", "gmail",
-            {"to": {"type": "string"}, "subject": {"type": "string"}, "body": {"type": "string"}},
+            # The optional attachment ("Ask me about every text"): a ~/Documents file.
+            {
+                "to": {"type": "string"},
+                "subject": {"type": "string"},
+                "body": {"type": "string"},
+                "attachment": {
+                    "type": "string",
+                    "description": "Optional: a file's path from documents.find",
+                },
+            },
             ["to", "subject", "body"],
         ),
         (
@@ -891,7 +900,10 @@ OLD_CATALOG: dict[str, list[tuple[str, ActionCategory, str, Optional[str], dict,
 
 OLD_DESCRIPTIONS = {
     "canvas.get_courses": "List the user's active Canvas courses.",
-    "google_workspace.send_email": "Send an email via Gmail.",
+    "google_workspace.send_email": (
+        "Send an email via Gmail. To attach one of the user's files, pass its path from "
+        "documents.find as attachment."
+    ),
     "robinhood.execute_trade": "Execute a crypto trade. Permanently blocked by platform policy.",
 }
 

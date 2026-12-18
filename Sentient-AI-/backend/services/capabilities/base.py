@@ -83,6 +83,9 @@ class ReportContext:
     # "web_risk", "hibp", "virustotal"), env or stored (InstallationService.configured_service_keys),
     # for the key-gated capabilities. Empty when not gathered, which reads as no key.
     service_keys: frozenset[str] = frozenset()
+    # For site_api: the reverse-api-engineer program is installed
+    # (services.tools.site_api.find_binary).
+    site_api_installed: bool = False
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,7 @@ import type { Reminder, ScheduleFreq, ScheduledTask, ScheduleTool, TriggerItem, 
 import {
   browserTimeZone,
   cancelReminder,
+  askAboutEveryText,
   createIMessageTrigger,
   createReminder,
   createSchedule,
@@ -836,9 +837,22 @@ export default function AutomationsPage() {
             title="Text autopilot"
             action={
               !creatingText && (
-                <button type="button" onClick={() => setCreatingText(true)} className={secondaryCls} style={secondaryStyle}>
-                  <Plus className="w-4 h-4" /> New iMessage trigger
-                </button>
+                <div className="flex gap-2">
+                  {!data.triggers.some((t) => t.source === IMESSAGE && t.filters?.everyone) && (
+                    <button
+                      type="button"
+                      disabled={busyId === "everyone"}
+                      onClick={() => void act("everyone", askAboutEveryText, "Crawler now reads every one-on-one text and asks you before doing anything.")}
+                      className={secondaryCls}
+                      style={secondaryStyle}
+                    >
+                      <MessageSquare className="w-4 h-4" /> Ask me about every text
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setCreatingText(true)} className={secondaryCls} style={secondaryStyle}>
+                    <Plus className="w-4 h-4" /> New iMessage trigger
+                  </button>
+                </div>
               )
             }
           >
@@ -862,12 +876,15 @@ export default function AutomationsPage() {
                       title={trigger.label}
                       status={trigger.status}
                       lines={[
-                        `When ${(trigger.filters?.senders ?? []).join(", ") || "someone you listed"} texts you: ${trigger.prompt ?? "runs a task"}`,
+                        trigger.filters?.everyone
+                          ? "When anyone texts you one-on-one, Crawler works out what they want, gets it ready and asks you first."
+                          : `When ${(trigger.filters?.senders ?? []).join(", ") || "someone you listed"} texts you: ${trigger.prompt ?? "runs a task"}`,
                         trigger.last_fired_at && `Last ran: ${new Date(trigger.last_fired_at).toLocaleString()}`,
                         trigger.last_error && `Problem: ${trigger.last_error}`,
                       ]}
                       actions={
                         <>
+                          {!trigger.filters?.everyone && (
                           <label className="flex items-center gap-1.5 text-xs mr-2" style={{ color: "var(--text-secondary)" }} title="Crawler books a free table and texts them back without asking you. Anything that needs a card or deposit still waits for your approval.">
                             <input
                               type="checkbox"
@@ -877,6 +894,7 @@ export default function AutomationsPage() {
                             />
                             Book without asking
                           </label>
+                          )}
                           <IconButton label={`Recent runs of ${trigger.label}`} onClick={() => setRunsOf(runsOf === trigger.id ? null : trigger.id)}>
                             <History className="w-3.5 h-3.5" />
                           </IconButton>

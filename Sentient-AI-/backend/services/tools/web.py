@@ -242,7 +242,8 @@ MAX_PAGE_CHARS = 12000
 # cap: a 50 MB page must not be buffered just to throw 99% of it away.
 _MAX_BODY_BYTES = 2 * 1024 * 1024
 
-_READABLE_CONTENT_TYPES = ("text/html", "application/xhtml", "text/plain", "text/")
+# application/json: a site's own data API, as site_api.discover finds it.
+_READABLE_CONTENT_TYPES = ("text/html", "application/xhtml", "text/plain", "text/", "application/json")
 
 # What a site answers a reader it takes for a bot: a sign-in wall, a refusal,
 # a rate limit, or a bot check served as "unavailable". Asking again gets the

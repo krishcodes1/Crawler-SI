@@ -1173,6 +1173,55 @@ Users can register external MCP servers (Streamable HTTP). Trust posture:
 - Financial-pattern tool names are never offered and are blocked at dispatch.
 - Server URLs are SSRF-checked on every request; responses are sanitized
   like first-party connector output and wrapped in the untrusted envelope.
+- **Freefall** (github.com/walidboulanouar/freefall, a voice and screen agent)
+  is the one loopback exception: `http://127.0.0.1:8766/mcp` exactly, a literal
+  IP (no DNS to rebind), only with one `Authorization: Bearer` header of 32+
+  characters (Freefall's own `FREEFALL_MCP_TOKEN`), and only where
+  `FREEFALL_MCP` is on, which the native Mac launcher sets and Docker never
+  does (`services/mcp/client.py`, `is_local_freefall`). Every rule above still
+  applies to it; image blocks (its screen frames) are dropped, as for every
+  MCP result, so Crawler's model gets Freefall's text only. Freefall's own
+  gate (confirm before send, delete, pay or password; Esc twice stops it;
+  Drive mode needs consent in its app) sits behind Crawler's card.
+
+## "Ask me about every text"
+
+The owner's one switch on Automations (`POST /api/triggers/imessage/everyone`,
+no tool can make it) reads every one-on-one iMessage, from anyone. Group chats
+and the owner's own texts never start a run, and a sender another iMessage
+trigger lists stays that trigger's. Each text is untrusted data in the run's
+seed, under the "Text autopilot" switch, a $1 budget and 30 runs a day.
+
+- The run only reads (`documents.find`: file names in ~/Documents, never
+  contents; `web.search`) and proposes: its writes (`imessage.reply`, Gmail
+  `send_email`) are approval cards, always. "Book without asking" cannot be
+  turned on for it, and `uncarded` never lets one of its calls skip its card.
+- A text back goes only to the person who texted (pinned in code, as for the
+  booking autopilot). An email goes where the card says, and the card names the
+  file it attaches; `send_email` checks the attachment again when it sends: a
+  "~/Documents/..." path, resolved, inside the real ~/Documents (no link may
+  lead out), not hidden, at most 15 MB.
+- A waiting card shows a macOS notification: a fixed script run with
+  `osascript`, its words passed as argv, made of fixed text and the sender's
+  handle only, never the text.
+
+## Finding a site's API (reverse-api-engineer)
+
+`site_api.discover` (capability `site_api`, off by default, high risk) starts
+reverse-api-engineer to find the JSON API a site's own pages call
+(`services/tools/site_api.py`). It runs only after the owner approves its
+card, never in unattended runs, and a site marked Blocked is refused before
+the card. The start URL must be a public http(s) address. Only that program
+runs, without a shell, with options written `--name=value`, `--headless` (a
+separate browser, never the owner's signed-in Chrome), in an empty temporary
+folder and with an environment holding only PATH, HOME, user and locale:
+Crawler's database URL, encryption key and provider keys never reach its
+agent. Crawler never runs the client it writes; the model reads the
+endpoints its notes name with `web.fetch_page` (which reads
+`application/json`), under the SSRF check, pinning, site rules and untrusted
+fence of any page. It does not get past bot checks, CAPTCHAs or sign-in
+walls. Known gap: the start URL is checked, but the pages its browser then
+opens are not routed through Crawler's egress proxy.
 
 ## Operational hardening
 
@@ -1354,3 +1403,25 @@ setup and for the defaults it leaves behind. (S10, the everyday-browser rule, is
 - **S11. Always stoppable, always visible.** The worm shows what Crawler is doing. The
   Stop button ends a turn, and moving the mouse stops desktop control. Not built yet:
   a global "press Esc twice" stop, which needs a shortcut in the desktop shell.
+
+## The heartbeat
+
+`services/automation/heartbeat.py`, off unless `HEARTBEAT_SECONDS` is set (the
+Mac app's start script sets 30 for the demo, with a full check every
+`HEARTBEAT_FULL_SECONDS`, 120).
+
+- Its trusted prompt is the owner's own `HEARTBEAT.md` (written from a template
+  the first time, mode 0600, at most 6000 characters). New one-on-one texts
+  reach the model only as untrusted seed data, never in the prompt; texts an
+  active iMessage trigger takes are left to it.
+- Reads only: Gmail list/read/search, calendar events, file names
+  (`documents.find`), web search. Its one write, Gmail `send_email`, is
+  always an approval card. No browser, desktop, memory, schedule or tool
+  changes (the unattended fence, as for every scheduled task).
+- Without news, the model runs at most every `HEARTBEAT_FULL_SECONDS`; never
+  two at once, never while the owner has a turn in flight, only while
+  "Scheduled tasks" is on, at most $0.50 a run, recorded in the automation
+  ledger under the scheduled tasks' shared budget.
+- A run with nothing to say answers HEARTBEAT_OK and is delivered nowhere.
+  Otherwise the answer goes to the owner's own linked chats, and the Mac shows
+  a notification whose text is fixed by Crawler (never from the model).

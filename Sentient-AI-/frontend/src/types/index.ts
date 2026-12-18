@@ -1465,7 +1465,7 @@ export interface TriggerItem {
   status: "active" | "paused" | "error";
   last_fired_at: string | null;
   last_error?: string;
-  filters?: { senders?: string[]; autopilot?: boolean };
+  filters?: { senders?: string[]; autopilot?: boolean; everyone?: boolean };
   prompt?: string;
   /** iMessage triggers and the email watch only: the owner's "Book without asking". */
   autopilot?: boolean;

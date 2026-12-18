@@ -1872,6 +1872,50 @@ register_default_policies(
     }
 )
 
+# Find a site's API (capability "site_api", off by default): reverse-api-engineer
+# finds the JSON API a site's pages use, and the model reads it with
+# web.fetch_page. site_api.discover is an EXECUTE, always_confirm and in the
+# executor's confirm set; the unattended fence never offers the family; site
+# rules refuse a Blocked site before the card (services/tools/site_api.py).
+from services.tools.site_api import MAX_GOAL_CHARS as SITE_API_MAX_GOAL  # noqa: E402
+from services.tools.site_api import SiteApiToolkit  # noqa: E402
+
+CONNECTOR_CATALOG["site_api"] = [
+    ToolSpec(
+        "discover",
+        "Find the JSON API a website's own pages call, when web.fetch_page reads the page as empty "
+        "or without the data. Starts reverse-api-engineer on this computer (a separate browser, "
+        "several minutes); the user approves every run. Returns notes naming the endpoints: read "
+        "them with web.fetch_page. Never run the client it writes. It does not get past bot "
+        "checks, CAPTCHAs or sign-in.",
+        ActionCategory.EXECUTE,
+        _schema(
+            url={
+                "type": "string",
+                "description": "The public page that shows the data (http or https)",
+                "required": True,
+            },
+            goal={
+                "type": "string",
+                "description": f"What data to get, in plain words (at most {SITE_API_MAX_GOAL} characters)",
+                "required": True,
+            },
+        ),
+        always_confirm=True,
+    ),
+]
+BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "site_api")
+_BUILTIN_STANCE["site_api"] = "user_confirm"
+register_default_policies(
+    {
+        ("site_api", ActionCategory.READ): PermissionTier.HARD_BLOCKED,
+        ("site_api", ActionCategory.WRITE): PermissionTier.HARD_BLOCKED,
+        ("site_api", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
+        ("site_api", ActionCategory.EXECUTE): PermissionTier.USER_CONFIRM,
+        ("site_api", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
+    }
+)
+
 # Text autopilot (capability "text_autopilot", services/imessage/autopilot.py):
 # imessage.reply texts back the one person whose text started the run, in
 # the same chat. A WRITE behind a card every time; only the autopilot's own
@@ -1902,6 +1946,40 @@ register_default_policies(
         ("imessage", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
         ("imessage", ActionCategory.EXECUTE): PermissionTier.HARD_BLOCKED,
         ("imessage", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
+    }
+)
+
+# Find files in ~/Documents by name (claimed by "Text autopilot"): names, sizes
+# and dates only, never contents. A file leaves the Mac only as a Gmail
+# send_email attachment, behind its card (services/tools/documents.py).
+from services.tools.documents import DocumentsToolkit  # noqa: E402
+
+CONNECTOR_CATALOG["documents"] = [
+    ToolSpec(
+        "find",
+        "Find the user's files in their Documents, Downloads and Desktop folders by name "
+        "(like 'resume'): name, "
+        "path, size and date, newest first. Pass a path to gmail send_email's attachment "
+        "to email the file. Does not read what is in a file.",
+        ActionCategory.READ,
+        _schema(
+            query={
+                "type": "string",
+                "description": "Words in the file's name",
+                "required": True,
+            }
+        ),
+    ),
+]
+BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "documents")
+_BUILTIN_STANCE["documents"] = "auto_approve"
+register_default_policies(
+    {
+        ("documents", ActionCategory.READ): PermissionTier.AUTO_APPROVE,
+        ("documents", ActionCategory.WRITE): PermissionTier.HARD_BLOCKED,
+        ("documents", ActionCategory.DELETE): PermissionTier.HARD_BLOCKED,
+        ("documents", ActionCategory.EXECUTE): PermissionTier.HARD_BLOCKED,
+        ("documents", ActionCategory.FINANCIAL): PermissionTier.HARD_BLOCKED,
     }
 )
 
@@ -2001,6 +2079,8 @@ _BUILTIN_STARTER_TOOLS: frozenset[str] = frozenset(
 
         # Apple Shortcuts (its list comes along: context_manager.LADDER_COMPANIONS).
         "shortcuts.run",
+        # Find a site's API (its playbook: runtime.SYSTEM_PROMPT).
+        "site_api.discover",
         # "Have Crawler get it" (its playbook: runtime.SERVICE_KEYS_SYSTEM_PROMPT).
         "service_keys.save_from_clipboard",
     }
@@ -2028,6 +2108,7 @@ LEAD_STARTER_TOOLS: frozenset[str] = frozenset(
         "triggers.create",
         "video.transcript",
         "shortcuts.run",
+        "site_api.discover",
     }
 )
 
@@ -3103,6 +3184,7 @@ class ConnectorToolExecutor:
         security_toolkit: Optional[SecurityToolkit] = None,
         shortcuts_toolkit: Optional[ShortcutsToolkit] = None,
         service_keys_toolkit: Optional[ServiceKeysToolkit] = None,
+        site_api_toolkit: Optional[SiteApiToolkit] = None,
     ) -> None:
         self._session_factory = session_factory
         self._web = web_toolkit or WebToolkit()
@@ -3151,6 +3233,8 @@ class ConnectorToolExecutor:
         execute = ActionCategory.EXECUTE
         shortcuts = shortcuts_toolkit or ShortcutsToolkit()
         self._shortcuts = shortcuts
+        site_api = site_api_toolkit or SiteApiToolkit()
+        documents = DocumentsToolkit()
         # main.py hands in the one built on the app's InstallationService;
         # unwired, every save is refused.
         service_keys = service_keys_toolkit or ServiceKeysToolkit(None, session_factory)
@@ -3322,6 +3406,12 @@ class ConnectorToolExecutor:
                 lambda a, p, uid, ok: skills.execute(a, p, uid),
                 frozenset({read}),
             ),
+            # Names, sizes and dates in ~/Documents only, never contents.
+            "documents": _Builtin(
+                "Documents",
+                lambda a, p, uid, ok: documents.execute(a, p),
+                frozenset({read}),
+            ),
 
             # Running one of the owner's Shortcuts (EXECUTE) is never done on
             # the model's say-so: it runs only re-dispatched with approved=True
@@ -3332,6 +3422,15 @@ class ConnectorToolExecutor:
                 frozenset({read, execute}),
                 confirm=frozenset({execute}),
                 confirm_note="runs one of your Shortcuts on this Mac",
+            ),
+            # reverse-api-engineer starts its own agent and browser on this
+            # computer: only re-dispatched with approved=True after the card.
+            "site_api": _Builtin(
+                "Find a site's API",
+                lambda a, p, uid, ok: site_api.execute(a, p),
+                frozenset({execute}),
+                confirm=frozenset({execute}),
+                confirm_note="starts reverse-api-engineer, which opens this site in a separate browser",
             ),
             # Saving the key the owner copied runs only re-dispatched with
             # approved=True after the owner said yes to its card; the toolkit

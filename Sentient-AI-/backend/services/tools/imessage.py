@@ -170,7 +170,7 @@ class IMessageToolkit:
 
     async def _allowed(self, user_id: str, trigger_id: str, to: str) -> bool:
         """The trigger is the owner's, active, an iMessage trigger, and still
-        lists *to*."""
+        lists *to* (or is "Ask me about every text")."""
         from models.event_trigger import EventTrigger
 
         if self._session_factory is None:
@@ -180,14 +180,12 @@ class IMessageToolkit:
                 row = await session.get(EventTrigger, uuid.UUID(trigger_id))
         except (TypeError, ValueError):
             return False
-        senders = (row.filters or {}).get("senders") if row is not None else None
         return (
             row is not None
             and str(row.user_id) == str(user_id)
             and row.status == "active"
             and row.source == autopilot.IMESSAGE
-            and isinstance(senders, list)
-            and to in senders
+            and autopilot.listens_to(row.filters, to)
         )
 
 

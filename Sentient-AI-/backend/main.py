@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 from contextlib import asynccontextmanager
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -167,6 +168,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # top10:event_triggers
     await app.state.triggers.start()
     await app.state.imessage_poller.start()
+    if app.state.heartbeat is not None:
+        await app.state.heartbeat.start()
 
     # top10:permission_tiers
 
@@ -194,6 +197,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # top10:permission_tiers
 
     # top10:event_triggers
+    if app.state.heartbeat is not None:
+        await app.state.heartbeat.stop()
     await app.state.imessage_poller.stop()
     await app.state.triggers.stop()
 
@@ -1037,6 +1042,27 @@ async def wire_services(
 
     app.state.imessage_poller = IMessagePoller(
         session_factory, triggers=app.state.triggers, enabled=_poll_imessages
+    )
+
+    # The heartbeat: Crawler goes through the owner's HEARTBEAT.md on its own
+    # every HEARTBEAT_SECONDS (off at 0), while "Scheduled tasks" is on.
+    from services.automation.heartbeat import Heartbeat
+    from services.automation.ledger import AutomationLedger
+    from services.capabilities.scheduled_tasks import CAPABILITY as SCHEDULED_TASKS
+
+    app.state.heartbeat = (
+        Heartbeat(
+            session_factory,
+            runner=unattended_runner,
+            ledger=AutomationLedger(session_factory),
+            send=app.state.owner_send,
+            seconds=settings.HEARTBEAT_SECONDS,
+            full_seconds=settings.HEARTBEAT_FULL_SECONDS,
+            enabled=_autopilot_gate(installation, SCHEDULED_TASKS.key),
+            path=Path(settings.HEARTBEAT_FILE).expanduser() if settings.HEARTBEAT_FILE else None,
+        )
+        if settings.HEARTBEAT_SECONDS > 0 and unattended_runner is not None
+        else None
     )
 
     # top10:permission_tiers

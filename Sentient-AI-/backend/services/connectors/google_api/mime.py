@@ -165,8 +165,12 @@ def build_raw(
     *,
     cc: Optional[str] = None,
     extra_headers: Optional[dict[str, str]] = None,
+    attachment: Optional[tuple[str, bytes]] = None,
 ) -> str:
-    """A base64url RFC 5322 message Gmail's ``raw`` field accepts."""
+    """A base64url RFC 5322 message Gmail's ``raw`` field accepts, with
+    *attachment* (file name, bytes) when given."""
+    import mimetypes
+
     message = EmailMessage(policy=email.policy.SMTP)
     message["To"] = to
     if cc:
@@ -175,4 +179,9 @@ def build_raw(
     for name, value in (extra_headers or {}).items():
         message[name] = value
     message.set_content(body)
+    if attachment is not None:
+        filename, data = attachment
+        kind = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        maintype, subtype = kind.split("/", 1)
+        message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
     return base64.urlsafe_b64encode(message.as_bytes()).decode()

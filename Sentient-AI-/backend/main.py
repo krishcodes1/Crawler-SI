@@ -1058,10 +1058,19 @@ async def wire_services(
         if await calendar_errands_on():
             await app.state.calendar_errands.scan_once()
 
+    async def _heartbeat_budget() -> dict[str, Any]:
+        return {
+            "run_cap_cents": 50,
+            "day_cap_cents": settings.HEARTBEAT_DAY_CAP_CENTS,
+            "runs_per_day": settings.HEARTBEAT_RUNS_PER_DAY,
+        }
+
     app.state.heartbeat = (
         Heartbeat(
             session_factory,
-            runner=unattended_runner,
+            runner=unattended_runner.heartbeat_runner(_heartbeat_budget)
+            if unattended_runner is not None
+            else None,
             ledger=AutomationLedger(session_factory),
             send=app.state.owner_send,
             seconds=settings.HEARTBEAT_SECONDS,

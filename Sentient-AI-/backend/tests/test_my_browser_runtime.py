@@ -342,3 +342,42 @@ async def test_open_url_with_the_switch_off_is_refused_without_a_card(tab):
     assert [b.policy for b in response.blocked_actions] == ["computer_rule"]
     assert "Use my browser" in response.blocked_actions[0].reason
     assert not any(c[0] == "/usr/bin/open" for c in tab.calls)
+
+
+def test_a_webmail_inbox_writes_with_no_card_but_sending_and_risky_clicks_ask():
+    click = {"action": "click", "ref": "d1"}
+    gmail = {"host": "mail.google.com", "title": "Inbox - Gmail"}
+    assert covers(bound(click, target="Compose", **gmail))
+    assert covers(bound(click, target="To recipients", **gmail))
+    assert covers(bound({"action": "type", "text": "Hey Rafi,\n\nHere it is."}, **gmail))
+    assert covers(bound({"action": "key", "keys": "enter"}, **gmail))
+    assert covers(
+        bound({"action": "open_url", "url": "https://mail.google.com/mail/u/0/#inbox"}, **gmail)
+    )
+    assert covers(bound({"action": "scroll"}, **gmail))
+    for risky in (
+        "Send",
+        "Attach files",
+        "Delete",
+        "Archive",
+        "Forward",
+        "Settings",
+        "Report spam",
+        "Discard draft",
+        "Move to",
+        "Labels",
+        "Mark as read",
+        "Create filter",
+    ):
+        assert not covers(bound(click, target=risky, **gmail)), risky
+    assert not covers(bound({"action": "key", "keys": "cmd+enter"}, **gmail))
+    assert not covers(
+        bound(
+            {"action": "open_url", "url": "https://mail.google.com/mail/u/0/#settings/filters"},
+            **gmail,
+        )
+    )
+    # Sign-in and account pages still ask for every step.
+    assert not covers(bound(click, host="accounts.google.com", target="Next"))
+    assert not covers(bound(click, host="myaccount.google.com", target="Security"))
+    assert not covers(bound(click, host="www.chase.com", target="Statements"))

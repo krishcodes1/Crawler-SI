@@ -232,6 +232,9 @@ class Settings(BaseSettings):
     # a model run starts only on news or every HEARTBEAT_FULL_SECONDS.
     HEARTBEAT_SECONDS: int = 0
     HEARTBEAT_FULL_SECONDS: int = 300
+    # The heartbeat's own rolling 24-hour budget (not the scheduled tasks').
+    HEARTBEAT_DAY_CAP_CENTS: int = 300
+    HEARTBEAT_RUNS_PER_DAY: int = 400
     # Where HEARTBEAT.md lives ("" = ~/Library/Application Support/Crawler AI/).
     HEARTBEAT_FILE: str = ""
     # Client ids (and Google's Desktop-app secret, which Google treats as

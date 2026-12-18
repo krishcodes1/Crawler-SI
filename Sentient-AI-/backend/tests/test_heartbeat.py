@@ -200,3 +200,20 @@ async def test_the_next_run_carries_what_was_told_and_scans_run_on_full_checks(
     clock["t"] += 300
     await beat.beat()
     assert scanned == [1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_runs_spend_a_budget_of_their_own(session_factory, owner):
+    import uuid
+
+    from services.automation.ledger import AutomationLedger
+
+    plain = AutomationLedger(session_factory)
+    beats = AutomationLedger(session_factory, heartbeat=True)
+    errands = AutomationLedger(session_factory, errands=True)
+    for origin, cost in ((hb.ORIGIN, 0.30), (f"schedule:{uuid.uuid4()}", 0.05)):
+        run_id = await plain.start_run(owner.id, origin, "schedule")
+        await plain.finish_run(run_id, status="ok", cost_usd=cost)
+    assert await beats.spent_today(owner.id) == (pytest.approx(0.30), 1)
+    assert await plain.spent_today(owner.id) == (pytest.approx(0.05), 1)
+    assert await errands.spent_today(owner.id) == (0.0, 0)

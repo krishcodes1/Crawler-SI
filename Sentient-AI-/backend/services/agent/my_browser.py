@@ -10,7 +10,12 @@ is attended), a step in the chosen browser runs with no card unless it is:
 
 - on a sensitive site (services/security/sensitive_hosts.py: banks, card
   issuers, brokers, crypto, payments, email and sign-in accounts, password
-  managers, government, health, Crawler's own pages): every step asks;
+  managers, government, health, Crawler's own pages): every step asks.
+  The one exception is a webmail inbox (``WEBMAIL_HOSTS``): the owner asked
+  for an email to be written there, so opening it, Compose, typing the
+  address, subject and body and scrolling run with no card, while sending,
+  attaching a file and anything that deletes, archives, forwards, files mail
+  away or opens settings or filters (``_MAIL_RISK_WORDS``) still asks;
 - a step that places an order, pays or subscribes (the toolkit's checkout
   facts): ONE checkout card with the total and item lines read from the
   page, and only within the daily spending limit (``limit_refusal``; the
@@ -71,6 +76,26 @@ _SEND_WORDS = re.compile(
     r"|submit|forward|invite)\b",
     re.IGNORECASE,
 )
+# Webmail inboxes: routine writing steps run with no card (see above).
+WEBMAIL_HOSTS = frozenset(
+    {
+        "mail.google.com",
+        "outlook.live.com",
+        "outlook.office.com",
+        "outlook.office365.com",
+        "mail.yahoo.com",
+        "mail.proton.me",
+        "app.fastmail.com",
+    }
+)
+# Words on a webmail control that change, move or give away mail, or open
+# its settings: always a card there.
+_MAIL_RISK_WORDS = re.compile(
+    r"\b(?:delet\w*|trash|bin|archiv\w*|spam|junk|report\w*|block\w*|settings?|filters?"
+    r"|forward\w*|unsubscrib\w*|move\w*|labels?|mark\w*|mute\w*|empty|discard\w*|accounts?"
+    r"|sign\s*out|log\s*out|passwords?|rules?|vacation|auto-?reply|imap|pop)\b",
+    re.IGNORECASE,
+)
 _BLOCKED_MODIFIERS = frozenset({"cmd", "ctrl", "alt", "win"})
 _OFF = (
     "Opening pages in your own browser needs 'Use my browser' on (Settings, under "
@@ -111,12 +136,16 @@ def covers(arguments: Any) -> bool:
         # The toolkit writes web facts for these only when they name the browser.
         return True
     host = page.get("host")
-    if not isinstance(host, str) or not host or sensitive_reason(host):
+    if not isinstance(host, str) or not host:
+        return False
+    mail = host.lower() in WEBMAIL_HOSTS
+    if sensitive_reason(host) and not mail:
         return False
     if page.get("checkout") is not None:
         return False
     if action == "open_url":
-        return True
+        url = str(arguments.get("url") or "").lower()
+        return not (mail and _MAIL_RISK_WORDS.search(url.replace("/", " ").replace("#", " ")))
     app = screen.get("app")
     if not isinstance(app, str) or not rules.same_app(app, browser):
         return False
@@ -128,7 +157,10 @@ def covers(arguments: Any) -> bool:
         return True
     if action == "type":
         text = arguments.get("text")
-        return isinstance(text, str) and not (social and ("\n" in text or "\r" in text))
+        # A line break in a mail body is a new line; in a chat it sends.
+        return isinstance(text, str) and not (
+            social and not mail and ("\n" in text or "\r" in text)
+        )
     if action == "key":
         try:
             combo = keymod.parse_combo(arguments.get("keys"))
@@ -136,13 +168,15 @@ def covers(arguments: Any) -> bool:
             return False
         if combo.modifiers & _BLOCKED_MODIFIERS:
             return False
-        return not (social and combo.key == "enter")
+        return not (social and not mail and combo.key == "enter")
     if action in ("click", "double_click"):
         target = screen.get("target")
         name = str(target.get("name") or "") if isinstance(target, Mapping) else ""
         if not isinstance(arguments.get("ref"), str) or not name.strip():
             return False
         if _FILE_WORDS.search(name):
+            return False
+        if mail and _MAIL_RISK_WORDS.search(name):
             return False
         return not (social and _SEND_WORDS.search(name))
     return False

@@ -159,7 +159,15 @@ def active_tab(browser: Browser) -> Optional[tuple[str, str]]:
     try:
         out = run([OSASCRIPT, "-e", browser.script])
     except Exception as exc:
-        logger.info("my_browser_tab_unknown", browser=browser.key, error_type=type(exc).__name__)
+        # macOS's error number only ("-1743": Crawler may not control this
+        # browser, Privacy & Security > Automation), never the message.
+        code = re.search(r"\((-\d{3,5})\)\s*$", str(exc))
+        logger.info(
+            "my_browser_tab_unknown",
+            browser=browser.key,
+            error_type=type(exc).__name__,
+            code=code.group(1) if code else None,
+        )
         return None
     url, _, title = (out or "").strip("\n").partition("\n")
     url = url.strip()

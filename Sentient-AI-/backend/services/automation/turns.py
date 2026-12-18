@@ -152,6 +152,20 @@ class UnattendedTurnRunner:
             clock=self._clock,
         )
 
+    def heartbeat_runner(self, settings: SettingsSource) -> "UnattendedTurnRunner":
+        """This runner's twin for the heartbeat: *settings* answer its own
+        budget, a ledger that sums only heartbeat runs, one run at a time."""
+        return UnattendedTurnRunner(
+            runtime=self._runtime,
+            session_factory=self._session_factory,
+            build_context=self._build_context,
+            usage_columns=self._usage_columns,
+            settings=settings,
+            ledger=AutomationLedger(self._session_factory, clock=self._clock, heartbeat=True),
+            max_concurrent=1,
+            clock=self._clock,
+        )
+
     async def _caps(self) -> tuple[float, float, int]:
         """(per-run USD, per-day USD, runs per day) from the owner's
         settings; the defaults when they cannot be read."""

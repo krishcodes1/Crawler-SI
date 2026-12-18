@@ -11,6 +11,9 @@ same table but have a budget of their own: a ledger made with
 so a 40-cent errand never stops the morning briefing. The calendar finder's
 note reads (origin ``calendar:``) are rows too, one per model call, so their
 daily cap holds across restarts (``spent_since``); no run budget counts them.
+Heartbeat runs (origin ``heartbeat:``) have a budget of their own the same
+way (``heartbeat=True``), so a fast demo heartbeat never stops a scheduled
+task, nor the other way round.
 Rows hold ids, statuses, token counts and cost only.
 """
 
@@ -56,6 +59,7 @@ RETENTION_DAYS = 90
 ERRAND_ORIGIN = "errand:"
 # The origin prefix of the calendar finder's note reads (services/errands).
 CALENDAR_ORIGIN = "calendar:"
+HEARTBEAT_ORIGIN = "heartbeat:"
 PRUNE_BATCH = 500
 _ERROR_CHARS = 200
 _FINISH_FIELDS = frozenset(
@@ -90,10 +94,12 @@ class AutomationLedger:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         errands: bool = False,
+        heartbeat: bool = False,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._errands = errands
+        self._heartbeat = heartbeat
 
     async def start_run(
         self,
@@ -172,6 +178,7 @@ class AutomationLedger:
         since = self._clock() - timedelta(hours=24)
         errand = AutomationRun.origin.startswith(ERRAND_ORIGIN, autoescape=True)
         calendar = AutomationRun.origin.startswith(CALENDAR_ORIGIN, autoescape=True)
+        beat = AutomationRun.origin.startswith(HEARTBEAT_ORIGIN, autoescape=True)
         query = select(
             func.coalesce(func.sum(AutomationRun.cost_usd), 0.0),
             func.count(AutomationRun.id),
@@ -181,6 +188,7 @@ class AutomationLedger:
             AutomationRun.status.not_in(SKIPPED_STATUSES),
             errand if self._errands else ~errand,
             ~calendar,
+            beat if self._heartbeat else ~beat,
         )
         skip = _uuid(exclude) if exclude is not None else None
         if skip is not None:

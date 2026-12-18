@@ -25,8 +25,9 @@ purchase card), so purchases planned in the calendar start within minutes
 instead of the next day.
 
 Never two runs at once, never while the owner has a turn in flight, only
-while "Scheduled tasks" is on, recorded in the automation ledger and paid
-from the same budget as every scheduled run.
+while "Scheduled tasks" is on, recorded in the automation ledger under a
+budget of its own (origin ``heartbeat:``, ``HEARTBEAT_DAY_CAP_CENTS`` and
+``HEARTBEAT_RUNS_PER_DAY``), so it never uses up the scheduled tasks'.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from services.notifications.sweeper import Gate, SweepLoop
 
 logger = structlog.get_logger(__name__)
 
-ORIGIN = "schedule:heartbeat"
+ORIGIN = "heartbeat:owner"
 LABEL = "Heartbeat"
 MIN_SECONDS = 15
 MAX_CHECKLIST_CHARS = 6000

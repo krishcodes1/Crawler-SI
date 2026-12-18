@@ -1428,7 +1428,25 @@ Mac app's start script sets 30 for the demo, with a full check every
 - Without news, the model runs at most every `HEARTBEAT_FULL_SECONDS`; never
   two at once, never while the owner has a turn in flight, only while
   "Scheduled tasks" is on, at most $0.50 a run, recorded in the automation
-  ledger under the scheduled tasks' shared budget.
+  ledger under a budget of its own (origin `heartbeat:`;
+  `HEARTBEAT_DAY_CAP_CENTS`, default $3 a rolling day, and
+  `HEARTBEAT_RUNS_PER_DAY`), so it never uses up the scheduled tasks'.
 - A run with nothing to say answers HEARTBEAT_OK and is delivered nowhere.
   Otherwise the answer goes to the owner's own linked chats, and the Mac shows
   a notification whose text is fixed by Crawler (never from the model).
+
+## "Use my browser" in a webmail inbox
+
+`services/agent/my_browser.py` (`WEBMAIL_HOSTS`). The owner asked that an email
+written in their own browser not need a card per click. In a turn the owner
+started, on Gmail, Outlook, Yahoo, Proton or Fastmail webmail, opening the inbox,
+Compose, typing the address, subject and body (line breaks included) and
+scrolling run with no card. Still a card every time: Send (and any send,
+reply or forward word), attaching or uploading a file, a shortcut with
+Cmd/Ctrl/Alt (Cmd+Enter sends), and any control or address that deletes,
+archives, moves, labels, marks, reports, blocks, unsubscribes, discards or
+opens settings, filters, rules, forwarding or accounts (`_MAIL_RISK_WORDS`).
+Account and sign-in pages (accounts.google.com, myaccount.google.com...) and
+every other sensitive site keep a card on every step. A tab whose address
+cannot be read keeps every card, as before; the log keeps macOS's error
+number for it (`-1743`: Automation permission missing).

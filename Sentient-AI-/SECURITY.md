@@ -1638,3 +1638,26 @@ What a card shows changed; what is approved, and what code checks, did not.
 - **The card in the app** is the page's own surface, not a yellow box: who
   is asking, the sentence in the largest type, the rows, any warning right
   above the question, then Deny and Approve.
+
+## The heartbeat opens a link its own search found
+
+`services/agent/unattended.py` (`_search_link`, `note_result`),
+`services/automation/heartbeat.py`. 2026-12-18: a calendar event said "book a
+table at Bhatti Indian Grill". The heartbeat found the restaurant with a web
+search, was refused its page ("only opens links from what you asked for"),
+the agent team marked that part failed, and the owner was never told about
+the dinner.
+
+- **One more link opens, and only in a heartbeat run** (origin
+  `heartbeat:`): a `web.fetch_page` of a link exactly as a `web.search` in
+  the same run returned it, give or take the last slash. The search engine
+  wrote that link, not the model, so it carries none of the owner's details.
+  A link the model put together (a searched link with a query added), a link
+  from an email, a text or a page, and every link in a scheduled task or a
+  trigger run are refused as before (`UNATTENDED_TAINT_POLICY`). The search
+  query itself is still checked for addresses and codes.
+- **Every heartbeat run is one run, never the agent team's.** A team part
+  that fails its check is left out of the reply together with what it
+  found; a heartbeat that drops a finding is worse than a slower one. The
+  run keeps its own limits (8 rounds, 150 s, $0.50) and every write is
+  still a card.

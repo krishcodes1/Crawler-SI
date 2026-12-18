@@ -492,7 +492,10 @@ class Heartbeat:
                     reads=READS,
                     writes=WRITES,
                     seed_results=tuple(seed),
-                    direct=bool(texts),
+                    # Never the agent team: its planner does not see the
+                    # texts, and on 2026-12-18 the part that found a dinner
+                    # to book failed its check and the reply left it out.
+                    direct=True,
                     conversation_id=self._conversation_id,
                     conversation_title=LABEL,
                     max_usd=MAX_USD,

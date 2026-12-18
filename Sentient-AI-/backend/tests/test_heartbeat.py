@@ -193,7 +193,8 @@ async def test_the_next_run_carries_what_was_told_and_scans_run_on_full_checks(
     # planner never sees the text), and the full check keeps its own time.
     assert scanned == [1]
     second = runner.requests[1]
-    assert second.direct and not first.direct and "only for them" in second.prompt
+    # Every heartbeat run stays away from the team (a failed part's finds are dropped).
+    assert second.direct and first.direct and "only for them" in second.prompt
     told = [r for r in second.seed_results if r.name == "heartbeat.already_told"]
     assert told and told[0].data["reports"][0]["said"] == "Your PR checks failed."
     assert "The last check was at" in second.prompt and "never say it again" in second.prompt
@@ -202,7 +203,7 @@ async def test_the_next_run_carries_what_was_told_and_scans_run_on_full_checks(
     assert await beat.beat() == 0 and scanned == [1]  # nothing new, not due
     clock["t"] += 240  # 300 s after the first full check, not after the text's run
     await beat.beat()
-    assert scanned == [1, 1] and not runner.requests[2].direct
+    assert scanned == [1, 1] and runner.requests[2].direct
 
 
 @pytest.mark.asyncio

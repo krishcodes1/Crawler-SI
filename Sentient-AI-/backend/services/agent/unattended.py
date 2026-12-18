@@ -150,6 +150,9 @@ _ALWAYS_READ = frozenset({"reminders.now"})
 # (``_errand_link_reason``), and they never click.
 _ERRAND_READ = "browser.read"
 _SEARCH = "web.search"
+_PAGE_READ = "web.fetch_page"
+# The heartbeat's runs (services/automation/heartbeat.py ORIGIN).
+HEARTBEAT_ORIGIN_PREFIX = "heartbeat:"
 _LINK_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 # A phone, account or order number in a link: seven digits or more.
 _DIGITS_RE = re.compile(r"\d{7,}")
@@ -180,8 +183,9 @@ class UnattendedRun:
     the turn parks. An errand run lists its browser steps (browser.act) among its
     reads. ``searched`` is filled as the turn runs (``note_result``): the
     links and sites the run's web searches returned. ``direct`` keeps the
-    turn away from the agent team: for a run whose seed data says what to do
-    (a new text), since the team's planner never sees seed data."""
+    turn away from the agent team: the heartbeat's runs, since the team's
+    planner never sees seed data (a new text) and a part that fails its
+    check is left out of the reply with what it found."""
 
     label: str
     origin: str
@@ -321,9 +325,10 @@ def _outcome_link(run: UnattendedRun, url: str) -> bool:
 
 def note_result(run: UnattendedRun, canonical: str, result: Any) -> None:
     """Remember the links (and their sites) a web search in an errand run
-    returned: the run's page reads may open them (``taint_refusal``). The
-    runtime calls it with every result of an unattended turn."""
-    if not run.errand or canonical != _SEARCH or not isinstance(result, Mapping):
+    or a heartbeat returned: the run's page reads may open them
+    (``taint_refusal``). The runtime calls it with every result of an
+    unattended turn."""
+    if not (run.errand or _heartbeat(run)) or canonical != _SEARCH or not isinstance(result, Mapping):
         return
     rows = result.get("results")
     for row in rows if isinstance(rows, list) else ():
@@ -333,6 +338,28 @@ def note_result(run: UnattendedRun, canonical: str, result: Any) -> None:
             host = _host(url)
             if host:
                 run.searched.add(host)
+
+
+def _heartbeat(run: UnattendedRun) -> bool:
+    return run.origin.startswith(HEARTBEAT_ORIGIN_PREFIX)
+
+
+def _search_link(run: UnattendedRun, canonical: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether this is a heartbeat's page read of a link exactly as a web
+    search in the same run returned it (give or take the last slash). The
+    owner's checklist says things like "find that place's own booking
+    page", which no run could do while every link from a result was
+    refused: on 2026-12-18 a dinner that needed a table was found and then
+    dropped that way. The search engine wrote such a link, not the model,
+    so it carries none of the owner's details; any other link, and every
+    link the model put together itself, is still refused."""
+    url = arguments.get("url") if isinstance(arguments, Mapping) else None
+    if canonical != _PAGE_READ or not _heartbeat(run) or not isinstance(url, str):
+        return False
+    text = url.strip()
+    if not text.lower().startswith(("https://", "http://")):
+        return False
+    return bool({text, text.rstrip("/"), text.rstrip("/") + "/"} & run.searched)
 
 
 def must_card(run: UnattendedRun, canonical: str) -> bool:
@@ -387,6 +414,8 @@ def taint_refusal(
             "Skipped: in a background errand I only open your own link and links a search "
             f"found, and {reason}."
         )
+    if _search_link(run, canonical, arguments):
+        return None
     if canonical in _FULL_TAINT_TOOLS:
         reason = taint.taint_reason(arguments, trusted=run.trusted_text)
     elif canonical in _INDICATOR_TAINT_TOOLS:

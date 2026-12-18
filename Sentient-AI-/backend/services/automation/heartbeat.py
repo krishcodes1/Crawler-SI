@@ -159,6 +159,11 @@ heartbeat uses your changes.
 - A meeting or class starting in the next 30 minutes: remind me with the
   time and the link or place.
 - Invites I haven't answered: suggest an answer for my OK.
+- An event in the next 7 days that needs a table or a booking I haven't
+  made (it says "book" or "reserve", or it is a meal at a named place): find
+  that place's own booking page and send me the direct link with the day,
+  the time and how many people. Offer to book it in my browser; I'll answer
+  "book it". Once per event.
 
 ## Purchases
 - Notes in my calendar like "Buy <item> for <person> by <date>" become

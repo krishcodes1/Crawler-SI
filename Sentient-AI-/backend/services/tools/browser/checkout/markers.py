@@ -340,6 +340,9 @@ PURCHASE_WORDS: tuple[str, ...] = (
     "complete order", "complete my order", "complete your order", "complete the order",
     "complete purchase", "complete payment", "complete booking", "complete checkout",
     "confirm order", "confirm purchase", "confirm payment", "confirm and pay", "confirm booking",
+    # A table or an appointment is booked by these (OpenTable's last button).
+    "complete reservation", "complete your reservation", "complete my reservation",
+    "confirm reservation", "confirm your reservation", "confirm my reservation",
     "submit order", "submit payment",
     "order now", "book now",
     "subscribe", "subscribe now", "start subscription", "start membership",

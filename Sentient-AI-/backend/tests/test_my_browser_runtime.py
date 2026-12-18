@@ -311,6 +311,33 @@ async def test_only_the_owner_acts_in_the_owners_browser(tab, session_factory):
     assert refused["rule"] == "my_browser_off"
 
 
+@pytest.mark.asyncio
+async def test_a_step_in_another_of_the_owners_browsers_counts_as_their_browser(
+    tab, session_factory, monkeypatch
+):
+    """The owner chose Arc and said "using my chrome browser": the step's own
+    browser is theirs too, so its steps do not all ask."""
+    monkeypatch.setattr(my_browser, "default_app", lambda: "Arc")
+    user_id = await owner(session_factory)
+    fake = chrome_desktop()
+    toolkit = ComputerToolkit(fake, cancel_flag=lambda uid: False)
+    glue = MyBrowserDesktop(toolkit, capability_gate=gate(), session_factory=session_factory)
+    # Chrome is in front: reading it, and every step after, is in Chrome.
+    assert await glue.browser_for(user_id, {"action": "outline"}, observing=True) == CHROME
+    seen = await glue.execute("observe", {"action": "outline"}, user_id, False)
+    assert seen["ok"] and "amazon.com" in str(seen), seen
+    bound = await glue.bind({"action": "click", "ref": ref(seen, '"Delete"')}, user_id)
+    assert bound["_screen"]["web"]["browser"] == CHROME and covers(bound)
+    # An app named to open decides for that step; no browser means the chosen one.
+    assert await glue.browser_for(user_id, {"action": "open_app", "app": "Arc"}) == "Arc"
+    assert await glue.browser_for(user_id, {"action": "open_app", "app": "Calendar"}) == "Arc"
+    fake.front = "Calendar"
+    assert await glue.browser_for(user_id, {"action": "outline"}, observing=True) == "Arc"
+    # Off, or not the owner: no browser at all, whatever is in front.
+    off = MyBrowserDesktop(toolkit, capability_gate=gate(False), session_factory=session_factory)
+    assert await off.browser_for(user_id, {"action": "open_app", "app": CHROME}) is None
+
+
 # ── never unattended ────────────────────────────────────────────────────────
 
 

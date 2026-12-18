@@ -97,6 +97,9 @@ def test_the_name_rule_leaves_ordinary_fields_alone(name):
         ("確定する", True), ("提交订单", True),
         ("Rent HD", True), ("Donate now", True), ("Pre-order", True), ("Preorder", True), ("Reserve", True),
         ("Request to book", True), ("Place bid", True), ("Upgrade now", True), ("Renew", True),
+        # A table is booked by its last button; finding a time books nothing.
+        ("Complete reservation", True), ("Confirm your reservation", True),
+        ("Find a table", False), ("View reservation", False), ("7:00 PM", False),
         ("Böden", False), ("Rentals", False), ("Parent", False), ("Reserved seating", False),
         ("Weiter einkaufen", False), ("Bestellung ansehen", False), ("Métodos de pago", False),
         ("Pagamento sicuro", False), ("In den Warenkorb", False),

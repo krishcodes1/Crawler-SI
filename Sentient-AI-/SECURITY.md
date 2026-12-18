@@ -1505,3 +1505,36 @@ fit, and that a deny be kept so Crawler learns.
 - An address that came from a text still shows the "address seen only in
   content Crawler read" warning on its card: it is the one place the owner
   checks who the mail goes to.
+
+## "Use my browser": any of the owner's browsers, and a table booking asks once
+
+`services/agent/my_browser.py` (`browser_for`), `services/tools/computer/toolkit.py`
+(`browser_in`), `services/tools/browser/checkout/markers.py` (`PURCHASE_WORDS`).
+
+- **Which browser.** The switch had one chosen browser, and a step in any
+  other browser asked for every click. The owner chose Arc, said "using my
+  chrome browser" (2026-12-17), approved six steps in a row, and the address
+  was typed into the address bar on top of the old one because `open_url`
+  exists only in the owner's browser. Now the browser a step is in counts
+  when it is one Crawler knows (the app an `open_app` names, else the app of
+  the last screen read); otherwise the chosen one. Only with the switch on,
+  only for the owner, only in an attended turn, and every rule of `covers`
+  (sensitive sites, sends, checkout, downloads, shortcuts, unnamed controls)
+  holds in each browser. What widens: the no-card steps now also run in the
+  owner's other browsers, which may be signed in to other accounts.
+- **A table.** "Complete reservation" and "Confirm reservation" were not
+  order words, so the last click of a table booking would have run with no
+  card. They are now: a booking with no price gets one plain card, one with
+  a price the checkout card and the spending limit.
+
+## What the heartbeat said is in the chat it was sent to
+
+`api/routes/agent.py` (`note_in_channels`), `main.py` (`_heartbeat_send`).
+The heartbeat's message goes to Telegram, and the owner's answer ("book it")
+starts a turn in the Telegram conversation, which had never seen it. The
+message is now written into that conversation as Crawler's own earlier
+message, word for word as the owner was sent it. It grants nothing: the turn
+that follows is an ordinary attended turn and asks for the same cards. The
+heartbeat's words can repeat what a hostile email or text said, exactly as a
+chat answer that summarised the same email can; the owner's reply is to what
+they read on their phone.

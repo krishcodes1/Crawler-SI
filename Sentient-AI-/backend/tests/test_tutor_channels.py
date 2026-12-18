@@ -262,6 +262,35 @@ async def test_the_tutor_applier_writes_into_the_channel_thread_and_after_new_a_
 
 
 @pytest.mark.asyncio
+async def test_what_crawler_said_on_its_own_is_in_the_next_channel_turn(session_factory):
+    """The heartbeat's message, noted in the Telegram thread, is history for
+    the owner's answer ("book it"); a channel never used gets nothing."""
+    from api.routes.agent import build_chat_applier, note_in_channels
+
+    user, _ = await make_user(session_factory, "noted@example.com")
+    provider = RecordingProvider([LLMResponse(content="Hi"), LLMResponse(content="On it")])
+    runtime = AgentRuntime(
+        config=settings,
+        permission_engine=PermissionEngine(),
+        prompt_guard=RecordingGuard(),
+        audit_service=RecordingAudit(),
+        approval_store=InMemoryApprovalStore(),
+    )
+    use_provider(runtime, provider)
+    chat = build_chat_applier(_app(runtime), session_factory)
+    told = "Heartbeat: dinner tomorrow at 7 has no table. https://example.com/book"
+
+    assert await note_in_channels(session_factory, str(user.id), told) == 0  # no thread yet
+    assert await note_in_channels(session_factory, "not-a-user", told) == 0
+    await chat(str(user.id), "hello")
+    assert await note_in_channels(session_factory, str(user.id), told) == 1
+    await chat(str(user.id), "book it")
+    sent = [(m["role"], m["content"]) for m in provider.calls[-1]["messages"]]
+    assert ("assistant", told) in sent
+    assert sent.index(("assistant", told)) < sent.index(("user", "book it"))
+
+
+@pytest.mark.asyncio
 async def test_the_tutor_applier_refuses_unknown_accounts_and_commands(session_factory):
     from api.routes.agent import build_tutor_applier
 

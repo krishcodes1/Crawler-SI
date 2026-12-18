@@ -3545,6 +3545,52 @@ def build_chat_applier(
     return chat
 
 
+NOTE_CHARS = 4000
+
+
+async def note_in_channels(session_factory: Any, user_id: str, text: str) -> int:
+    """Write *text* as Crawler's own message into the newest conversation of
+    each chat channel the owner has used (the ones build_chat_applier
+    continues), and return how many took it.
+
+    Why: the heartbeat tells the owner something on Telegram ("dinner
+    tomorrow has no table, here is the link"), and their answer ("book it")
+    starts a turn in the Telegram conversation, which never saw that
+    message. With this the turn reads what the owner is answering. The text
+    is what the owner was sent, word for word; it grants nothing: the turn
+    that follows asks for the same cards as any other.
+
+    A channel with no conversation yet is left alone (nothing to continue)."""
+    try:
+        owner = uuid.UUID(str(user_id))
+    except ValueError:
+        return 0
+    noted = 0
+    async with session_factory() as db:
+        for title in CHANNEL_CONVERSATION_TITLES.values():
+            conversation_id = (
+                await db.execute(
+                    select(Conversation.id)
+                    .where(Conversation.user_id == owner, Conversation.title == title)
+                    .order_by(Conversation.updated_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if conversation_id is None:
+                continue
+            db.add(
+                Message(
+                    conversation_id=conversation_id,
+                    role=MessageRole.assistant,
+                    content=str(text)[:NOTE_CHARS],
+                )
+            )
+            noted += 1
+        if noted:
+            await db.commit()
+    return noted
+
+
 def build_tutor_applier(
     app: Any, session_factory: Any = async_session, *, channel: str = "telegram"
 ):

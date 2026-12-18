@@ -248,12 +248,23 @@ class MyBrowserDesktop:
             return False
         return bool(row is not None and row.is_admin)
 
-    async def browser_for(self, user_id: str) -> Optional[str]:
-        """The app name of the owner's chosen browser while "Use my browser"
-        is on and *user_id* is the owner; None otherwise."""
+    async def browser_for(
+        self, user_id: str, params: Any = None, *, observing: bool = False
+    ) -> Optional[str]:
+        """The app name of the owner's browser for this step while "Use my
+        browser" is on and *user_id* is the owner; None otherwise. It is the
+        browser the step is in when Crawler knows it (``browser_in``: the
+        owner said "using my chrome browser" with Arc chosen, and every step
+        asked), else the one they chose. Every rule of ``covers`` holds in
+        each of them."""
         status = (await self._statuses()).get(KEY)
         if getattr(status, "effective", None) != "on" or not await self._owner(user_id):
             return None
+        here = await asyncio.to_thread(
+            self._computer.browser_in, user_id, params, observing=observing
+        )
+        if here is not None:
+            return here
         settings = getattr(status, "settings", None) or {}
         spec = await asyncio.to_thread(web.resolve, settings.get("browser"))
         return spec.app if spec is not None else None
@@ -261,7 +272,7 @@ class MyBrowserDesktop:
     async def execute(
         self, family: str, params: Any, user_id: str, approved: bool
     ) -> dict[str, Any]:
-        browser = await self.browser_for(user_id)
+        browser = await self.browser_for(user_id, params, observing=family == "observe")
         checkout = checkout_of(params) if family == "act" and approved else None
         if checkout is None:
             return await self._computer.execute(
@@ -273,7 +284,7 @@ class MyBrowserDesktop:
         """The card's arguments (``ComputerToolkit.bind`` with the browser),
         or a refusal: open_url with the switch off, an order step whose total
         cannot be read or is over a spending limit."""
-        browser = await self.browser_for(user_id)
+        browser = await self.browser_for(user_id, arguments)
         if arguments.get("action") == "open_url" and browser is None:
             return _refusal("my_browser_off", _OFF)
         bound = self._computer.bind(arguments, user_id=user_id, browser=browser)

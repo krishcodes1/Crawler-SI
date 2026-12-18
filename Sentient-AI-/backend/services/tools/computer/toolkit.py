@@ -951,6 +951,26 @@ class ComputerToolkit:
             state = self._users.get(user_id)
             return state.snapshot if state else None
 
+    def browser_in(
+        self, user_id: str, params: Any = None, *, observing: bool = False
+    ) -> Optional[str]:
+        """The app name of the browser a step is in, when it is one Crawler
+        knows: the app an open_app or focus_window names, else the app of
+        the last screen read (the app in front for a read, or with no screen
+        read yet). None for any other app. The owner works in more than one
+        browser ("using my chrome browser", 2026-12-17), so the executor
+        asks this before it falls back to the one browser they chose."""
+        if isinstance(params, Mapping) and params.get("action") in _APP_ACTIONS:
+            app: Any = params.get("app")
+        else:
+            snapshot = None if observing else self._snapshot(user_id)
+            try:
+                app = snapshot.app if snapshot is not None else self._frontmost()[0]
+            except _Failed:
+                return None
+        spec = web.by_app(app) if isinstance(app, str) and app else None
+        return spec.app if spec is not None else None
+
     def _forget(self, user_id: str) -> None:
         with self._state_lock:
             state = self._users.get(user_id)

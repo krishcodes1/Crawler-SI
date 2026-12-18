@@ -1065,6 +1065,17 @@ async def wire_services(
             "runs_per_day": settings.HEARTBEAT_RUNS_PER_DAY,
         }
 
+    async def _heartbeat_send(user_id: str, text: str) -> bool:
+        # What the heartbeat told the owner goes into their chat's history
+        # too, so "book it" or "yes" on Telegram is read with what it answers.
+        sent = await app.state.owner_send(user_id, text)
+        if sent:
+            try:
+                await agent.note_in_channels(session_factory, user_id, text)
+            except Exception as exc:
+                logger.warning("heartbeat_note_error", error_type=type(exc).__name__)
+        return bool(sent)
+
     app.state.heartbeat = (
         Heartbeat(
             session_factory,
@@ -1072,7 +1083,7 @@ async def wire_services(
             if unattended_runner is not None
             else None,
             ledger=AutomationLedger(session_factory),
-            send=app.state.owner_send,
+            send=_heartbeat_send,
             seconds=settings.HEARTBEAT_SECONDS,
             full_seconds=settings.HEARTBEAT_FULL_SECONDS,
             enabled=_autopilot_gate(installation, SCHEDULED_TASKS.key),

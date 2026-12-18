@@ -3092,7 +3092,8 @@ def shown_links(tool_calls: Any) -> frozenset[str]:
         result = tc.get("result") if isinstance(tc, dict) else None
         if not isinstance(result, dict) or not is_browser_tool(tc.get("name")):
             continue
-        base = result.get("url") if isinstance(result.get("url"), str) else ""
+        url = result.get("url")
+        base = url if isinstance(url, str) else ""
         for key in ("opened_link", "finish_link"):
             # The link a click followed, and the one a person finishes a step
             # on: already without credentials.

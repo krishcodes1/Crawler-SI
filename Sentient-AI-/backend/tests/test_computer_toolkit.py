@@ -1267,6 +1267,14 @@ async def test_backend_refusals_are_refusals_with_the_toolkits_own_words():
     fake.failures["type"] = FocusUnknownError("raw backend text")
     lost = await act(kit, action="type", ref=ref(await observe(kit), '"Subject"'), text="x")
     assert_refused(lost, "focus_unknown")
+
+    # The cursor stayed in another text field: nothing typed, and said so.
+    from services.tools.computer.backend import FocusElsewhereError
+
+    fake.failures["type"] = FocusElsewhereError("raw backend text")
+    wrong = await act(kit, action="type", ref=ref(await observe(kit), '"Subject"'), text="x")
+    assert wrong["ok"] is False and "Nothing was typed" in wrong["error"]
+    assert "raw backend" not in wrong["error"]
     assert "do not ask for approval again" in lost["error"] and "raw backend" not in lost["error"]
 
     fresh = await observe(kit)

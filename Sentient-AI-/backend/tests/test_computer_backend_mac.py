@@ -940,6 +940,41 @@ def test_type_text_clicks_to_focus_when_ax_focus_is_refused(desk):
     assert desk.quartz.posted[1].point == (200.0, 570.0)
 
 
+def test_type_text_clicks_into_the_field_when_the_cursor_stays_in_another_one(desk):
+    # 2026-12-18, Messages' new-message window: AXFocused on "Message" was
+    # accepted, the cursor stayed in "To:", and the text was typed there.
+    from services.tools.computer.backend import FocusElsewhereError
+
+    target = node_for(desk, "status")
+    state = {"click_works": True}
+
+    def the_app_keeps_the_cursor(element, attribute):
+        # Whatever AXFocused was set, the cursor is in "body" until a click.
+        clicked = state["click_works"] and any(e.kind == "mouse" for e in desk.quartz.posted)
+        desk.el.status.attrs["AXFocused"] = clicked
+        desk.ax.system.attrs["AXFocusedUIElement"] = desk.el.status if clicked else desk.el.body
+
+    desk.ax.on_read = the_app_keeps_the_cursor
+    desk.backend.type_text("x", target)
+    kinds = [e.kind for e in desk.quartz.posted]
+    assert kinds == ["mouse", "mouse", "mouse", "key", "key"]  # clicked the field, then typed
+
+    # The click does not move it either: nothing is typed.
+    state["click_works"] = False
+    desk.quartz.posted.clear()
+    with pytest.raises(FocusElsewhereError):
+        desk.backend.type_text("x", target)
+    assert [e.kind for e in desk.quartz.posted if e.kind == "key"] == []
+
+    # Focus inside the target (a combo box's own text field) is the target.
+    desk.quartz.posted.clear()
+    desk.el.body.attrs["AXParent"] = desk.el.status
+    desk.backend.type_text("x", target)
+    assert [e.kind for e in desk.quartz.posted] == ["key", "key"]
+    del desk.el.body.attrs["AXParent"]
+    desk.ax.on_read = None
+
+
 def test_type_text_refuses_a_secure_target(desk):
     password = node_for(desk, "password")
     with pytest.raises(PermissionError):

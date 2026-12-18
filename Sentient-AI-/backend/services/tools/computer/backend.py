@@ -97,6 +97,11 @@ class FocusUnknownError(SecureTargetError):
     SecureTargetError for callers that only know that one."""
 
 
+class FocusElsewhereError(BackendError):
+    """The cursor stayed in another text field than the one to type into,
+    even after a click on it, so nothing was typed."""
+
+
 class CoveredTargetError(BackendError):
     """The click point is covered by another app's window (or the owner of
     the point cannot be told), so the click could land in an app the hard

@@ -89,6 +89,7 @@ from services.tools.computer.backend import (
     CoveredTargetError,
     ElementGoneError,
     ElevatedTargetError,
+    FocusElsewhereError,
     FocusUnknownError,
     KeyCombo,
     Node,
@@ -1929,6 +1930,14 @@ class ComputerToolkit:
                 "The field with keyboard focus is a password field (or Crawler could not tell "
                 "which field has focus), so Crawler stopped typing: it never types into "
                 f"password fields. {_OWNER_STEP} Call desktop.observe to see what was entered.",
+            )
+        except FocusElsewhereError:
+            self._forget(user_id)
+            raise _Failed(
+                "Nothing was typed: the cursor stayed in another text field, even after a "
+                "click on the one you named. Call desktop.observe; if that other field still "
+                "holds something unfinished (a name being entered), finish it there first "
+                "(Enter or Tab), then type again."
             )
         except CoveredTargetError:
             self._forget(user_id)

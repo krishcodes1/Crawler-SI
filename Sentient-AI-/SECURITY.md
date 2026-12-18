@@ -1742,3 +1742,21 @@ HEARTBEAT.md, the owner's own folder. 2026-12-18: each restart forgot them,
 so the same dinner was announced again and an email that had already gone
 out was proposed again (and approved). The file holds only what was already
 sent to the owner's chat; a file that cannot be read is no memory, as before.
+
+## Typing goes into the field the card named, or nowhere
+
+`services/tools/computer/backend_mac.py` (`_land_focus`, `_focus_elsewhere`).
+Seen on 2026-12-18 in Messages' new-message window: the app accepted
+"focus the Message box" and left the cursor in "To:". The approved text was
+typed after the recipient's name, twice, and reported as typed into
+"Message".
+
+- After focusing the target, Crawler checks where the cursor is. When the
+  target says it does not have focus and another text field does (one that
+  is neither the target nor inside it), Crawler clicks the target, as a
+  person would.
+- If the cursor is still in another text field, nothing is typed and the
+  step fails in plain words. The card said which field; text never goes
+  into a different one.
+- Only that certain case changes anything. Focus that cannot be read is
+  handled as before (password-field and unreadable-focus refusals stay).

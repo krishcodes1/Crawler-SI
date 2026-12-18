@@ -57,6 +57,7 @@ from services.tools.computer.backend import (
     ComputerBackend,
     CoveredTargetError,
     ElementGoneError,
+    FocusElsewhereError,
     FocusUnknownError,
     KeyCombo,
     Node,
@@ -254,6 +255,13 @@ _SECURE_REFUSAL = (
     "That is a password field. Crawler never types into password fields; "
     "the owner has to fill it in."
 )
+_FOCUS_ELSEWHERE = (
+    "The cursor stayed in another text field, so Crawler did not type: the text "
+    "would have gone into the wrong field."
+)
+# How far up from the focused element its field is looked for (a combo box's
+# own text field has focus, not the combo box).
+_FOCUS_PARENTS = 5
 _FOCUS_UNKNOWN = (
     "Crawler could not tell which field has keyboard focus, so it did not type "
     "(it never types blind, in case it is a password field)."
@@ -281,6 +289,10 @@ class MacSecureFieldError(SecureTargetError, PermissionError):
 
 class MacFocusUnknownError(FocusUnknownError, MacSecureFieldError):
     """What has keyboard focus could not be read, so nothing (more) was typed."""
+
+
+class MacFocusElsewhereError(FocusElsewhereError):
+    """The cursor stayed in another text field, so nothing was typed."""
 
 
 class MacBlockedAppError(BlockedTargetError):
@@ -1046,6 +1058,7 @@ class MacBackend:
             if target.secure or (handle is not None and self._is_secure(handle)):
                 raise MacSecureFieldError(_SECURE_REFUSAL)
             self._focus(target)
+            self._land_focus(target)
         after_key = False
         for kind, payload in segments:
             if after_key:
@@ -1269,6 +1282,44 @@ class MacBackend:
         if err != AX_SUCCESS or _int(pid) != found[0]:
             logger.info("computer.mac.click_covered", ax_error=int(err))
             raise MacCoveredError(_COVERED)
+
+    def _focus_elsewhere(self, handle: Any) -> bool:
+        """True only when it is certain the keys would go into another field:
+        the target says it does not have focus, and what has it is a text
+        field that is neither the target nor inside it. Anything that cannot
+        be read is not certain (typing then goes on as before)."""
+        mine = self._attr(handle, "AXFocused")
+        if mine is None or bool(mine):
+            return False
+        element = self._focused_element()
+        if element is None or _text(self._attr(element, "AXRole") or "") not in _TEXT_ENTRY_ROLES:
+            return False
+        for _ in range(_FOCUS_PARENTS):
+            if element == handle:
+                return False
+            element = self._attr(element, "AXParent")
+            if element is None:
+                break
+        return True
+
+    def _land_focus(self, target: Node) -> None:
+        """Make sure the keys go into *target*. Some apps accept AXFocused and
+        leave the cursor where it was (2026-12-18: Messages' new-message
+        window kept it in "To:", and a text meant for the message box was
+        typed after the recipient's name, twice). Click the field then, as a
+        person would; if the cursor is still in another text field, refuse:
+        the text would go where nobody approved it."""
+        handle = target.handle
+        if handle is None or not self._focus_elsewhere(handle):
+            return
+        bounds = self._bounds(handle) or target.bounds
+        if bounds is not None and _area(bounds) > 0:
+            self._post_click(*_centre(bounds), False)
+        deadline = self._clock() + FOCUS_WAIT_S
+        while self._focus_elsewhere(handle):
+            if self._clock() >= deadline:
+                raise MacFocusElsewhereError(_FOCUS_ELSEWHERE)
+            self._sleep(POLL_INTERVAL_S)
 
     def _focus(self, target: Node) -> None:
         handle = target.handle

@@ -45,14 +45,14 @@ jobs:
           echo "$files"
           # grep's options: -q quiet, -v "a line that does NOT match".
           has() { echo "$files" | grep -q $1 "$2" && echo true || echo false; }
-          echo "backend=$(has -vE '^Sentient-AI-/(frontend|desktop)/')" >> "$GITHUB_OUTPUT"
+          echo "backend=$(has -vE '^Crawler-AI/(frontend|desktop)/')" >> "$GITHUB_OUTPUT"
           # purchase_notice.txt: frontend/src/pages/purchaseNotice.test.ts compares against it.
-          echo "frontend=$(has -E '^(Sentient-AI-/frontend/|Sentient-AI-/backend/tests/fixtures/purchase_notice\.txt$|\.github/workflows/ci\.yml$)')" >> "$GITHUB_OUTPUT"
-          echo "desktop=$(has -E '^(Sentient-AI-/desktop/|\.github/workflows/ci\.yml$)')" >> "$GITHUB_OUTPUT"
+          echo "frontend=$(has -E '^(Crawler-AI/frontend/|Crawler-AI/backend/tests/fixtures/purchase_notice\.txt$|\.github/workflows/ci\.yml$)')" >> "$GITHUB_OUTPUT"
+          echo "desktop=$(has -E '^(Crawler-AI/desktop/|\.github/workflows/ci\.yml$)')" >> "$GITHUB_OUTPUT"
 
   # Static gates for the backend. Fast and independent of the test jobs, so
   # a lint or type regression is reported even when the suite is red (and
-  # vice versa). Config lives in Sentient-AI-/backend/pyproject.toml.
+  # vice versa). Config lives in Crawler-AI/backend/pyproject.toml.
   lint:
     name: Backend (ruff + mypy)
     needs: changes
@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/backend
+        working-directory: Crawler-AI/backend
     steps:
       - uses: actions/checkout@v7
 
@@ -70,8 +70,8 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: |
-            Sentient-AI-/backend/requirements.txt
-            Sentient-AI-/backend/requirements-dev.txt
+            Crawler-AI/backend/requirements.txt
+            Crawler-AI/backend/requirements-dev.txt
 
       # Runtime deps too: mypy resolves fastapi/sqlalchemy/pydantic types
       # from the installed packages, so a lint-only environment would check
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/frontend
+        working-directory: Crawler-AI/frontend
     steps:
       - uses: actions/checkout@v7
 
@@ -124,7 +124,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: Sentient-AI-/frontend/package-lock.json
+          cache-dependency-path: Crawler-AI/frontend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -167,7 +167,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: frontend-coverage
-          path: Sentient-AI-/frontend/coverage
+          path: Crawler-AI/frontend/coverage
           if-no-files-found: ignore
 
       # Advisory, same reasoning as the backend's pip-audit: an advisory
@@ -189,7 +189,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/desktop/ui
+        working-directory: Crawler-AI/desktop/ui
     steps:
       - uses: actions/checkout@v7
 
@@ -198,7 +198,7 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-          cache-dependency-path: Sentient-AI-/desktop/ui/package-lock.json
+          cache-dependency-path: Crawler-AI/desktop/ui/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -233,7 +233,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/backend
+        working-directory: Crawler-AI/backend
     steps:
       - uses: actions/checkout@v7
 
@@ -243,8 +243,8 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: |
-            Sentient-AI-/backend/requirements.txt
-            Sentient-AI-/backend/requirements-dev.txt
+            Crawler-AI/backend/requirements.txt
+            Crawler-AI/backend/requirements-dev.txt
 
       - name: Install dependencies
         run: |
@@ -271,7 +271,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: backend-coverage-data-${{ matrix.shard }}
-          path: Sentient-AI-/backend/.coverage.${{ matrix.shard }}
+          path: Crawler-AI/backend/.coverage.${{ matrix.shard }}
           include-hidden-files: true
           if-no-files-found: ignore
 
@@ -283,7 +283,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/backend
+        working-directory: Crawler-AI/backend
     steps:
       - uses: actions/checkout@v7
 
@@ -296,7 +296,7 @@ jobs:
         with:
           pattern: backend-coverage-data-*
           merge-multiple: true
-          path: Sentient-AI-/backend
+          path: Crawler-AI/backend
 
       - name: Combine and report
         run: |
@@ -316,8 +316,8 @@ jobs:
         with:
           name: backend-coverage
           path: |
-            Sentient-AI-/backend/coverage.xml
-            Sentient-AI-/backend/htmlcov
+            Crawler-AI/backend/coverage.xml
+            Crawler-AI/backend/htmlcov
           if-no-files-found: ignore
 
   # Committed credentials are the one class of mistake that is not fixed by
@@ -357,7 +357,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/backend
+        working-directory: Crawler-AI/backend
     services:
       postgres:
         image: postgres:16-alpine
@@ -383,8 +383,8 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: |
-            Sentient-AI-/backend/requirements.txt
-            Sentient-AI-/backend/requirements-dev.txt
+            Crawler-AI/backend/requirements.txt
+            Crawler-AI/backend/requirements-dev.txt
 
       - name: Install dependencies
         run: |
@@ -424,7 +424,7 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        working-directory: Sentient-AI-/backend
+        working-directory: Crawler-AI/backend
     steps:
       - uses: actions/checkout@v7
 
@@ -434,8 +434,8 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: |
-            Sentient-AI-/backend/requirements.txt
-            Sentient-AI-/backend/requirements-dev.txt
+            Crawler-AI/backend/requirements.txt
+            Crawler-AI/backend/requirements-dev.txt
 
       - name: Install dependencies
         run: |

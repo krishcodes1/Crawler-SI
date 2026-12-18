@@ -1,6 +1,6 @@
 name: Desktop app
 
-# Builds the Crawler AI desktop app (Sentient-AI-/desktop, Tauri 2) for Mac and Windows and
+# Builds the Crawler AI desktop app (Crawler-AI/desktop, Tauri 2) for Mac and Windows and
 # uploads the installers to a DRAFT pre-release, which the owner reviews and publishes.
 #
 # Runs by hand (Actions → Desktop app → Run workflow) or on a `desktop-v<version>` tag; the
@@ -36,7 +36,7 @@ concurrency:
 defaults:
   run:
     shell: bash
-    working-directory: Sentient-AI-/desktop
+    working-directory: Crawler-AI/desktop
 
 jobs:
   mac:
@@ -59,7 +59,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: Sentient-AI-/desktop/**/package-lock.json
+          cache-dependency-path: Crawler-AI/desktop/**/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -67,7 +67,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: Sentient-AI-/desktop/src-tauri -> target
+          workspaces: Crawler-AI/desktop/src-tauri -> target
 
       - name: Install dependencies
         run: |
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-mac
-          path: Sentient-AI-/desktop/out/*
+          path: Crawler-AI/desktop/out/*
           if-no-files-found: error
 
   windows:
@@ -156,13 +156,13 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: Sentient-AI-/desktop/**/package-lock.json
+          cache-dependency-path: Crawler-AI/desktop/**/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: Sentient-AI-/desktop/src-tauri -> target
+          workspaces: Crawler-AI/desktop/src-tauri -> target
 
       - name: Install dependencies
         run: |
@@ -192,7 +192,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows
-          path: Sentient-AI-/desktop/out/*
+          path: Crawler-AI/desktop/out/*
           if-no-files-found: error
 
   release:
@@ -208,7 +208,7 @@ jobs:
         with:
           pattern: desktop-*
           merge-multiple: true
-          path: Sentient-AI-/desktop/out
+          path: Crawler-AI/desktop/out
 
       # Creates the draft on the first run for a version and replaces its files on re-runs.
       # A release that has already been published is never modified: bump the version.

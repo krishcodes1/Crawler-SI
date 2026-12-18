@@ -1,7 +1,7 @@
 name: Desktop core
 
 # Unit tests, clippy and rustfmt for the desktop app's Rust core
-# (Sentient-AI-/desktop/src-tauri): preflight parsing, key generation and .env writing,
+# (Crawler-AI/desktop/src-tauri): preflight parsing, key generation and .env writing,
 # the compose stack phases and path selection, all against fakes, so no Docker is
 # needed. It runs on the two systems the app ships for; Linux is left out because the
 # app does not ship there and Tauri would need WebKitGTK on the runner. Packaging and
@@ -10,16 +10,16 @@ on:
   push:
     branches: ["**"]
     paths:
-      - "Sentient-AI-/desktop/src-tauri/**"
+      - "Crawler-AI/desktop/src-tauri/**"
       # commands.rs checks its command list against the UI's bridge.
-      - "Sentient-AI-/desktop/ui/src/bridge.ts"
+      - "Crawler-AI/desktop/ui/src/bridge.ts"
       - ".github/workflows/desktop-core.yml"
   pull_request:
     branches: [main]
     paths:
-      - "Sentient-AI-/desktop/src-tauri/**"
+      - "Crawler-AI/desktop/src-tauri/**"
       # commands.rs checks its command list against the UI's bridge.
-      - "Sentient-AI-/desktop/ui/src/bridge.ts"
+      - "Crawler-AI/desktop/ui/src/bridge.ts"
       - ".github/workflows/desktop-core.yml"
   workflow_dispatch:
 
@@ -41,7 +41,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: Sentient-AI-/desktop/src-tauri
+        working-directory: Crawler-AI/desktop/src-tauri
     steps:
       - uses: actions/checkout@v7
 
@@ -58,8 +58,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            Sentient-AI-/desktop/src-tauri/target
-          key: desktop-core-${{ runner.os }}-${{ hashFiles('Sentient-AI-/desktop/src-tauri/Cargo.lock') }}
+            Crawler-AI/desktop/src-tauri/target
+          key: desktop-core-${{ runner.os }}-${{ hashFiles('Crawler-AI/desktop/src-tauri/Cargo.lock') }}
           restore-keys: desktop-core-${{ runner.os }}-
 
       - name: Format check (rustfmt)

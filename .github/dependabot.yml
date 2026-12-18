@@ -1,11 +1,11 @@
 version: 2
 updates:
   - package-ecosystem: pip
-    directory: "/Sentient-AI-/backend"
+    directory: "/Crawler-AI/backend"
     schedule:
       interval: weekly
   - package-ecosystem: npm
-    directory: "/Sentient-AI-/frontend"
+    directory: "/Crawler-AI/frontend"
     schedule:
       interval: weekly
     ignore:
@@ -14,7 +14,7 @@ updates:
       - dependency-name: "typescript"
         versions: [">=6.1"]
   - package-ecosystem: docker
-    directory: "/Sentient-AI-/docker"
+    directory: "/Crawler-AI/docker"
     schedule:
       interval: weekly
   - package-ecosystem: github-actions

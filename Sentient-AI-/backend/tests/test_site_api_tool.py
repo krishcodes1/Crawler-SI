@@ -93,6 +93,10 @@ async def test_runs_the_binary_safely_and_returns_clipped_notes(tmp_path):
         "--headless",
     )
     assert "SECRET_KEY" not in kwargs["env"] and "DATABASE_URL" not in kwargs["env"]
+    # The desktop app's bare PATH has no node: the usual places for it are added after it.
+    path = kwargs["env"]["PATH"].split(os.pathsep)
+    assert path[0] == os.environ["PATH"].split(os.pathsep)[0]
+    assert {"/usr/local/bin", "/opt/homebrew/bin", os.path.expanduser("~/.local/bin")} <= set(path)
     assert not os.path.exists(kwargs["cwd"])  # its temporary folder is gone
     assert len(result["notes"]) <= site_api.MAX_NOTES_CHARS and result["truncated"] is True
     assert result["client_path"].endswith("api_client.py")
@@ -104,6 +108,20 @@ async def test_a_failed_run_says_so(tmp_path):
     fake = FakeRae(tmp_path, payload={"status": "error", "error": "capture failed", "script_path": None})
     result = await kit(fake).execute("discover", {"url": URL, "goal": GOAL})
     assert result == {"ok": False, "error": "reverse-api-engineer could not find the site's API. capture failed"}
+
+
+@pytest.mark.asyncio
+async def test_a_lapsed_sign_in_is_named_not_reported_as_no_api(tmp_path):
+    fake = FakeRae(tmp_path, payload={"status": "error", "error": "Agent analysis produced no result."})
+    fake.proc.err = b" ! error: Failed to authenticate: OAuth session expired and could not be \nrefreshed\n"
+    result = await kit(fake).execute("discover", {"url": URL, "goal": GOAL})
+    assert not result["ok"] and "/login" in result["error"] and "no result" not in result["error"]
+    # What the agent read off a site is in the same log: a site's own key error is not the sign-in.
+    (other := tmp_path / "other").mkdir()
+    fake = FakeRae(other, payload={"status": "error", "error": "Agent analysis produced no result."})
+    fake.proc.err = b'GET /api/jobs -> 401 {"error": "Invalid API key"}\n'
+    result = await kit(fake).execute("discover", {"url": URL, "goal": GOAL})
+    assert not result["ok"] and "/login" not in result["error"] and "no result" in result["error"]
 
 
 @pytest.mark.asyncio

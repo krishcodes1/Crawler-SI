@@ -38,6 +38,7 @@ import contextlib
 import inspect
 import json
 import os
+import re
 import shutil
 import tempfile
 from typing import Any, Awaitable, Callable, Optional
@@ -57,6 +58,17 @@ MAX_GOAL_CHARS = 500
 # The notes as shown to the model; under the runtime's site_api budget.
 MAX_NOTES_CHARS = 12000
 _ERR_CHARS = 300
+# reverse-api-engineer asks its model through the owner's Claude Code sign-in. When that has
+# lapsed its result only says "Agent analysis produced no result"; the reason is in its log
+# (seen 2026-12-18: "Failed to authenticate: OAuth session expired and could not be refreshed";
+# the claude command itself said "Invalid API key · Please run /login"). Only the sign-in's own
+# words: the log also holds what the agent read, and a site that answers a probe with
+# "Invalid API key" is not a lapsed sign-in.
+_SIGN_IN = re.compile(rb"Failed to authenticate|OAuth session expired|Please run /login")
+_SIGN_IN_ERROR = (
+    "reverse-api-engineer could not sign in to its AI model, so nothing was looked up. The owner "
+    "can fix this in Terminal: run `claude`, type /login and sign in. Then ask again."
+)
 # All the tool needs: where programs are, the owner's home (its own config and
 # model sign-in) and the locale. Nothing of Crawler's own environment.
 _ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR")
@@ -77,10 +89,17 @@ def _error(message: str) -> dict[str, Any]:
     return {"ok": False, "error": message}
 
 
+# Where node and npx usually live, after the PATH Crawler itself has. The desktop app starts
+# Crawler with the bare system PATH, and reverse-api-engineer's browser tooling needs both: on
+# 2026-12-18 its own check answered "node not found in PATH" there, so no run could start.
+# ponytail: fixed folders; an nvm or asdf install is not found. Add its bin folder when needed.
+_EXTRA_PATH = ("/usr/local/bin", "/opt/homebrew/bin", "~/.local/bin", "~/.volta/bin")
+
+
 def _env() -> dict[str, str]:
     env = {k: os.environ[k] for k in _ENV_KEYS if k in os.environ}
-    local_bin = os.path.expanduser(os.path.join("~", ".local", "bin"))
-    env["PATH"] = os.pathsep.join(p for p in (env.get("PATH", ""), local_bin) if p)
+    extra = (os.path.expanduser(p) for p in _EXTRA_PATH)
+    env["PATH"] = os.pathsep.join(p for p in (env.get("PATH", ""), *extra) if p)
     return env
 
 
@@ -173,7 +192,7 @@ class SiteApiToolkit:
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                out, _err = await asyncio.wait_for(proc.communicate(), RUN_TIMEOUT_S)
+                out, err = await asyncio.wait_for(proc.communicate(), RUN_TIMEOUT_S)
             except asyncio.TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
                     proc.kill()
@@ -187,6 +206,8 @@ class SiteApiToolkit:
                 return _error(f"reverse-api-engineer gave no result (exit code {proc.returncode}).")
             script = payload.get("script_path")
             if payload.get("status") != "ok" or not isinstance(script, str):
+                if _SIGN_IN.search(err or b""):
+                    return _error(_SIGN_IN_ERROR)
                 detail = str(payload.get("error") or "")[:_ERR_CHARS]
                 return _error(f"reverse-api-engineer could not find the site's API. {detail}".strip())
             # Read before the temporary folder goes: the copy may be in it.

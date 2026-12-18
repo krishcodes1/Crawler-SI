@@ -59,6 +59,7 @@ enum Corner {
 }
 
 impl Corner {
+    #[cfg(any(target_os = "macos", test))]
     fn of(top: bool, left: bool) -> Self {
         match (top, left) {
             (true, true) => Corner::TopLeft,
@@ -495,6 +496,7 @@ fn spot(area: Frame, size: (f64, f64), corner: Corner, margin: f64, y_up: bool) 
 }
 
 /// The corner of `area` nearest the middle of `frame`.
+#[cfg(any(target_os = "macos", test))]
 fn nearest(area: Frame, frame: Frame, y_up: bool) -> Corner {
     let left = frame[0] + frame[2] / 2.0 < area[0] + area[2] / 2.0;
     let low = frame[1] + frame[3] / 2.0 < area[1] + area[3] / 2.0;

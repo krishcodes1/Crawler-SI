@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -167,7 +168,18 @@ def test_known_fixed_values_are_shown_in_everyday_words() -> None:
     )
 
 
-def test_every_leaf_value_is_shown_in_full_under_its_label() -> None:
+@pytest.fixture
+def new_york(monkeypatch):
+    """This computer's clock set to New York: a card names a time's zone
+    only when it is not the computer's own."""
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_every_leaf_value_is_shown_in_full_under_its_label(new_york) -> None:
     long_text = "word " * 2000
     args = {
         "to": ["a@example.com", "b@example.com"],
@@ -195,8 +207,8 @@ def test_every_leaf_value_is_shown_in_full_under_its_label() -> None:
         "b@example.com",
         "see you at noon.",
         long_text,
-        "Wed, Oct 14, 2026 at 9:00 AM",
-        "Europe/Paris",
+        # One line for a time and its zone, the zone in everyday words.
+        "Wed, Oct 14, 2026 at 9:00 AM (Paris time)",
         "c@example.com",
         "d@example.com",
         "1999.99",
@@ -219,6 +231,193 @@ def test_every_leaf_value_is_shown_in_full_under_its_label() -> None:
     assert f"{DETAIL_INDENT}   Optional: No" in lines
     assert f"{DETAIL_INDENT}2. Email: d@example.com" in lines
     assert lines[-1] == "Amount: 1999.99"
+
+
+# ── a calendar time on one line, and the card's face ─────────────────────
+
+DINNER = {
+    "summary": "Dinner with Rafi",
+    "start": {"dateTime": "2026-12-19T18:00:00-05:00", "timeZone": "America/New_York"},
+    "end": {"dateTime": "2026-12-19T20:00:00-05:00", "timeZone": "America/New_York"},
+    "location": "Bhatti Indian Grill",
+}
+CREATE_EVENT = "google_workspace.create_event"
+
+
+def test_an_events_start_and_end_are_one_when_row(new_york) -> None:
+    # A lone group ("event_data") gives its own rows, and the six lines a
+    # start and an end used to take are one.
+    assert cards.detail_pairs(CREATE_EVENT, {"event_data": DINNER}) == [
+        ("Title", "Dinner with Rafi"),
+        ("When", "Sat, Dec 19, 2026 · 6:00 – 8:00 PM"),
+        ("Place", "Bhatti Indian Grill"),
+    ]
+
+    def when(start: Any, end: Any) -> str:
+        return dict(cards.detail_pairs(CREATE_EVENT, {"start": start, "end": end})).get("When", "")
+
+    def at(clock: str, zone: str = "America/New_York", day: str = "2026-12-19") -> dict[str, str]:
+        return {"dateTime": f"{day}T{clock}", "timeZone": zone}
+
+    assert when(at("09:30:00"), at("13:00:00")) == "Sat, Dec 19, 2026 · 9:30 AM – 1:00 PM"
+    # Past midnight: both days.
+    assert when(at("22:00:00"), at("01:00:00", day="2026-12-20")) == (
+        "Sat, Dec 19, 2026 at 10:00 PM – Sun, Dec 20, 2026 at 1:00 AM"
+    )
+    # A zone that is not this computer's is named.
+    assert when(at("18:00:00", "Europe/Paris"), at("20:00:00", "Europe/Paris")) == (
+        "Sat, Dec 19, 2026 · 6:00 – 8:00 PM (Paris time)"
+    )
+    assert when("2026-12-19T18:00:00Z", "2026-12-19T20:00:00Z") == "Sat, Dec 19, 2026 · 6:00 – 8:00 PM (UTC)"
+    # Never a guess: two zones, an offset that disagrees with the named
+    # zone, a whole day or a key the card does not know stay as they were,
+    # each under its own label.
+    for start, end in (
+        (at("18:00:00"), at("20:00:00", "Europe/Paris")),
+        (at("18:00:00+01:00"), at("20:00:00+01:00")),
+        ({"date": "2026-12-19"}, {"date": "2026-12-20"}),
+        ({**at("18:00:00"), "extra": "x"}, at("20:00:00")),
+    ):
+        rows = dict(cards.detail_pairs(CREATE_EVENT, {"start": start, "end": end}))
+        assert "When" not in rows and {"Starts", "Ends"} <= set(rows), (start, end)
+    # The wrong offset is still on the card, whole.
+    odd = render_details(CREATE_EVENT, {"start": at("18:00:00+01:00"), "end": at("20:00:00")})
+    assert odd == (
+        f"Starts:\n{DETAIL_INDENT}Date and time: Sat, Dec 19, 2026 at 6:00 PM (UTC+1)\n"
+        f"{DETAIL_INDENT}Time zone: America/New_York\nEnds: Sat, Dec 19, 2026 at 8:00 PM"
+    )
+
+
+_FACES = [
+    (
+        "desktop.act",
+        {"action": "open_url", "url": "https://www.bhattinyc.com/reservations?seats=2"},
+        "Open bhattinyc.com in Google Chrome, in a new tab",
+        ("Browser access", "Destination", "bhattinyc.com", "Google Chrome · New tab"),
+    ),
+    (  # the host a browser really opens, never the name before an "@"
+        "desktop.act",
+        {"action": "open_url", "url": "https://accounts.google.com@evil.example/login"},
+        "Open evil.example in your browser, in a new tab",
+        ("Browser access", "Destination", "evil.example", "Your browser · New tab"),
+    ),
+    (
+        "desktop.act",
+        {"action": "click", "ref": "d370", "_screen": {"app": "Arc"}},
+        'Click "Send (⌘Enter)" in Arc',
+        ("On your computer", "Action", 'Click "Send (⌘Enter)"', "Arc"),
+    ),
+    (  # only the app after the quoted name is taken off
+        "desktop.act",
+        {"action": "click", "ref": "d1", "_screen": {"app": "Mail"}},
+        'Click "Open in Mail" in Mail',
+        ("On your computer", "Action", 'Click "Open in Mail"', "Mail"),
+    ),
+    (
+        "desktop.act",
+        {"action": "click", "ref": "d1", "_screen": {"app": "Mail"}},
+        'Click "Open in Mail"',
+        ("On your computer", "Action", 'Click "Open in Mail"', ""),
+    ),
+    (
+        "desktop.act",
+        {"action": "type", "ref": "d2", "text": "hi", "_screen": {"app": "Mail"}},
+        'Type into "Subject" in Mail, then press Return',
+        ("On your computer", "Action", 'Type into "Subject", then press Return', "Mail"),
+    ),
+    (
+        "desktop.act",
+        {"action": "scroll", "direction": "down"},
+        "Scroll down in Calendar",
+        ("On your computer", "Action", "Scroll down", "Calendar"),
+    ),
+    (
+        "google_workspace.send_email",
+        {"to": ["a@example.com", "b@example.com"], "subject": "Lunch\non Friday", "body": "hi"},
+        "Send an email to a@example.com from your Gmail",
+        ("Email", "To", "a@example.com, b@example.com", "Lunch on Friday"),
+    ),
+    (
+        "microsoft_365.create_draft",
+        {"to": "a@example.com", "body": "hi"},
+        "Write a draft",
+        ("Email", "To", "a@example.com", ""),
+    ),
+    (
+        CREATE_EVENT,
+        {"event_data": DINNER},
+        "Add an event",
+        ("Calendar", "Event", "Dinner with Rafi", "Sat, Dec 19, 2026 · 6:00 – 8:00 PM"),
+    ),
+    (
+        "google_workspace.update_event",
+        {"event_id": "e1", "summary": "Standup", "start": DINNER["start"]},
+        "Change an event",
+        ("Calendar", "Event", "Standup", "Sat, Dec 19, 2026 at 6:00 PM"),
+    ),
+    (
+        "browser.checkout",
+        {"_checkout": {"amount_usd": "23.40", "currency": "USD", "host": "shop.example.com"}},
+        "Pay $23.40",
+        ("Purchase", "Total", "$23.40", "shop.example.com"),
+    ),
+    (
+        "browser.checkout",
+        {"merchant": "shop.example.com", "amount": 23.4},
+        "Pay $23.40 to shop.example.com",
+        ("Purchase", "Action", "Pay $23.40 to shop.example.com", ""),
+    ),
+    (
+        "github.create_issue",
+        {"owner": "o", "repo": "r", "title": "Bug"},
+        "Open an issue on GitHub",
+        ("GitHub", "Action", "Open an issue on GitHub", ""),
+    ),
+]
+
+
+@pytest.mark.parametrize(("tool", "args", "reason", "face"), _FACES)
+def test_a_cards_face_names_the_kind_of_request_and_the_one_value_that_matters(
+    new_york, tool: str, args: dict, reason: str, face: tuple[str, str, str, str]
+) -> None:
+    got = cards.card_face(tool, args, reason)
+    assert (got["category"], got["label"], got["value"], got["sub"]) == face
+    # Never a tool name, an on-screen handle or an argument's name.
+    said = " ".join(got.values())
+    assert tool not in said and "d370" not in said and "event_data" not in said and "_screen" not in said
+
+
+def test_a_face_never_shows_a_host_a_browser_may_read_differently_and_never_raises() -> None:
+    sentence = "Open a page in your browser, in a new tab"
+    for url in (
+        "https://evil.example\\.google.com/",  # a browser reads the backslash as "/"
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://[::1",
+        "https://gооgle.com/",  # look-alike letters
+        "",
+        None,
+    ):
+        got = cards.card_face("desktop.act", {"action": "open_url", "url": url}, sentence)
+        assert (got["label"], got["value"], got["sub"]) == ("Action", sentence, ""), url
+    for tool, args, reason in ((None, None, None), ("x", "not a mapping", 7), ("a.send_email", {"to": [1, None]}, "")):
+        got = cards.card_face(tool, args, reason)  # type: ignore[arg-type]
+        assert set(got) == {"category", "label", "value", "sub"}
+        assert all(isinstance(v, str) for v in got.values()) and got["value"]
+
+
+def test_a_row_is_left_out_only_when_the_face_holds_its_exact_text() -> None:
+    args = {"to": "ann@example.com", "subject": "Notes", "body": "See you at 3."}
+    assert render_details(EMAIL, args, shown=("ann@example.com", "Notes")) == "Message: See you at 3."
+    # A row the face holds only in part (two people, one shown) stays whole;
+    # so does a message, a web address or text to type that says the same.
+    assert render_details(EMAIL, {**args, "to": ["ann@example.com", "x@evil.example"]}, shown=("ann@example.com",)) == (
+        f"To:\n{DETAIL_INDENT}ann@example.com\n{DETAIL_INDENT}x@evil.example\nSubject: Notes\nMessage: See you at 3."
+    )
+    assert render_details(EMAIL, {"body": "Notes"}, shown=("Notes",)) == "Message: Notes"
+    assert render_details(EMAIL, args) == "To: ann@example.com\nSubject: Notes\nMessage: See you at 3."
+    # The web card's rows are never trimmed.
+    assert [label for label, _ in cards.detail_pairs(EMAIL, args)] == ["To", "Subject", "Message"]
 
 
 def test_text_inside_a_value_can_never_pass_for_another_line_of_the_card() -> None:
@@ -1008,7 +1207,9 @@ async def test_telegram_short_card_is_one_message_with_the_check_code(session_fa
     sent = fake_api.sent_messages()
     assert len(sent) == 1
     text = sent[0]["text"]
-    assert "To: prof@example.com\nMessage: hi" in text
+    # Who it goes to is the card's face; the message is a row under it.
+    assert text.startswith("🛡️ Permission request · Email\n\nTO\nprof@example.com\n\nMessage: hi\n\n")
+    assert "\nTo: " not in text
     assert '"to"' not in text and "Arguments" not in text
     assert check_code_line(args) in text
     assert sent[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "apv:card-1"
@@ -1042,11 +1243,52 @@ async def test_telegram_long_card_is_never_truncated(session_factory, fake_api, 
         marker = _MARKER.search(rest)
         content.append(rest[: marker.start()] if marker else rest)
     joined = "".join(content)
-    assert joined == render_details(SEND_EMAIL, args)
+    # "To" is the card's face (on the last message), so it is not a row.
+    assert joined == render_details(SEND_EMAIL, args, shown=("prof@example.com",))
+    assert "TO\nprof@example.com" in last and joined.startswith("Message:\n")
     for line in body.splitlines():
         assert f"\n{DETAIL_INDENT}{line}\n" in joined
     assert joined.endswith("Tail marker: END-OF-ARGS")
     assert "…" not in joined
+    await service._client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_telegram_long_card_parts_are_plain_and_its_button_message_always_says_what_it_approves(
+    session_factory, fake_api, no_pacing
+):
+    from dataclasses import replace
+
+    user = await _link(session_factory, "tg-card-top@example.com", 907)
+    service = _make_service(session_factory)
+    body = "<b>line</b> & more\n" * 600
+    # A long message under a short face: the parts are plain text (a part
+    # may end anywhere, so it is never formatted), the last message is
+    # formatted and repeats the whole face.
+    await service.notify_pending(_stored_action(str(user.id), {"to": "prof@example.com", "body": body}))
+    sent = fake_api.sent_messages()
+    assert len(sent) > 2 and all("html" not in m for m in sent[:-1])
+    assert "<b>line</b> & more" in sent[1]["text"]  # as written, never read as a tag
+    assert sent[-1]["text"].startswith("🛡️ Permission request · Email\n\nTO\nprof@example.com\n\nThat's all of request ")
+    assert "<b>prof@example.com</b>" in sent[-1]["html"]
+
+    # A face too long to repeat (hundreds of people): the card opens with
+    # its sentence instead, as it did before the face, every row is listed,
+    # and the button message still says what it approves.
+    fake_api.calls.clear()
+    people = [f"person{i:03d}@example.com" for i in range(300)]
+    action = replace(
+        _stored_action(str(user.id), {"to": people, "body": "hi"}, "card-wide"),
+        reason="Send an email to 300 people from your Gmail",
+    )
+    await service.notify_pending(action)
+    sent = fake_api.sent_messages()
+    assert len(sent) > 1
+    assert sent[-1]["text"].startswith("🔐 Send an email to 300 people from your Gmail\n\nThat's all of request ")
+    assert sent[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "apv:card-wide"
+    everything = "\n".join(m["text"] for m in sent)
+    assert all(f"{DETAIL_INDENT}{person}\n" in everything for person in people)
+    assert all(utf16_len(m["text"]) <= 4096 for m in sent)
     await service._client.aclose()
 
 

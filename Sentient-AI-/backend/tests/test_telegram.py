@@ -55,6 +55,14 @@ class FakeTelegramAPI:
         except ValueError:
             # multipart upload (sendPhoto): record shape, not bytes
             payload = {"_multipart_bytes": len(request.content)}
+        if payload.get("parse_mode") == "HTML":
+            # A formatted message is recorded as what Telegram shows (the
+            # tags read, the entities unescaped), so a test of what a message
+            # says reads the same for a plain and a formatted one. The text
+            # as sent is under "html" (tests/test_telegram_format.py pins it).
+            from services.notifications.telegram_format import visible_text
+
+            payload = {**payload, "html": payload["text"], "text": visible_text(payload["text"])}
         self.calls.append((method, payload))
         if method == "getUpdates" and self.get_updates:
             body = self.get_updates.pop(0)
@@ -258,17 +266,21 @@ async def test_notify_pending_skips_unlinked_and_messages_linked(
     sent = fake_api.sent_messages()
     assert len(sent) == 1
     assert sent[0]["chat_id"] == 888
-    # A plain card: the sentence, the risk note, every value as a labelled
-    # line, the question and the check code. Never the tool's name or JSON.
+    # The card: its face (the kind of request, then who the email goes to),
+    # the risk note under a short title, the expiry and the check code.
+    # Never the tool's name or JSON.
     text = sent[0]["text"]
-    assert text.startswith("🔐 Sending email requires approval\n\n⚠️ Recipient came from tool output")
-    assert "To: prof@example.com" in text
-    assert "Okay to go ahead? This expires in 1" in text
+    assert text.startswith("🛡️ Permission request · Email\n\nTO\nprof@example.com\n\n")
+    assert "⚠️ Check this first\nRecipient came from tool output\n\n⏱ Expires in 1" in text
     assert text.splitlines()[-1].startswith("Check code ")
     assert "google_workspace" not in text and "{" not in text
-    buttons = sent[0]["reply_markup"]["inline_keyboard"][0]
-    assert buttons[0]["callback_data"] == "apv:a1"
-    assert buttons[1]["callback_data"] == "dny:a1"
+    # "Allow once" on its own row; Deny and Details under it.
+    allow, second = sent[0]["reply_markup"]["inline_keyboard"]
+    assert [(b["text"], b["callback_data"]) for b in allow] == [("✅ Allow once", "apv:a1")]
+    assert [(b["text"], b["callback_data"]) for b in second] == [
+        ("✕ Deny", "dny:a1"),
+        ("Details", "dtl:a1"),
+    ]
     await service._client.aclose()
 
 
@@ -305,7 +317,8 @@ async def test_a_desktop_card_leaves_out_the_screen_it_stores(session_factory, f
     # The sentence says the step; "Action: Click" and "On-screen item: d3"
     # told the owner nothing, and a step's card has no check code line.
     assert "On-screen item" not in desktop and "Action:" not in desktop
-    assert "Check code" not in desktop and "Okay to go ahead?" in desktop
+    assert "Check code" not in desktop and "⏱ Expires in " in desktop
+    assert 'ACTION\nClick "Send"\nMail\n' in desktop  # the step, then the app
     assert "_screen" not in desktop and "Screen" not in desktop and "9f2c1a" not in desktop
     assert "Scope: org" in other
     await service._client.aclose()
@@ -473,11 +486,10 @@ async def test_help_and_pending_for_linked_chat(session_factory, fake_api):
     # the group-style "/pending@bot" spelling must work too.
     await service._handle_message(telegram_dm(202, "/pending@sentientai_test_bot"))
     card = fake_api.sent_messages()[-1]
-    assert card["text"].startswith("🔐 Submitting on your behalf")
+    assert card["text"].startswith("🛡️ Permission request · Canvas\n\nACTION\nSubmitting on your behalf")
     assert "CSCI-456" in card["text"] and "canvas.submit_assignment" not in card["text"]
-    buttons = card["reply_markup"]["inline_keyboard"][0]
-    assert buttons[0]["callback_data"].startswith("apv:")
-    assert buttons[1]["callback_data"].startswith("dny:")
+    buttons = [b for row in card["reply_markup"]["inline_keyboard"] for b in row]
+    assert [b["callback_data"][:4] for b in buttons] == ["apv:", "dny:", "dtl:"]
     await service._client.aclose()
 
 
@@ -523,7 +535,7 @@ def test_only_the_runtimes_own_ask_shortens_the_note():
 
 
 # What a bare "yes" or "no" gets while an approval card waits.
-TAP_THE_CARD = "Tap Approve or Deny on the request so I know which step you mean."
+TAP_THE_CARD = "Tap Allow once or Deny on the request so I know which step you mean."
 
 
 @pytest.mark.asyncio
@@ -589,9 +601,9 @@ async def test_a_bare_yes_or_no_while_a_card_waits_points_at_the_card(session_fa
         line, card = fake_api.sent_messages()[before:]
         assert line["text"] == TAP_THE_CARD and "reply_markup" not in line, word
         # The card again, as /pending sends it, with live buttons.
-        assert card["text"].startswith("🔐 Submitting on your behalf"), word
-        buttons = card["reply_markup"]["inline_keyboard"][0]
-        assert [b["callback_data"][:4] for b in buttons] == ["apv:", "dny:"]
+        assert "ACTION\nSubmitting on your behalf" in card["text"], word
+        buttons = [b for row in card["reply_markup"]["inline_keyboard"] for b in row]
+        assert [b["callback_data"][:4] for b in buttons] == ["apv:", "dny:", "dtl:"]
     assert turns == ["yes", "yes", "submit it"]  # none of them started a turn
 
     # Anything longer is a normal message, as it always was.

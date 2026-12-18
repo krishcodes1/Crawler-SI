@@ -91,8 +91,9 @@ def test_a_failing_details_builder_leaves_the_details_empty(monkeypatch):
 
     monkeypatch.setattr(agent_routes.approval_cards, "detail_pairs", boom)
     monkeypatch.setattr(agent_routes.approval_cards, "check_code", boom)
+    monkeypatch.setattr(agent_routes.approval_cards, "card_face", boom)
     fields = agent_routes._approval_card_fields(EMAIL_TOOL, EMAIL_ARGS)
-    assert fields == {"details": [], "check_code": None}
+    assert fields == {"details": [], "check_code": None, "face": None}
 
 
 def test_the_rest_shape_carries_details_and_check_code():
@@ -250,3 +251,25 @@ def test_one_warning_when_the_runtime_and_a_built_in_rule_say_the_same_thing():
     assert cards.security_notes_of(both) == [other]
     assert cards.security_notes_of(SimpleNamespace(security_notes=[found], risk_note=None)) == [found]
     assert "Tool rule" not in found["text"] and '"url"' not in found["text"]
+
+
+def test_the_web_card_gets_the_same_face_the_chat_cards_show():
+    # The owner's mockup (2026-12-18): "Browser access", DESTINATION, the host
+    # large, "Google Chrome · New tab". Never a tool id or an on-screen handle.
+    arguments = {"action": "open_url", "url": "https://www.bhattinyc.com/", "_screen": {"app": "Google Chrome"}}
+    reason = "Open www.bhattinyc.com in Google Chrome, in a new tab"
+    fields = agent_routes._approval_card_fields("desktop.act", arguments, reason)
+    assert fields["face"] == {
+        "category": "Browser access",
+        "label": "Destination",
+        "value": "bhattinyc.com",
+        "sub": "Google Chrome · New tab",
+    }
+    # The whole address stays a row: the host alone hides the path.
+    assert {"label": "Web address", "value": "https://www.bhattinyc.com/"} in fields["details"]
+    click = agent_routes._approval_card_fields(
+        "desktop.act", {"action": "click", "ref": "d370", "_screen": {"app": "Google Chrome"}},
+        'Click "6:00 PM" in Google Chrome',
+    )
+    assert click["face"]["value"] == 'Click "6:00 PM"' and click["face"]["sub"] == "Google Chrome"
+    assert "d370" not in json.dumps(click) and "desktop" not in json.dumps(click["face"])

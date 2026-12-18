@@ -42,9 +42,16 @@ class TelegramAPI:
         return httpx.Response(200, json={"ok": True, "result": {"message_id": 1}})
 
     def texts(self, method: str = "sendMessage") -> list[str]:
+        """What each message shows: a formatted one (an approval card) with
+        its tags read, as Telegram shows it; a plain one as sent."""
         import json
 
-        return [json.loads(body)["text"] for m, body in self.requests if m == method]
+        from services.notifications.telegram_format import visible_text
+
+        bodies = [json.loads(body) for m, body in self.requests if m == method]
+        return [
+            visible_text(b["text"]) if b.get("parse_mode") == "HTML" else b["text"] for b in bodies
+        ]
 
 
 @pytest.fixture
@@ -182,7 +189,7 @@ async def test_a_card_shows_masked_arguments_with_the_real_digest(telegram, monk
     await service.notify_pending(action)
     [text] = api.texts()
     assert TOKEN not in text and "[hidden: GitHub token]" in text
-    assert "To: prof.lee@uni.edu" in text
+    assert "TO\nprof.lee@uni.edu" in text  # the card's face
     assert cards.check_code_line(arguments) in text
     await service._client.aclose()
 
@@ -206,8 +213,11 @@ _SAME_CODE_CASES = [
 
 
 def _check_code_of(text: str) -> str:
-    [line] = [line for line in text.split("\n") if line.startswith("Check code ")]
-    return line.removeprefix("Check code ")
+    """The card's check code; "" for a card without the line (a step on the
+    owner's computer: its chat card is the step itself)."""
+    lines = [line for line in text.split("\n") if line.startswith("Check code ")]
+    assert len(lines) <= 1
+    return lines[0].removeprefix("Check code ") if lines else ""
 
 
 def _card_action(tool_name: str, arguments: dict[str, Any]) -> SimpleNamespace:
@@ -226,12 +236,14 @@ def _assert_same_card(text: str, tool_name: str, arguments: dict[str, Any]) -> N
     from api.routes import agent as agent_routes
 
     web = agent_routes._approval_card_fields(tool_name, arguments)
-    assert web["check_code"] and _check_code_of(text) == web["check_code"]
-    # Every value the web card lists is on the chat card too, under the
-    # same label; secrets only ever masked.
+    assert web["check_code"]
+    assert _check_code_of(text) == ("" if tool_name == "desktop.act" else web["check_code"])
+    # Every value the web card lists is on the chat card too: under the
+    # same label, or whole on the card's face (who an email goes to, its
+    # subject); secrets only ever masked.
     assert web["details"]
     for detail in web["details"]:
-        assert f"{detail['label']}:" in text
+        assert f"{detail['label']}:" in text or f"\n{detail['value']}\n" in text
     assert TOKEN not in text and CARD not in text
     assert "Notepad" not in text and "_screen" not in text
 

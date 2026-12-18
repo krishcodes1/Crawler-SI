@@ -231,9 +231,9 @@ async def test_allow_for_7_days_then_calendar_needs_no_more_cards_from_this_chat
         assert await _wait_for(lambda: len(_cards(fake_api)) == 1)
         [card] = _cards(fake_api)
         keyboard = card["reply_markup"]["inline_keyboard"]
-        assert [b["text"] for b in keyboard[0]] == ["✅ Approve", "❌ Deny"]
-        assert keyboard[1][0]["text"] == "📅 Allow Calendar for 7 days"
-        assert keyboard[1][0]["callback_data"] == "apw:" + _action_id(card)
+        assert [[b["text"] for b in row] for row in keyboard[:2]] == [["✅ Allow once"], ["✕ Deny", "Details"]]
+        assert keyboard[2][0]["text"] == "📅 Allow Calendar for 7 days"
+        assert keyboard[2][0]["callback_data"] == "apw:" + _action_id(card)
         assert "Or allow Calendar for 7 days" in card["text"]
 
         await _tap(service, "apw:" + _action_id(card), 9302)
@@ -267,7 +267,7 @@ async def test_a_card_for_an_app_off_the_list_offers_no_week(
         await _say(service, 9303, "scroll the desktop")
         assert await _wait_for(lambda: len(_cards(fake_api)) == 1)
     [card] = _cards(fake_api)
-    assert len(card["reply_markup"]["inline_keyboard"]) == 1
+    assert len(card["reply_markup"]["inline_keyboard"]) == 2  # Allow once; Deny, Details
     assert "for 7 days" not in card["text"]
 
 

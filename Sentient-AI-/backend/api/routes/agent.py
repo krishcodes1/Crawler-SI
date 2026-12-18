@@ -492,6 +492,8 @@ class PendingApprovalOut(BaseModel):
     # Telegram and Slack cards for this call end with, so the owner can see
     # they describe the same request. None when it could not be worked out.
     check_code: Optional[str] = None
+    # {"category", "label", "value", "sub"}: what the card shows first.
+    face: Optional[dict[str, str]] = None
     expires_at: Optional[str] = None
     conversation_id: Optional[str] = None
     # Warning surfaced on the approval card when the action's arguments were
@@ -529,9 +531,12 @@ class BlockedActionOut(BaseModel):
     phrase: Optional[str] = None
 
 
-def _approval_card_fields(tool_name: Any, arguments: Any) -> dict[str, Any]:
-    """``details`` and ``check_code`` for one web approval card, as plain
-    JSON values (the REST models and the SSE frames share them).
+def _approval_card_fields(tool_name: Any, arguments: Any, reason: Any = "") -> dict[str, Any]:
+    """``details``, ``check_code`` and ``face`` for one web approval card, as
+    plain JSON values (the REST models and the SSE frames share them).
+    ``face`` is the kind of request and the one fact the card shows large
+    (``cards.card_face``), the same on every channel; None when it could
+    not be worked out, and the card then shows its sentence.
 
     Both come from the arguments the card already carries, as the chat
     cards show them (``cards.card_arguments``: a desktop.act card leaves
@@ -547,7 +552,12 @@ def _approval_card_fields(tool_name: Any, arguments: Any) -> dict[str, Any]:
         shown = approval_cards.card_arguments(tool_name, arguments)
     except Exception as exc:  # pragma: no cover - card_arguments never raises today
         logger.warning("approval_card_fields_failed", error_type=type(exc).__name__)
-        return {"details": details, "check_code": code}
+        return {"details": details, "check_code": code, "face": None}
+    face: Optional[dict[str, str]] = None
+    try:
+        face = approval_cards.card_face(str(tool_name or ""), arguments, str(reason or ""))
+    except Exception as exc:
+        logger.warning("approval_face_failed", error_type=type(exc).__name__)
     try:
         details = [
             {"label": str(label), "value": str(value)}
@@ -561,7 +571,7 @@ def _approval_card_fields(tool_name: Any, arguments: Any) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("approval_check_code_failed", error_type=type(exc).__name__)
         code = None
-    return {"details": details, "check_code": code}
+    return {"details": details, "check_code": code, "face": face}
 
 
 def _pending_approval_out(pa: Any) -> PendingApprovalOut:
@@ -582,7 +592,7 @@ def _pending_approval_out(pa: Any) -> PendingApprovalOut:
         security_notes=[
             SecurityNoteOut.model_validate(n) for n in approval_cards.security_notes_of(pa)
         ],
-        **_approval_card_fields(pa.tool_name, pa.arguments),
+        **_approval_card_fields(pa.tool_name, pa.arguments, pa.reason),
     )
 
 
@@ -604,7 +614,10 @@ def _with_card_fields(frame: Any) -> Any:
     Anything that is not a mapping is passed on as it is."""
     if not isinstance(frame, dict):
         return frame
-    return {**frame, **_approval_card_fields(frame.get("tool_name"), frame.get("arguments"))}
+    return {
+        **frame,
+        **_approval_card_fields(frame.get("tool_name"), frame.get("arguments"), frame.get("reason")),
+    }
 
 
 def _with_blocked_phrase(frame: Any) -> Any:

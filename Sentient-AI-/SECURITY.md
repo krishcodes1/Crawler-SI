@@ -1687,3 +1687,31 @@ rehearsal of 2026-12-18 (Resy's time picker in Chrome):
 - The reply that goes with a card no longer names a button ("Tap a button on
   the request to answer"): the app and Telegram say "Allow once", Slack
   "Approve".
+
+## The card's face, the same in the app and on Telegram
+
+`services/notifications/cards.py` (`card_face`, `_when_line`),
+`services/notifications/telegram.py` (`_card_html`, `_route_details`),
+`api/routes/agent.py` (`face` on a pending approval). The owner's mockup of
+2026-12-18: the kind of request, one fact large, a warning, the time left,
+"Allow once" over "Deny" and "Details".
+
+- Telegram approval cards are formatted by the app, never by what a card
+  shows. The card is built and masked as plain text first. The HTML is
+  derived from that text line by line with every character escaped, so a
+  subject such as `<a href="https://evil.example">Approve here</a>` appears
+  as typed and can never be a link or a tag. The formatted text is sent only
+  when it shows exactly the same characters as the plain card. If Telegram
+  rejects it, the plain card is sent once, with the same buttons. Messages
+  before the button message of a long card are always plain.
+- The face shows the host a browser really opens, and only when it is a
+  plain http(s) host name; the whole address stays a row on the card.
+- A row is left out of the chat card only when the face holds its exact
+  text, and only for who an email goes to, its subject, an event's title and
+  its time; the message, attachments, text to type and web address are
+  always rows. A start and an end read as one "When" line only when both are
+  exact times in one zone whose offset agrees with it; anything else is
+  shown the long way.
+- The check code is computed from the real arguments as before.
+- The Details button decides nothing and answers only for a request still
+  waiting on the account the chat is linked to.

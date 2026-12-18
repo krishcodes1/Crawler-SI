@@ -303,7 +303,7 @@ async def test_a_resumed_turn_that_parks_another_act_sends_its_card_and_says_so(
     assert "\n\nSend /pending to see the request again." in texts[-1]
     assert "desktop.act" not in texts[-1], texts
     assert not any(DEAD_END in t for t in texts)
-    assert 'Scroll down in Calendar' in _cards(fake_api)[1]["text"]
+    assert "ACTION\nScroll down\nCalendar" in _cards(fake_api)[1]["text"]
 
 
 def _cards(api: FakeTelegramAPI) -> list[dict[str, Any]]:

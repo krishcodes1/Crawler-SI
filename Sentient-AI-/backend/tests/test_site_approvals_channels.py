@@ -98,8 +98,8 @@ async def test_a_browser_card_offers_the_hour_for_its_site_and_says_what_still_a
         await service.stop()
     [message] = fake_api.sent_messages()
     rows = message["reply_markup"]["inline_keyboard"]
-    assert [button["callback_data"][:4] for button in rows[0]] == ["apv:", "dny:"]
-    assert rows[1:] == [[SITE_ROW]]
+    assert [[b["callback_data"][:4] for b in row] for row in rows[:2]] == [["apv:"], ["dny:", "dtl:"]]
+    assert rows[2:] == [[SITE_ROW]]
     assert message["text"].endswith(SITE_LINE)
     assert "—" not in message["text"] and "browser.act" not in message["text"]
 
@@ -127,14 +127,14 @@ async def test_a_card_that_cannot_be_allowed_for_the_hour_offers_only_approve_an
         await service.stop()
     [message] = fake_api.sent_messages()
     rows = message["reply_markup"]["inline_keyboard"]
-    assert len(rows) == 1 and "1 hour" not in message["text"]
+    assert len(rows) == 2 and "1 hour" not in message["text"]  # Allow once; Deny, Details
 
 
 def test_a_long_site_name_keeps_its_end_on_the_button():
     from services.notifications.telegram import _approval_keyboard
 
     host = "a-very-long-subdomain-name.tickets.example-theatres.com"
-    [_, [button]] = _approval_keyboard("x", hourly_site=host)["inline_keyboard"]
+    [_, _, [button]] = _approval_keyboard("x", hourly_site=host)["inline_keyboard"]
     assert button["text"].startswith("🖱 Allow clicks on …") and button["text"].endswith(
         "example-theatres.com for 1 hour"
     )

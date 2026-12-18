@@ -77,7 +77,16 @@ _BASE_GENERIC = (
     "To: ann@example.com\nSubject: Notes\nMessage: See you at 3.\n\n"
     f"{ASK}\n{CHECK_CODE}"
 )
-BASE_TELEGRAM_TEXT_CARD = _BASE_GENERIC
+# Telegram's card opens with its face (cards.card_face): who the email goes
+# to in large type, its subject under it, then the rows the face does not
+# hold, the warning under a short title, the expiry and the check code.
+EXPIRES = "⏱ Expires in 15 minutes"
+BASE_TELEGRAM_TEXT_CARD = (
+    "🛡️ Permission request · Email\n\nTO\nann@example.com\nNotes\n\n"
+    "Message: See you at 3.\n\n"
+    "⚠️ Check this first\nHeads up: this request was shaped by external content.\n\n"
+    f"{EXPIRES}\n{CHECK_CODE}"
+)
 BASE_SLACK_SECTION = _BASE_GENERIC
 
 
@@ -256,11 +265,19 @@ async def test_telegram_shows_notes_after_the_risk_note_on_text_purchase_and_act
     service = telegram(session_factory)
     await service.notify_pending(action(uid, risk_note=RISK, security_notes=(HIGH, INFO)))
     text = fake_api.sent_messages()[-1]["text"]
-    assert text.startswith(
-        f"🔐 {REASON}\n\n⚠️ {RISK}\n\n"
-        f"🚨 {HIGH['text']}\nℹ️ {INFO['text']}\n\nTo: ann@example.com\n"
+    # The face, the rows it does not hold, then the risk note under its
+    # title and one marked line per note, right above the expiry.
+    assert text == (
+        "🛡️ Permission request · Email\n\nTO\nann@example.com\nNotes\n\n"
+        "Message: See you at 3.\n\n"
+        f"⚠️ Check this first\n{RISK}\n\n"
+        f"🚨 {HIGH['text']}\nℹ️ {INFO['text']}\n\n{EXPIRES}\n{CHECK_CODE}"
     )
-    assert text.endswith(f"{ASK}\n{CHECK_CODE}")
+    # Sent formatted: the warning is one quote block with its title in
+    # bold, the notes another.
+    sent_html = fake_api.sent_messages()[-1]["html"]
+    assert f"<blockquote>⚠️ <b>Check this first</b>\n{RISK}</blockquote>" in sent_html
+    assert f"<blockquote>🚨 {HIGH['text']}\nℹ️ {INFO['text']}</blockquote>" in sent_html
 
     await service.notify_pending(
         action(uid, "browser.checkout", {"merchant": "shop.example.com", "_checkout": dict(CARD)},
@@ -431,7 +448,7 @@ async def test_a_card_without_notes_is_byte_for_byte_todays_text(session_factory
     await service.notify_pending(action(uid, risk_note=RISK))
     assert fake_api.sent_messages()[-1]["text"] == BASE_TELEGRAM_TEXT_CARD
     keyboard = _keyboard_of(fake_api.photos[-1])["inline_keyboard"]
-    assert [b["text"] for b in keyboard[0]] == ["✅ Approve", "❌ Deny"]
+    assert [[b["text"] for b in row] for row in keyboard] == [["✅ Allow once"], ["✕ Deny", "Details"]]
     await service._client.aclose()
 
 

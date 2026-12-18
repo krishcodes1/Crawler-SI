@@ -136,6 +136,8 @@ _CB_REVOKE_APP = "rva:"
 _CB_APPROVE_LOW_RISK = "apl:"
 # Longest account label on the grant button.
 _GRANT_BUTTON_ACCOUNT_CHARS = 24
+# "Details" on an approval card: the card's every row, whole, as a reply.
+_CB_DETAILS = "dtl:"
 _CB_PREFIX_LEN = 4
 
 # A command handler in TelegramService._commands, called with (chat_id,
@@ -467,17 +469,20 @@ def _approval_keyboard(
     low_risk_account: Optional[str] = None,
     hourly_site: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Approve and Deny, plus "Allow <app> for 7 days" on its own row when
+    """"Allow once" on a row of its own, Deny and Details under it (Details
+    answers in the chat with every row of the card, ``_route_details``),
+    plus "Allow <app> for 7 days" on its own row when
     the card may be allowed for a week (a desktop.act in an app on the
     weekly list), "Allow clicks on <site> for 1 hour" when it may be
     allowed for its website (a browser.act), or "Allow small changes on
     <account> for 7 days" when the card offers a low-risk grant (never two
     of them: each belongs to another kind of card)."""
     rows: list[list[dict[str, str]]] = [
+        [{"text": "✅ Allow once", "callback_data": _CB_APPROVE + action_id}],
         [
-            {"text": "✅ Approve", "callback_data": _CB_APPROVE + action_id},
-            {"text": "❌ Deny", "callback_data": _CB_DENY + action_id},
-        ]
+            {"text": "✕ Deny", "callback_data": _CB_DENY + action_id},
+            {"text": "Details", "callback_data": _CB_DETAILS + action_id},
+        ],
     ]
     if weekly_app:
         rows.append(
@@ -616,6 +621,84 @@ def _html_rejected(data: Any) -> bool:
         return False
     description = str(data.get("description", "")).lower()
     return any(words in description for words in _HTML_REJECTED)
+
+
+# An approval card's own lines (``notify_pending`` writes them, ``_card_html``
+# formats them). A value never starts a line below the card's face: cards.py
+# indents every line of one under its label.
+_CARD_TITLE = "🛡️ Permission request"
+_CARD_EXPIRES = "⏱ Expires in "
+# The most a card's face and warnings may measure (UTF-16 units) and still
+# be repeated whole on the button message of a card sent in parts.
+_CARD_TOP_UNITS = 1500
+_CARD_LABEL = re.compile(r"([^\s:][^:]{0,59}:)( .*)?")
+_CARD_CODE = re.compile(r"Check code [0-9a-f]{4}(?: [0-9a-f]{4}){3}")
+_CARD_MARKS = tuple(cards.SEVERITY_MARKS.values())
+
+
+def _card_html(text: str) -> str:
+    """An approval card's plain *text* as Telegram HTML: "Permission
+    request" in bold, the face's value (the line under its small label) in
+    bold, each warning in a quote block with its title in bold, each row's
+    label in bold, the check code in italics, a decided card's verdict in
+    bold.
+
+    It only puts tags around whole pieces of a line and escapes everything
+    else, so what Telegram shows is *text*, character for character
+    (``_api`` checks that and sends the plain text when it is not): a
+    subject of ``<a href=...>`` or ``<b>`` shows as those characters. A
+    tag opens and closes on one line (a quote block on its own lines, up to
+    the next blank one). Row labels are bold only between the face and the
+    expiry line; a line that starts with a space is a value's and is never
+    formatted."""
+
+    def esc(piece: str) -> str:
+        return html.escape(piece, quote=False)
+
+    lines = text.split("\n")
+    out: list[str] = []
+    quote: list[str] = []
+    face = lines[0].startswith(_CARD_TITLE)
+    rows = True  # labels are bold until the expiry line
+
+    def close_quote() -> None:
+        if quote:
+            out.append("<blockquote>" + "\n".join(quote) + "</blockquote>")
+            quote.clear()
+
+    for index, line in enumerate(lines):
+        if not line:
+            close_quote()
+            face = face and index < 2  # the face ends at the first blank line under it
+            out.append("")
+        elif face and index == 0:
+            out.append(f"{_CARD_TITLE.replace(' ', ' <b>', 1)}</b>{esc(line[len(_CARD_TITLE):])}")
+        elif face:
+            out.append(f"<b>{esc(line)}</b>" if index == 3 else esc(line))
+        elif quote:
+            quote.append(esc(line))  # the rest of a warning, up to the next blank line
+        elif line.startswith(_CARD_MARKS):
+            # A warning with its sentence under it has a title; a note is one line.
+            under = lines[index + 1] if index + 1 < len(lines) else ""
+            mark, _, title = line.partition(" ")
+            titled = bool(under) and not under.startswith(_CARD_MARKS)
+            quote.append(f"{esc(mark)} <b>{esc(title)}</b>" if titled else esc(line))
+        elif index == 0 and line.startswith(("🔐 ", "🔎 ")):  # a sentence card, a Details reply
+            out.append(f"{line[:2]}<b>{esc(line[2:])}</b>")
+        elif line.startswith((_CARD_EXPIRES, "Okay to go ahead? ")):
+            rows = False
+            out.append(esc(line))
+        elif _CARD_CODE.fullmatch(line):
+            out.append(f"<i>{line}</i>")
+        elif line.startswith(("✅ ", "❌ ")):
+            verdict, dot, rest = line.partition(". ")
+            out.append(f"<b>{esc(verdict + dot.strip())}</b>{esc(dot[1:] + rest)}")
+        elif rows and (label := _CARD_LABEL.fullmatch(line)):
+            out.append(f"<b>{esc(label.group(1))}</b>{esc(label.group(2) or '')}")
+        else:
+            out.append(esc(line))
+    close_quote()
+    return "\n".join(out)
 
 
 def _own_private_chat(chat: Any, sender: Any) -> Optional[int]:
@@ -801,7 +884,7 @@ _BARE_ANSWER_RE = re.compile(
     r"(?:yes|ok|okay|approve|go\s+ahead|do\s+it|no|deny|cancel)[\s.,!?…]*", re.IGNORECASE
 )
 # What such a message gets instead of a turn, followed by the cards again.
-_TAP_THE_CARD_TEXT = "Tap Approve or Deny on the request so I know which step you mean."
+_TAP_THE_CARD_TEXT = "Tap Allow once or Deny on the request so I know which step you mean."
 
 # Errors the appliers in api/routes/agent.py return in developer words,
 # each as the chat says it. Every other error they return is already a
@@ -1043,6 +1126,7 @@ class TelegramService:
         self._callback_routes[_CB_REVOKE_APP] = lambda chat_id, target, answer: (
             self._route_revoke_app(chat_id, target, answer)
         )
+        self._callback_routes[_CB_DETAILS] = self._route_details
         # top10:secret_pii_redaction
 
         # top10:file_extraction
@@ -1167,9 +1251,15 @@ class TelegramService:
         once when Telegram cannot read the formatting. When the formatted
         text would show a value masking did not catch (a card number split
         by ``**``), what it shows goes as plain text with that value masked.
+        ``_card=True`` marks the text as an approval card's: it goes
+        formatted (``_card_html``, made from the masked text) when that
+        shows the same text character for character, as the plain text
+        otherwise, and as the plain text again when Telegram cannot read
+        the formatting: a card is never lost to how it looks.
         Any other call is sent exactly as given.
         """
         markdown = params.pop("_markdown", False) is True
+        card = params.pop("_card", False) is True
         tail = params.pop("_plain_tail", None)
         request = params
         if method in _TEXT_METHODS:
@@ -1184,6 +1274,10 @@ class TelegramService:
                 params["text"] = text + masked_tail
                 if markdown:
                     request = self._formatted(method, params, text, masked_tail)
+                elif card:
+                    rendered = _card_html(params["text"])
+                    if telegram_format.visible_text(rendered) == params["text"]:
+                        request = {**params, "text": rendered, "parse_mode": "HTML"}
         try:
             resp = await self._client.post(f"/{method}", json=request)
             data = resp.json()
@@ -1387,18 +1481,26 @@ class TelegramService:
         """Push an approval request to the owner's linked chat (no-op when
         the user has no linked chat). ``action`` is a StoredAction.
 
-        Every other card reads as docs/bot-message-style.md lays out: the
-        plain sentence ("🔐 Send an email to priya@acme.com from your
-        Gmail"), any risk note, any security notes the call checks left
-        (one marked line each, security wave), every detail as "Label:
-        value" lines (cards.layout_card, secrets masked), "Okay to go ahead?
-        This expires in 14 minutes." and the check code, then any 7-day
-        offer (none on a card that carries a warning).
+        Every other card opens with its face (cards.card_face):
+
+            🛡️ Permission request · Browser access
+
+            DESTINATION
+            bhattinyc.com
+            Google Chrome · New tab
+
+        then every detail the face does not already show whole, as "Label:
+        value" lines (cards.layout_card, secrets masked), any warning (the
+        risk note under a short title, then one marked line per security
+        note the call checks left), "⏱ Expires in 14 minutes" and the check
+        code, then any 7-day offer (none on a card that carries a warning).
+        It is sent formatted (``_card_html``) and as this plain text when
+        Telegram cannot read the formatting.
 
         A browser.checkout card is a photo of the checkout page with the
         purchase caption (the amount and the site, the items, the card
         label, the "Crawler can make mistakes" notice and the question) and
-        the same Approve/Deny keyboard; a browser.act card is a photo of the
+        the same keyboard; a browser.act card is a photo of the
         page with the target outlined, captioned with the act's sentence
         and the question. When the picture is gone (a restart) or the upload
         fails, the text card carries the same caption."""
@@ -1484,21 +1586,47 @@ class TelegramService:
                 # check code.
                 lines += ["", ask]
             else:
-                # Every argument in full (F3), as plain labelled lines, then
-                # the question and the check code: a long card goes out as
-                # labelled, paced parts, the buttons on the last. An
-                # oversized card or a lost part gets a notice instead, and no
-                # buttons. Room is kept for the 7-day offer, so the button
-                # message stays within Telegram's limit.
+                # The face first (what kind of request, then the one value
+                # that matters in large type), then every argument the face
+                # does not show whole (F3) as plain labelled lines, any
+                # warning right above the expiry, and the check code: a long
+                # card goes out as labelled, paced parts, the buttons on the
+                # last. An oversized card or a lost part gets a notice
+                # instead, and no buttons. Room is kept for the 7-day offer,
+                # so the button message stays within Telegram's limit.
+                face = cards.card_face(
+                    str(action.tool_name),
+                    cards.masked(action.arguments or {}),
+                    _card_sentence(action),
+                )
+                head = [f"{_CARD_TITLE} · {face['category']}", "", face["label"].upper()]
+                head += [line for line in (face["value"], face["sub"]) if line]
+                warnings: list[str] = []
+                if risk_line:
+                    # "Check this before you approve: 'x.com' came from ..."
+                    # under a short title, the sentence on its own line.
+                    said = re.sub(r"(?i)^⚠️ (?:Check this before you approve:\s*)?", "", risk_line)
+                    title = "Link I found myself" if face["label"] == "Destination" else "Check this first"
+                    warnings = [f"⚠️ {title}", said[:1].upper() + said[1:]] if said else [risk_line]
+                if note_lines:
+                    warnings += [*([""] if warnings else []), *note_lines]
+                shown: tuple[str, ...] = (face["value"], face["sub"])
+                if cards.utf16_len("\n".join([*head, *warnings])) > _CARD_TOP_UNITS:
+                    # Too much to repeat above a split card's buttons: the
+                    # sentence first, as before the face, so the last
+                    # message still says what it approves.
+                    head, warnings, shown = lines, [], ()
                 room = _MESSAGE_CHUNK - cards.utf16_len("\n".join(footer))
                 card = cards.layout_card(
-                    lines,
+                    head,
                     _card_arguments(action.tool_name, action.arguments or {}),
                     tool_name=str(action.tool_name),
                     max_chars=max(room, _MESSAGE_CHUNK // 2),
                     length=cards.utf16_len,
-                    ask=ask,
+                    ask=f"{_CARD_EXPIRES}{cards.expires_in_text(action.expires_at)}",
                     code=action.tool_name != "desktop.act",
+                    notes=warnings,
+                    shown=shown,
                 )
 
                 async def send_part(text: str) -> bool:
@@ -1538,9 +1666,50 @@ class TelegramService:
                     chat_id, image, caption, reply_markup=keyboard
                 ):
                     return
-            await self._api("sendMessage", chat_id=chat_id, text=text, reply_markup=keyboard)
+            await self._api(
+                "sendMessage", chat_id=chat_id, text=text, reply_markup=keyboard, _card=True
+            )
         except Exception as exc:  # notification failure must never break flow
             logger.warning("telegram_notify_failed", error=str(exc))
+
+    async def _route_details(self, chat_id: Any, target: str, answer: Any) -> None:
+        """The "Details" button of an approval card: a reply with what the
+        card asks in one sentence, when it was asked, every row whole (as
+        the card masks them) and the check code. It decides nothing, and
+        only a request still waiting on the account this chat is linked to
+        is shown."""
+        from services.agent.approvals import DbApprovalStore
+
+        user_id = await self._user_for_chat(chat_id)
+        if chat_id is None or user_id is None:
+            await answer(_NOT_LINKED_TEXT)
+            return
+        pending = await DbApprovalStore(self._session_factory).list_pending(user_id)
+        action = next((a for a in pending if str(a.action_id) == target), None)
+        if action is None:
+            await answer("That request isn't waiting anymore.")
+            return
+        await answer("")
+        try:
+            asked = f"Asked at {cards.decided_at_text(datetime.fromisoformat(action.created_at))}"
+        except (TypeError, ValueError):
+            asked = ""
+        card = cards.layout_card(
+            [line for line in (f"🔎 {_card_sentence(action)}", asked) if line],
+            _card_arguments(action.tool_name, action.arguments or {}),
+            tool_name=str(action.tool_name),
+            max_chars=_MESSAGE_CHUNK,
+            length=cards.utf16_len,
+        )
+
+        async def send(text: str) -> bool:
+            return await self._api("sendMessage", chat_id=chat_id, text=text) is not None
+
+        async with _card_lock(self, chat_id):
+            if await cards.send_card_parts(card, send, retry_hint="Tap Details again."):
+                await self._api(
+                    "sendMessage", chat_id=chat_id, text="\n".join(card.final_lines), _card=True
+                )
 
     def _approval_image_of(self, action: Any) -> Optional[str]:
         """The card's picture from the wired callback, when it is an image
@@ -3042,6 +3211,7 @@ class TelegramService:
                 chat_id=chat_id,
                 message_id=message_id,
                 text=f"{original}\n\n{line}",
+                _card=True,
             )
 
 

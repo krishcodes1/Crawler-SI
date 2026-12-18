@@ -334,8 +334,8 @@ async def test_telegram_sends_an_act_card_as_a_photo_with_its_sentence(session_f
     assert caption.startswith(f"🔐 {sentence}\n\nOkay to go ahead? This expires in ")
     assert "Check code" not in caption
     assert "e1" not in caption and "_page" not in caption
-    buttons = [b["text"] for b in _keyboard_of(photo)["inline_keyboard"][0]]
-    assert buttons == ["✅ Approve", "❌ Deny"]
+    buttons = [[b["text"] for b in row] for row in _keyboard_of(photo)["inline_keyboard"]]
+    assert buttons == [["✅ Allow once"], ["✕ Deny", "Details"]]
 
 
 @pytest.mark.asyncio

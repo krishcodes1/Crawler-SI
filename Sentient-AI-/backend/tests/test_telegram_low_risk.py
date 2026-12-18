@@ -62,21 +62,23 @@ def _card(user_id: str, *, offer: bool = True, tool: str = "google_workspace.mod
 def test_the_keyboard_row_names_the_account_and_is_capped():
     keyboard = telegram_module._approval_keyboard(ACTION_ID, None, "School Gmail")
     rows = keyboard["inline_keyboard"]
-    assert rows[1] == [
+    # Row 0 is "Allow once", row 1 Deny and Details; the offer has its own.
+    assert rows[2] == [
         {
             "text": "⚡ Allow small changes on School Gmail for 7 days",
             "callback_data": "apl:" + ACTION_ID,
         }
     ]
     long = telegram_module._approval_keyboard(ACTION_ID, None, "My very long\nuniversity account name")
-    label = long["inline_keyboard"][1][0]["text"]
+    label = long["inline_keyboard"][2][0]["text"]
     account = label.removeprefix("⚡ Allow small changes on ").removesuffix(" for 7 days")
     assert len(account) <= 24 and "\n" not in account
-    assert len(long["inline_keyboard"][1][0]["callback_data"].encode()) <= 64
-    # The week row wins (it is desktop.act's), and no offer means two buttons.
+    assert len(long["inline_keyboard"][2][0]["callback_data"].encode()) <= 64
+    # The week row wins (it is desktop.act's), and no offer means no third row.
     both = telegram_module._approval_keyboard(ACTION_ID, "Calendar", "School Gmail")
-    assert both["inline_keyboard"][1][0]["callback_data"].startswith("apw:")
-    assert len(telegram_module._approval_keyboard(ACTION_ID)["inline_keyboard"]) == 1
+    assert both["inline_keyboard"][2][0]["callback_data"].startswith("apw:")
+    plain = telegram_module._approval_keyboard(ACTION_ID)["inline_keyboard"]
+    assert [[b["callback_data"][:4] for b in row] for row in plain] == [["apv:"], ["dny:", "dtl:"]]
 
 
 @pytest.mark.asyncio

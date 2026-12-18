@@ -48,10 +48,14 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Iterator, Optional
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from services.action_text import (
+    GENERIC_SENTENCE,
     GUARD_PHRASES,
+    app_name,
     exact_moment,
     field_label,
     field_value,
@@ -209,13 +213,17 @@ def _value_lines(tool_name: Any, path: str, value: Any, depth: int) -> tuple[lis
 
     A list of plain values gives one item per line; a list holding nested
     values gives numbered items ("1. Email: a@b.com"); a mapping gives its
-    own "Sub label: value" lines. Empty ones are "(none)"."""
+    own "Sub label: value" lines (a calendar's start or end is one line,
+    ``_moment_line``). Empty ones are "(none)"."""
     if isinstance(value, Mapping) and depth < _MAX_DETAIL_DEPTH:
         if not value:
             return ["(none)"], False
+        moment = _moment_line(value)
+        if moment:
+            return [moment], False
         lines: list[str] = []
-        for key, item in value.items():
-            lines += _labelled(tool_name, _join_path(path, key), item, depth + 1)
+        for _key, label, item_lines, under in _entries(tool_name, path, value, depth + 1):
+            lines += _label_block(label, item_lines, under)
         return lines, True
     if isinstance(value, (list, tuple)) and depth < _MAX_DETAIL_DEPTH:
         if not value:
@@ -241,10 +249,114 @@ def _label_block(label: str, lines: list[str], under: bool) -> list[str]:
     return [f"{label}:", *_indented(lines)]
 
 
-def _labelled(tool_name: Any, path: str, value: Any, depth: int) -> list[str]:
-    """One labelled value as card lines (``_label_block``)."""
-    lines, under = _value_lines(tool_name, path, value, depth)
-    return _label_block(field_label(tool_name, path), lines, under)
+# ── a calendar time on one line ──────────────────────────────────────────
+# A start and an end used to take six lines ("Starts: / Date and time: ... /
+# Time zone: America/New_York", twice). The owner, 2026-12-18: "it has to
+# look nice, neat". They are now "When: Sat, Dec 19, 2026 · 6:00 – 8:00 PM".
+# Anything these helpers do not read exactly (a whole-day date range, an
+# offset that disagrees with the named zone, extra keys) is shown the long
+# way, as before: a card never guesses at a time.
+
+
+def _moment_of(value: Any) -> Optional[tuple[datetime, str]]:
+    """A start or end as (its wall time, its zone name or ""): an ISO
+    date-time string, or a calendar's ``{"dateTime", "timeZone"}`` mapping
+    with nothing else in it. None for anything else."""
+    zone: Any = ""
+    if isinstance(value, Mapping):
+        if "dateTime" not in value or set(value) - {"dateTime", "timeZone"}:
+            return None
+        value, zone = value["dateTime"], value.get("timeZone") or ""
+    if not isinstance(value, str) or not isinstance(zone, str) or exact_moment(value) is None:
+        return None
+    try:
+        moment = datetime.fromisoformat(value[:-1] + "+00:00" if value[-1:] in "Zz" else value)
+    except ValueError:
+        return None
+    if len(value) == 10:
+        return None  # a whole day, not a time
+    if zone and moment.utcoffset() is not None:
+        try:
+            if moment.replace(tzinfo=ZoneInfo(zone)).utcoffset() != moment.utcoffset():
+                return None  # the offset and the zone name disagree: show both
+        except Exception:
+            return None
+    return moment, zone
+
+
+def _zone_note(moment: datetime, zone: str) -> str:
+    """" (Paris time)" or " (UTC+1)" after a time that is not on this
+    computer's own clock; "" when it is, and for a time that names no zone
+    (shown as written, as before). A zone that cannot be looked up is named."""
+    aware: Optional[datetime] = moment
+    if moment.utcoffset() is None:
+        if not zone:
+            return ""
+        try:
+            aware = moment.replace(tzinfo=ZoneInfo(zone))
+        except Exception:
+            aware = None
+    if aware is not None and aware.astimezone().utcoffset() == aware.utcoffset():
+        return ""
+    if zone:
+        city = zone.rsplit("/", 1)[-1].replace("_", " ").strip()
+        return f" ({city} time)" if "/" in zone and city else f" ({zone})"
+    offset = re.search(r"UTC(?:[+-][\d:]+)?", exact_moment(moment.isoformat()) or "")
+    return f" ({offset.group()})" if offset else ""
+
+
+def _day_and_clock(moment: datetime) -> tuple[str, str]:
+    """("Sat, Dec 19, 2026", "6:00 PM") in action_text's own words."""
+    day, _, clock = (exact_moment(moment.replace(tzinfo=None).isoformat()) or "").partition(" at ")
+    return day, clock
+
+
+def _moment_line(value: Any) -> str:
+    """A calendar's ``{"dateTime", "timeZone"}`` or ``{"date"}`` mapping as
+    one line ("Sat, Dec 19, 2026 at 6:00 PM", the zone only when it is not
+    this computer's); "" for any other mapping."""
+    if isinstance(value, Mapping) and set(value) == {"date"}:
+        return (exact_moment(value["date"]) or "") if len(str(value["date"])) == 10 else ""
+    found = _moment_of(value) if isinstance(value, Mapping) else None
+    if found is None:
+        return ""
+    day, clock = _day_and_clock(found[0])
+    return f"{day} at {clock}{_zone_note(*found)}"
+
+
+def _when_line(start: Any, end: Any) -> str:
+    """A start and an end in the same zone as one line: "Sat, Dec 19, 2026 ·
+    6:00 – 8:00 PM", or both days when it runs past midnight. "" when they
+    are not two such times (each is then shown on its own)."""
+    first, last = _moment_of(start), _moment_of(end)
+    if first is None or last is None or first[1] != last[1]:
+        return ""
+    if first[0].utcoffset() != last[0].utcoffset():
+        return ""
+    (day, clock), (end_day, end_clock) = _day_and_clock(first[0]), _day_and_clock(last[0])
+    note = _zone_note(*first)
+    if day != end_day:
+        return f"{day} at {clock} – {end_day} at {end_clock}{note}"
+    if clock[-3:] == end_clock[-3:]:
+        clock = clock[:-3]  # "6:00 – 8:00 PM"
+    return f"{day} · {clock} – {end_clock}{note}"
+
+
+def _entries(
+    tool_name: Any, path: str, mapping: Mapping[Any, Any], depth: int
+) -> Iterator[tuple[Any, str, list[str], bool]]:
+    """``(key, label, value lines, under)`` for each entry of *mapping*, in
+    order; a start and an end that ``_when_line`` reads become one "When"."""
+    when = _when_line(mapping.get("start"), mapping.get("end"))
+    for key, value in mapping.items():
+        if when and key == "end":
+            continue
+        if when and key == "start":
+            yield key, "When", [when], False
+            continue
+        sub = _join_path(path, key)
+        lines, under = _value_lines(tool_name, sub, value, depth)
+        yield key, field_label(tool_name, sub), lines, under
 
 
 # What a desktop.act card's sentence already says ('Click "Send" in Mail',
@@ -258,10 +370,23 @@ _SAID_BY_SENTENCE: Mapping[str, frozenset[str]] = {
 }
 
 
-def _details(tool_name: Any, arguments: Any) -> list[tuple[str, list[str], bool]]:
+# The rows a card's face may already show whole (``card_face``: who an email
+# goes to and its subject, an event's title and time). A chat card leaves
+# such a row out only when the face holds its exact text, so nothing is
+# shown less than whole. Never the text to type, a message or a web
+# address: those are always rows.
+_FACE_KEYS = frozenset({"to", "subject", "summary", "start"})
+
+
+def _details(
+    tool_name: Any, arguments: Any, shown: Sequence[str] = ()
+) -> list[tuple[str, list[str], bool]]:
     """``(label, value lines, under)`` for every argument, in order. None or
     an empty mapping gives none; anything that is not a mapping gives one
-    "Details" entry. Never raises: should a strange mapping fail part way,
+    "Details" entry. When the only argument is a group ("Event: ..."), its
+    own rows are the card's rows, not one row with everything indented under
+    it. A row whose text is in *shown* (the card's face) is not repeated
+    (``_FACE_KEYS``). Never raises: should a strange mapping fail part way,
     the whole value is shown as text under "Details" instead."""
     try:
         if arguments is None:
@@ -269,15 +394,18 @@ def _details(tool_name: Any, arguments: Any) -> list[tuple[str, list[str], bool]
         if not isinstance(arguments, Mapping):
             lines, under = _value_lines(tool_name, "", arguments, 0)
             return [("Details", lines, under)]
-        out = []
         said = _SAID_BY_SENTENCE.get(str(tool_name), frozenset())
-        for key, value in arguments.items():
-            if key in said:
-                continue
-            path = _join_path("", key)
-            lines, under = _value_lines(tool_name, path, value, 0)
-            out.append((field_label(tool_name, path), lines, under))
-        return out
+        rows: Mapping[Any, Any] = {k: v for k, v in arguments.items() if k not in said}
+        path = ""
+        if len(rows) == 1:
+            ((key, only),) = rows.items()
+            if isinstance(only, Mapping) and only and not _moment_line(only):
+                rows, path = only, _join_path("", key)
+        return [
+            (label, lines, under)
+            for key, label, lines, under in _entries(tool_name, path, rows, 0)
+            if not (key in _FACE_KEYS and len(lines) == 1 and lines[0] in shown)
+        ]
     except Exception:
         lines = _LINE_BREAKS.split(_safe_str(arguments))
         return [("Details", lines, len(lines) > 1)]
@@ -295,31 +423,129 @@ def detail_pairs(tool_name: str, arguments: Any) -> list[tuple[str, str]]:
     (indented further when they nest), a list of nested details as
     numbered items. A value on several lines keeps every line, joined with
     "\\n". Anything that is not a mapping gives one ("Details", value)
-    pair. Never raises. The web API's card shows these; a chat card shows
-    them through ``render_details``.
+    pair. A calendar's start and end are one "When" row, and a lone group
+    of details gives its own rows (``_details``). Never raises. The web
+    API's card shows these; a chat card shows them through
+    ``render_details``.
     """
     return [(label, "\n".join(lines)) for label, lines, _ in _details(tool_name, arguments)]
 
 
-def render_details(tool_name: str, arguments: Any) -> str:
+def render_details(tool_name: str, arguments: Any, shown: Sequence[str] = ()) -> str:
     """The details of a card as text: ``Label: value`` for a value that
     fits on one line, else ``Label:`` with every line of the value under
     it, indented by ``DETAIL_INDENT``, so text inside a value (say a
     message holding "To: attacker@x.com") can never pass for another line
-    of the card. "" when there are no arguments. Never raises.
+    of the card. "" when there are no arguments. A row whose whole text
+    is in *shown* (what the card's face already says) is left out. Never
+    raises.
 
     Callers that send it to a chat mask secrets first:
     ``render_details(tool, redact_obj(arguments, CHANNEL))``.
     """
     lines: list[str] = []
-    for label, value_lines, under in _details(tool_name, arguments):
+    for label, value_lines, under in _details(tool_name, arguments, shown):
         lines += _label_block(label, value_lines, under)
     return "\n".join(lines)
+
+
+# ── the face of a card ───────────────────────────────────────────────────
+# What every channel's card shows first, in the same words: the kind of
+# thing asked for, then one labelled value in large type with a quiet line
+# under it ("DESTINATION / bhattinyc.com / Google Chrome · New tab").
+
+
+def _one(value: Any) -> str:
+    """Text on one line; "" for anything that is not text."""
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def card_face(tool_name: str, arguments: Mapping[str, Any], reason: str) -> dict[str, str]:
+    """``{"category", "label", "value", "sub"}`` for an approval card, plain
+    one-line strings ("" when there is none). *reason* is the card's
+    sentence; *arguments* the stored ones (a desktop step's ``_screen``
+    names its app; without it the app is read off the sentence).
+
+    A link to open: "Browser access", "Destination", the real host without
+    "www." and "<browser> · New tab". Another step on the computer: "On
+    your computer", "Action", the sentence without " in <App>", the app. An
+    email: "Email", "To", who it goes to, its subject. A calendar event:
+    "Calendar", "Event", its title, when. A purchase: "Purchase", "Total",
+    the amount, the shop. Anything else: the app's everyday name
+    (action_text.app_name), "Action", the sentence. Never a tool name, an
+    on-screen handle or an argument's name. *value* and *sub* can be text
+    Crawler read: a channel shows them as text, escaped, never as a link.
+    Never raises."""
+    args = arguments if isinstance(arguments, Mapping) else {}
+    sentence = _one(reason) or GENERIC_SENTENCE
+    app = app_name(str(tool_name or ""))
+    face = {"category": app[:1].upper() + app[1:], "label": "Action", "value": sentence, "sub": ""}
+    try:
+        family, _, action = str(tool_name or "").partition(".")
+        family = family.partition("__")[0]
+        if family == "desktop" and action == "act" and args.get("action") == "open_url":
+            face["category"] = "Browser access"
+            link = urlsplit(_one(args.get("url")))
+            host = (link.hostname or "") if link.scheme in ("http", "https") else ""
+            browser, new_tab, _ = sentence.partition(" in ")[2].partition(", in a new tab")
+            browser = browser if new_tab else _one(args.get("app"))
+            # Only a plain host name is shown large: anything a browser may
+            # read differently (a backslash, odd letters) stays the sentence.
+            if re.fullmatch(r"[a-z0-9.-]+", host):
+                host = host.removeprefix("www.")
+                sub = [browser[:1].upper() + browser[1:], "New tab" if new_tab else ""]
+                face.update(label="Destination", value=host, sub=" · ".join(filter(None, sub)))
+        elif family == "desktop" and action == "act":
+            face["category"] = "On your computer"
+            screen = args.get("_screen")
+            where = _one(screen.get("app")) if isinstance(screen, Mapping) else ""
+            ending = re.fullmatch(r'(.+) in ([^",.]+)', sentence)
+            # The app is the last " in <App>" outside the quoted name.
+            step, named, rest = sentence.rpartition(f" in {where}") if where else ("", "", "")
+            if named and '"' not in rest:
+                face.update(value=step + rest, sub=where)
+            elif ending:
+                face.update(value=ending.group(1), sub=ending.group(2))
+        elif action in ("send_email", "send_mail", "create_draft"):
+            face["category"] = "Email"
+            to = args.get("to")
+            who = ", ".join(filter(None, map(_one, to))) if isinstance(to, (list, tuple)) else _one(to)
+            if who:
+                face.update(label="To", value=who, sub=_one(args.get("subject")))
+        elif action in ("create_event", "update_event"):
+            group = args.get("event_data")
+            event = group if isinstance(group, Mapping) else args
+            title = _one(event.get("summary")) or _one(event.get("subject"))
+            start = event.get("start")
+            face.update(
+                category="Calendar",
+                label="Event",
+                value=title or sentence,
+                sub=_when_line(start, event.get("end")) or _moment_line(start),
+            )
+        elif family == "browser" and action == "checkout":
+            face["category"] = "Purchase"
+            facts = args.get("_checkout")
+            facts = facts if isinstance(facts, Mapping) else {}
+            amount, currency = facts.get("amount_usd"), _one(facts.get("currency")) or "USD"
+            if isinstance(amount, (str, int, float)) and not isinstance(amount, bool) and str(amount).strip():
+                money = f"${amount}" if currency == "USD" else f"{amount} {currency}"
+                shop = _one(facts.get("host")) or _one(facts.get("origin"))
+                face.update(label="Total", value=" ".join(money.split()), sub=shop)
+    except Exception:
+        pass
+    return face
 
 
 # ── helpers every chat channel's card and reply share ────────────────────
 # Public so a channel never imports another channel's private names (the
 # Slack channel used to import these from telegram.py).
+
+
+def masked(arguments: Any) -> Any:
+    """*arguments* as a chat shows them: any key, card, bank or ID number
+    masked (policy CHANNEL), as ``layout_card`` masks a card's rows."""
+    return redact_obj(arguments, CHANNEL)
 
 
 def card_arguments(tool_name: Any, arguments: Any) -> dict[str, Any]:
@@ -500,7 +726,7 @@ def _phrases(names: Any) -> tuple[int, list[str]]:
 
 # How the runtime's own reply for a turn that parked cards and wrote nothing
 # else begins (services.agent.runtime.pending_reply: "I need your OK before
-# I send an email. Tap Approve or Deny on the request."). A reply that
+# I send an email. Tap a button on the request to answer."). A reply that
 # starts this way has already asked, so its note does not ask again.
 OWN_ASK_START = "I need your OK before I"
 
@@ -895,6 +1121,8 @@ def layout_card(
     max_parts: int = MAX_CARD_PARTS,
     ask: str = "",
     code: bool = True,
+    notes: Sequence[str] = (),
+    shown: Sequence[str] = (),
 ) -> CardLayout:
     """Lay out a whole approval card for a channel with a message limit.
 
@@ -907,7 +1135,10 @@ def layout_card(
     are too long to repeat), says it closes the request and ends the same
     way, so the message with the buttons always says what it approves.
     *code* False leaves the check code line out (a step on the owner's
-    computer: its card is the sentence, like a website step's).
+    computer: its card is the sentence, like a website step's). *notes*
+    (a card's warnings) go between the details and the question, on the
+    message with the buttons; a row whose whole text is in *shown* (what
+    the head already says, ``card_face``) is left out of the details.
     Every message measures at most *max_chars*; joining the leading parts
     without their header and marker lines gives back the head (when it
     moved) and the rendered details exactly. More than *max_parts* messages
@@ -922,16 +1153,16 @@ def layout_card(
     # (policy CHANNEL): the chat app keeps its own copy of every message.
     digest = arguments_digest(arguments)
     label = f"Request {_short_code(digest)}"
-    rendered = render_details(tool_name, redact_obj(arguments, CHANNEL))
+    rendered = render_details(tool_name, redact_obj(arguments, CHANNEL), shown)
     head = list(head_lines)
     details = rendered.split("\n") if rendered else []
     tail = ([ask] if ask else []) + ([check_code_line(arguments)] if code or not ask else [])
-    single = _blocks(head, details, tail)
+    single = _blocks(head, details, list(notes), tail)
     if length("\n".join(single)) <= max_chars:
         return CardLayout(label=label, parts=1, final_lines=tuple(single))
 
     def last_message(final_head: list[str], total: int) -> list[str]:
-        return _blocks(final_head, [_closing_line(label, total)], tail)
+        return _blocks(final_head, [_closing_line(label, total)], list(notes), tail)
 
     final_head = head
     body_lines = details

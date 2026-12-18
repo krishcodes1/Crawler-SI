@@ -574,7 +574,7 @@ async def test_the_approval_card_reads_the_facts_and_approving_runs_the_click(ba
     [stored] = await store.list_pending(U1)
     await service.notify_pending(stored)
     await service._client.aclose()
-    assert 'Click "Send" in Mail' in sent[0]["text"]
+    assert 'ACTION\nClick "Send"\nMail' in sent[0]["text"]  # the step, then the app
 
     outcome = await runtime.approve_action(pending.action_id, U1)
     assert outcome["result"]["ok"] is True, outcome

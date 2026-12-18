@@ -153,8 +153,8 @@ async def test_purchase_card_is_a_photo_with_the_caption_and_keyboard(session_fa
     caption = _caption_of(photo)
     assert caption.startswith(HEAD + ASK)
     assert caption.endswith(" minutes.")
-    buttons = _keyboard_of(photo)["inline_keyboard"][0]
-    assert buttons[0]["callback_data"] == "apv:a1" and buttons[1]["callback_data"] == "dny:a1"
+    buttons = [b["callback_data"] for row in _keyboard_of(photo)["inline_keyboard"] for b in row]
+    assert buttons == ["apv:a1", "dny:a1", "dtl:a1"]
     assert b'name="chat_id"\r\n\r\n901' in photo
     assert b"image/jpeg" in photo
     assert b"4242" not in _without_boundary(photo).replace(
@@ -271,8 +271,11 @@ async def test_a_checkout_card_without_facts_is_the_plain_card(session_factory, 
     )
     assert fake_api.photos == []
     text = fake_api.sent_messages()[0]["text"]
-    assert text.startswith("🔐 Pay $23.40 to shop.example.com (2 items) with Visa ····4242\n\n")
-    assert "shop.example.com" in text.split("\n\n")[1] and "browser.checkout" not in text
+    assert text.startswith(
+        "🛡️ Permission request · Purchase\n\nACTION\n"
+        "Pay $23.40 to shop.example.com (2 items) with Visa ····4242\n\n"
+    )
+    assert "Store: shop.example.com" in text and "browser.checkout" not in text
     await service._client.aclose()
 
 

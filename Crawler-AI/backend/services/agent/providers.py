@@ -37,6 +37,7 @@ from typing import Any, Callable, Literal, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+import httpx2
 import structlog
 
 from services.agent import cancel as agent_cancel
@@ -179,6 +180,10 @@ def _raise_provider_error(provider: str, exc: httpx.HTTPStatusError) -> None:
 # invalid_request_error; its message is the only field that says so.
 _ANTHROPIC_NO_CREDIT = "Your credit balance is too low"
 
+# An SDK error's response: the Anthropic SDK (2.0 and later) speaks httpx2,
+# the OpenAI SDK and the plain-HTTP providers speak httpx. Same API on both.
+_RESPONSE_TYPES = (httpx.Response, httpx2.Response)
+
 
 def _key_refused(provider: str, response: Any) -> bool:
     """Whether a 400 answer is the provider refusing the key or the account,
@@ -186,11 +191,11 @@ def _key_refused(provider: str, response: Any) -> bool:
     ``API_KEY_INVALID`` (a bad or expired key), Anthropic's out-of-credit
     invalid_request_error. False for anything else or a body that is not
     that JSON."""
-    if not isinstance(response, httpx.Response) or response.status_code != 400:
+    if not isinstance(response, _RESPONSE_TYPES) or response.status_code != 400:
         return False
     try:
         error = response.json().get("error")
-    except (ValueError, AttributeError, httpx.ResponseNotRead):
+    except (ValueError, AttributeError, httpx.ResponseNotRead, httpx2.ResponseNotRead):
         return False
     if not isinstance(error, dict):
         return False
@@ -214,7 +219,7 @@ def _sdk_error(provider: str, exc: Exception, *, unreachable: bool) -> ProviderE
     error or timeout)."""
     status = getattr(exc, "status_code", None)
     response = getattr(exc, "response", None)
-    asked = _retry_after(response) if status == 429 and isinstance(response, httpx.Response) else None
+    asked = _retry_after(response) if status == 429 and isinstance(response, _RESPONSE_TYPES) else None
     return ProviderError(
         provider,
         status,
@@ -243,7 +248,7 @@ _RETRY_FINISH_REASONS = frozenset(
 _SECONDS = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s?\s*$")
 
 
-def _retry_after(response: httpx.Response) -> Optional[float]:
+def _retry_after(response: httpx.Response | httpx2.Response) -> Optional[float]:
     """The wait a rate-limited answer asks for, in seconds: the Retry-After
     header, or Google's RetryInfo detail (``"retryDelay": "3.5s"``); None
     when it names none."""
@@ -757,9 +762,8 @@ class AnthropicProvider(LLMProvider):
         # default is what every thinking model here should run with).
         if thinks:
             # Through extra_body rather than the SDK's output_config
-            # argument: requirements.txt admits SDK releases that predate
-            # it, and an unknown keyword argument is a TypeError before any
-            # request leaves. extra_body lands in the JSON body verbatim.
+            # argument: it keeps the request body identical to what earlier
+            # SDK releases sent, and extra_body lands in the JSON verbatim.
             kwargs["extra_body"] = {"output_config": {"effort": self._EFFORT}}
         return kwargs
 

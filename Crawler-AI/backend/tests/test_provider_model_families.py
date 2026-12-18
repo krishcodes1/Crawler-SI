@@ -9,7 +9,9 @@ parameters, GPT-6 Luna takes tools on Chat Completions only with reasoning
 off, Gemini 3 takes a thinking level instead of a budget). A test that only
 checks the arguments handed to an SDK misses what the SDK puts on the wire,
 so these run the real Anthropic and OpenAI SDKs, and the Gemini provider's
-own httpx client, over an ``httpx.MockTransport``: every assertion is about
+own httpx client, over a ``MockTransport`` (``httpx2``'s for the Anthropic
+SDK, which moved to that package in 2.0; ``httpx``'s for the rest): every
+assertion is about
 the bytes a vendor would receive, and nothing here opens a connection or
 needs a key.
 
@@ -23,6 +25,7 @@ import json
 from typing import Any, Callable
 
 import httpx
+import httpx2
 import pytest
 
 from api.routes.setup import SUGGESTED_MODELS
@@ -80,15 +83,17 @@ FORBIDDEN_SAMPLING = {"temperature", "top_p", "top_k", "max_tokens", "max_comple
 
 
 class Wire:
-    """Records every request that reaches the transport and scripts replies."""
+    """Records every request that reaches the transport and scripts replies.
+
+    Requests and replies are ``httpx`` objects, or ``httpx2`` ones on the
+    Anthropic wire; both packages share the same Request/Response API.
+    """
 
     def __init__(self) -> None:
-        self.requests: list[httpx.Request] = []
-        self.responder: Callable[[httpx.Request], httpx.Response] = lambda r: httpx.Response(
-            200, json={}
-        )
+        self.requests: list[Any] = []
+        self.responder: Callable[[Any], Any] = lambda r: httpx.Response(200, json={})
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: Any) -> Any:
         self.requests.append(request)
         return self.responder(request)
 
@@ -98,6 +103,10 @@ class Wire:
 
     def client(self, **kwargs: Any) -> httpx.AsyncClient:
         return _RealAsyncClient(transport=httpx.MockTransport(self.handle), **kwargs)
+
+    def httpx2_client(self) -> httpx2.AsyncClient:
+        """The same wire for the Anthropic SDK, which rejects httpx clients."""
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(self.handle))
 
 
 # ---------------------------------------------------------------------------
@@ -126,12 +135,12 @@ def anthropic_wire(monkeypatch) -> Wire:
 
     real = anthropic.AsyncAnthropic
     wire = Wire()
-    wire.responder = lambda r: httpx.Response(
+    wire.responder = lambda r: httpx2.Response(
         200, json=_anthropic_message([{"type": "text", "text": "ok"}])
     )
 
     def _factory(**kwargs: Any) -> Any:
-        return real(http_client=wire.client(), **kwargs)
+        return real(http_client=wire.httpx2_client(), **kwargs)
 
     monkeypatch.setattr(anthropic, "AsyncAnthropic", _factory)
     return wire
@@ -238,7 +247,7 @@ async def test_anthropic_request_never_carries_parameters_newer_models_reject(an
 
 @pytest.mark.asyncio
 async def test_anthropic_reply_is_the_text_blocks_only(anthropic_wire):
-    anthropic_wire.responder = lambda r: httpx.Response(
+    anthropic_wire.responder = lambda r: httpx2.Response(
         200,
         json=_anthropic_message(
             [
@@ -264,7 +273,7 @@ async def test_anthropic_reply_is_the_text_blocks_only(anthropic_wire):
 async def test_anthropic_output_limit_before_any_text_is_an_error_not_a_blank_reply(
     anthropic_wire,
 ):
-    anthropic_wire.responder = lambda r: httpx.Response(
+    anthropic_wire.responder = lambda r: httpx2.Response(
         200,
         json=_anthropic_message(
             [{"type": "thinking", "thinking": "", "signature": "sig"}], stop_reason="max_tokens"
@@ -281,7 +290,7 @@ async def test_anthropic_output_limit_before_any_text_is_an_error_not_a_blank_re
 
 @pytest.mark.asyncio
 async def test_anthropic_tool_call_cut_off_by_the_output_limit_is_never_run(anthropic_wire):
-    anthropic_wire.responder = lambda r: httpx.Response(
+    anthropic_wire.responder = lambda r: httpx2.Response(
         200,
         json=_anthropic_message(
             [
@@ -300,7 +309,7 @@ async def test_anthropic_tool_call_cut_off_by_the_output_limit_is_never_run(anth
 
 @pytest.mark.asyncio
 async def test_anthropic_text_cut_off_by_the_output_limit_is_still_returned(anthropic_wire):
-    anthropic_wire.responder = lambda r: httpx.Response(
+    anthropic_wire.responder = lambda r: httpx2.Response(
         200,
         json=_anthropic_message(
             [{"type": "text", "text": "A long answer"}], stop_reason="max_tokens"
@@ -373,7 +382,7 @@ _ANTHROPIC_SSE = "".join(
 
 @pytest.mark.asyncio
 async def test_anthropic_stream_sends_the_same_model_aware_request(anthropic_wire):
-    anthropic_wire.responder = lambda r: httpx.Response(
+    anthropic_wire.responder = lambda r: httpx2.Response(
         200, text=_ANTHROPIC_SSE, headers={"content-type": "text/event-stream"}
     )
     provider = AnthropicProvider(api_key="sk-ant-test", model="claude-sonnet-5")

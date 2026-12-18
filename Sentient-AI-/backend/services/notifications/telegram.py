@@ -1600,8 +1600,8 @@ class TelegramService:
                     cards.masked(action.arguments or {}),
                     _card_sentence(action),
                 )
-                head = [f"{_CARD_TITLE} · {face['category']}", "", face["label"].upper()]
-                head += [line for line in (face["value"], face["sub"]) if line]
+                top = [f"{_CARD_TITLE} · {face['category']}", "", face["label"].upper()]
+                top += [line for line in (face["value"], face["sub"]) if line]
                 warnings: list[str] = []
                 if risk_line:
                     # "Check this before you approve: 'x.com' came from ..."
@@ -1612,14 +1612,14 @@ class TelegramService:
                 if note_lines:
                     warnings += [*([""] if warnings else []), *note_lines]
                 shown: tuple[str, ...] = (face["value"], face["sub"])
-                if cards.utf16_len("\n".join([*head, *warnings])) > _CARD_TOP_UNITS:
+                if cards.utf16_len("\n".join([*top, *warnings])) > _CARD_TOP_UNITS:
                     # Too much to repeat above a split card's buttons: the
                     # sentence first, as before the face, so the last
                     # message still says what it approves.
-                    head, warnings, shown = lines, [], ()
+                    top, warnings, shown = lines, [], ()
                 room = _MESSAGE_CHUNK - cards.utf16_len("\n".join(footer))
                 card = cards.layout_card(
-                    head,
+                    top,
                     _card_arguments(action.tool_name, action.arguments or {}),
                     tool_name=str(action.tool_name),
                     max_chars=max(room, _MESSAGE_CHUNK // 2),

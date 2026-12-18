@@ -172,6 +172,11 @@ class ConnectorError(Exception):
 class AuthenticationError(ConnectorError):
     """Raised when authentication fails."""
 
+    # True when the vendor says the API itself is turned off in the project the
+    # connector signs in with (a 403 no grant in Crawler fixes): the "grant more
+    # access" offer is not made then (services/agent/tool_registry.py).
+    api_off: bool = False
+
 
 HealthProblem = Literal["unreachable", "wrong_address"]
 """See ``BaseConnector.health_problem``."""

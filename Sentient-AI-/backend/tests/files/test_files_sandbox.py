@@ -160,7 +160,9 @@ async def test_the_worker_environment_holds_no_secrets(tmp_path, monkeypatch):
     names = set(json.loads(output.units[0].text))
     for secret in ("SECRET_KEY", "DATABASE_URL", "ENCRYPTION_KEY", "ANTHROPIC_API_KEY", "TELEGRAM_BOT_TOKEN"):
         assert secret not in names
-    assert names <= {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "HOME"} | {
+    # LC_CTYPE: Python sets it in its own environment when it starts with no
+    # locale at all (a test run from a shell without LANG); the sandbox does not pass it.
+    assert names <= {"PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "HOME"} | {
         # Windows adds its own process variables to every child.
         n for n in names if n.startswith(("COMSPEC", "PATHEXT", "WINDIR", "SYSTEMDRIVE", "__"))
     }

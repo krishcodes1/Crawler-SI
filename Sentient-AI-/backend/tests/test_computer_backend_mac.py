@@ -1424,6 +1424,33 @@ def test_type_text_fails_closed_when_focus_cannot_be_read(desk):
     assert desk.quartz.posted == []
 
 
+def test_type_text_waits_for_focus_to_become_readable_and_says_which_refusal_it_was(desk):
+    # 2026-12-18: another app's dialog held the keyboard. That is its own
+    # refusal (the toolkit tells the model to stop, not to ask again), and
+    # focus that is only late (an app coming forward) is waited for.
+    from services.tools.computer.backend import FocusUnknownError
+
+    body = node_for(desk, "body")
+    desk.ax.system.errors["AXFocusedUIElement"] = -25204
+    with pytest.raises(FocusUnknownError):
+        desk.backend.type_text("hi", body)
+    assert desk.quartz.posted == []
+    assert sum(s for s in desk.sleeps if s == bm.POLL_INTERVAL_S) >= bm.FOCUS_WAIT_S - 0.01
+
+    late = {"reads": 0}
+    real_sleep = desk.backend._sleep
+
+    def sleep(seconds):
+        real_sleep(seconds)
+        late["reads"] += 1
+        if late["reads"] == 3:
+            desk.ax.system.errors.clear()  # focus lands a moment later
+
+    desk.backend._sleep = sleep
+    desk.backend.type_text("hi", body)
+    assert desk.quartz.posted  # typed once focus could be read
+
+
 def test_click_at_a_point_covered_by_another_app_is_refused(desk):
     safari_hit = El("AXButton", "safari-button")
     safari_hit.pid = 202

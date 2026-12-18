@@ -57,6 +57,7 @@ from services.tools.computer.backend import (
     ComputerBackend,
     CoveredTargetError,
     ElementGoneError,
+    FocusUnknownError,
     KeyCombo,
     Node,
     PermissionState,
@@ -91,6 +92,9 @@ OPEN_APP_WAIT_S = 5.0
 # drops a burst of synthetic input.
 EVENT_GAP_S = 0.008
 FOCUS_SETTLE_S = 0.05
+# How long keyboard focus gets to become readable before typing is refused:
+# it can be unreadable for a moment while an app comes to the front.
+FOCUS_WAIT_S = 1.0
 # After a typed Return or Tab (which can move focus, e.g. from a user name
 # field to a password field) the app gets this long to handle it before focus
 # is read again and typing goes on. Matches the Windows backend.
@@ -273,6 +277,10 @@ class MacAppNotFoundError(AppNotFoundError, LookupError):
 class MacSecureFieldError(SecureTargetError, PermissionError):
     """The target, or the element with keyboard focus, is (or may be) a
     password field. Still a PermissionError for callers that only know that."""
+
+
+class MacFocusUnknownError(FocusUnknownError, MacSecureFieldError):
+    """What has keyboard focus could not be read, so nothing (more) was typed."""
 
 
 class MacBlockedAppError(BlockedTargetError):
@@ -1224,12 +1232,14 @@ class MacBackend:
         """Refuse when the focused element is, or may be, a password field,
         and when focus (or what the focused element is) cannot be read: keys
         typed blind would land wherever focus happens to be."""
-        focused = self._focused_element()
-        if focused is None:
-            raise MacSecureFieldError(_FOCUS_UNKNOWN)
-        err, _ = self._copy(focused, "AXRole")
-        if err != AX_SUCCESS:
-            raise MacSecureFieldError(_FOCUS_UNKNOWN)
+        deadline = self._clock() + FOCUS_WAIT_S
+        while True:
+            focused = self._focused_element()
+            if focused is not None and self._copy(focused, "AXRole")[0] == AX_SUCCESS:
+                break
+            if self._clock() >= deadline:
+                raise MacFocusUnknownError(_FOCUS_UNKNOWN)
+            self._sleep(POLL_INTERVAL_S)
         if self._is_secure(focused):
             raise MacSecureFieldError(_SECURE_REFUSAL)
 

@@ -89,6 +89,7 @@ from services.tools.computer.backend import (
     CoveredTargetError,
     ElementGoneError,
     ElevatedTargetError,
+    FocusUnknownError,
     KeyCombo,
     Node,
     Point,
@@ -200,6 +201,15 @@ _NO_PERMISSION = (
     "(Accessibility). The owner can grant it in Settings → Permissions."
 )
 _OWNER_STEP = "The owner can do this step themselves."
+# The keyboard is not where Crawler put it, so it stopped typing. Said so the
+# model tells the owner and stops, instead of looking again and asking again.
+_KEYBOARD_ELSEWHERE = (
+    "Crawler stopped typing: something else on this computer has the keyboard (a system "
+    "dialog, another app's pop-up or the lock screen), so it could not tell where the text "
+    "would go. This is not fixed by trying again: do not type this again and do not ask for "
+    "approval again in this turn. Tell the owner that something on the screen is in the way, "
+    "and that they can close it and ask again, or do this step themselves."
+)
 # The same advice as an approval card puts it to the owner (the model reads
 # _OWNER_STEP, where "you" would read as the model itself).
 _OWNER_STEP_CARD = "You can do this step yourself."
@@ -1906,6 +1916,12 @@ class ComputerToolkit:
         except BlockedTargetError as exc:
             self._forget(user_id)
             raise _Refused("blocked_app", _blocked_message(_label(exc.app) or "that app"))
+        except FocusUnknownError:
+            # 2026-12-18: another app's dialog held the keyboard for six
+            # minutes; each approved text to a friend was refused as "a
+            # password field", looked at again and asked for again, five cards.
+            self._forget(user_id)
+            raise _Refused("focus_unknown", _KEYBOARD_ELSEWHERE)
         except SecureTargetError:
             self._forget(user_id)
             raise _Refused(

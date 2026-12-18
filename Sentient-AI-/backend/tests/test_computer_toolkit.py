@@ -1260,6 +1260,15 @@ async def test_backend_refusals_are_refusals_with_the_toolkits_own_words():
     assert_refused(secure, "secure_field")
     assert "raw backend text" not in secure["error"]
 
+    # The keyboard is somewhere else: its own refusal, which tells the model
+    # to stop and tell the owner (2026-12-18: five cards for one text).
+    from services.tools.computer.backend import FocusUnknownError
+
+    fake.failures["type"] = FocusUnknownError("raw backend text")
+    lost = await act(kit, action="type", ref=ref(await observe(kit), '"Subject"'), text="x")
+    assert_refused(lost, "focus_unknown")
+    assert "do not ask for approval again" in lost["error"] and "raw backend" not in lost["error"]
+
     fresh = await observe(kit)
     fake.failures["click"] = CoveredTargetError("raw backend text")
     covered = await act(kit, action="click", x=10, y=10)

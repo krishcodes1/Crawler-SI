@@ -1715,3 +1715,21 @@ rehearsal of 2026-12-18 (Resy's time picker in Chrome):
 - The check code is computed from the real arguments as before.
 - The Details button decides nothing and answers only for a request still
   waiting on the account the chat is linked to.
+
+## When something else has the keyboard
+
+`services/tools/computer/backend_mac.py` (`_refuse_if_focus_secure`,
+`MacFocusUnknownError`), `services/tools/computer/toolkit.py`
+(`_KEYBOARD_ELSEWHERE`). Seen on 2026-12-18: another app's dialog held the
+keyboard for six minutes. Each approved "type a text to a friend" was
+refused at the last check, reported as "a password field", looked at again
+and asked for again: five cards for one message.
+
+- The refusal itself is unchanged and stays: Crawler never types when it
+  cannot read what has keyboard focus, or when that is a password field.
+- Focus that is only late (an app still coming to the front) is waited for,
+  up to one second, before the refusal.
+- "Cannot read what has the keyboard" is now its own refusal
+  (`focus_unknown`), in words that tell the model to stop and tell the
+  owner what is in the way, not to look again and ask again. A real
+  password field keeps its own refusal (`secure_field`).

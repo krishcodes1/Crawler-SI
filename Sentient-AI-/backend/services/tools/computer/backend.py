@@ -91,6 +91,12 @@ class SecureTargetError(BackendError):
     field, so the backend stopped before typing (more) into it."""
 
 
+class FocusUnknownError(SecureTargetError):
+    """What has keyboard focus could not be read (another app's dialog or the
+    lock screen holds the keyboard), so the backend did not type blind. A
+    SecureTargetError for callers that only know that one."""
+
+
 class CoveredTargetError(BackendError):
     """The click point is covered by another app's window (or the owner of
     the point cannot be told), so the click could land in an app the hard

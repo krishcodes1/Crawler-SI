@@ -94,6 +94,11 @@ def test_the_checklist_is_written_once_and_kept(tmp_path):
     prompt = hb.prompt_for("- only check my calendar", has_texts=False)
     assert "<checklist>\n- only check my calendar\n</checklist>" in prompt
     assert prompt.endswith(QUIET_RULE) and "held back or redacted, is not news" in prompt
+    # Right after a restart there is no last check yet, but the file may
+    # still hold what was told: the rule goes with the list, not the clock.
+    assert "never say it again" not in prompt
+    again = hb.prompt_for("- only check my calendar", has_texts=False, told=True)
+    assert "never say it again" in again and "still unread" in again
 
 
 @pytest.mark.asyncio

@@ -102,7 +102,10 @@ WRITES = (
     "imessage.send",
 )
 # How many of the last reports go with each run, so it does not repeat them.
-TOLD_KEPT = 8
+# 30, not 8: on 2026-12-18 eight reports about one deadline pushed the older
+# ones out, and the same dinner, invoice and phishing email were told again
+# every few minutes.
+TOLD_KEPT = 30
 TOLD_CHARS = 600
 # They are kept in a file beside HEARTBEAT.md for a day. 2026-12-18: each
 # restart forgot them, so the same dinner was announced and an email that
@@ -235,7 +238,11 @@ def read_checklist(path: Path) -> str:
 
 
 def prompt_for(
-    checklist: str, has_texts: bool, last: Optional[str] = None, decided: bool = False
+    checklist: str,
+    has_texts: bool,
+    last: Optional[str] = None,
+    decided: bool = False,
+    told: bool = False,
 ) -> str:
     """The run's trusted text: the owner's own checklist."""
     news = (
@@ -247,13 +254,15 @@ def prompt_for(
     )
     if decided:
         news += DECISIONS_RULE
-    since = (
-        f" The last check was at {last}: look only at what is new since then."
-        " What you already told the owner follows as data: never say it again,"
-        " unless it changed."
-        if last
-        else ""
-    )
+    since = f" The last check was at {last}: look only at what is new since then." if last else ""
+    if last or told:
+        # Also after a restart (no last check yet), when the file still holds them.
+        since += (
+            " What you already told the owner follows as data"
+            " (heartbeat.already_told): never say it again, unless it changed. An email"
+            " still unread, a table still not booked or work still not handed in has"
+            " not changed: say nothing more about it."
+        )
     return (
         "This is your heartbeat: nobody asked you anything. Go through the owner's "
         "checklist below (their HEARTBEAT.md) and do what it says, using your tools to "
@@ -523,7 +532,9 @@ class Heartbeat:
                     user_id=str(owner),
                     origin=ORIGIN,
                     label=LABEL,
-                    prompt=prompt_for(checklist, bool(texts), last, bool(decisions)),
+                    prompt=prompt_for(
+                        checklist, bool(texts), last, bool(decisions), told=bool(self._told)
+                    ),
                     reads=READS,
                     writes=WRITES,
                     seed_results=tuple(seed),

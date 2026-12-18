@@ -129,6 +129,9 @@ class _Ledger:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     blocked: list[Any] = field(default_factory=list)
     priced_usd: Optional[float] = 0.0
+    # The caller's usage sink: told what the limit has counted after every
+    # call, for a caller whose deadline cuts the task off (TurnUsage.spent_usd).
+    meter: Optional[TurnUsage] = None
 
     def spend(self, model: str, usage: Mapping[str, int]) -> None:
         for key, value in usage.items():
@@ -137,6 +140,8 @@ class _Ledger:
         self.budget.spend(
             cost if cost is not None else estimate_usd(usage, self.provider, self.strong_model)
         )
+        if self.meter is not None:
+            self.meter.spent_usd = self.budget.spent_usd
         self.priced_usd = None if cost is None or self.priced_usd is None else self.priced_usd + cost
 
     async def emit(self, kind: str, data: dict[str, Any]) -> None:
@@ -360,6 +365,7 @@ async def _start(
         call.event_sink,
         usage=sink.usage if sink is not None else {},
         tool_calls=sink.tool_calls if sink is not None else [],
+        meter=sink,
     )
     task = _Task(rt, call, request, tiers, ledger)
     task.read = [seed.data for seed in _seeds(task)]

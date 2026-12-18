@@ -387,6 +387,15 @@ class UnattendedTurnRunner:
         team = getattr(response, "team", None) if response is not None else None
         exact = getattr(response, "cost_usd", None) if response is not None else None
         budgeted = team.get("cost_usd") if isinstance(team, dict) else exact
+        if response is None and turn.spent_usd is not None and not used_model:
+            # A team run cut off by the deadline or an error: it has tokens
+            # but named no model yet, and tokens with no model are priced at
+            # the highest listed rates (on 2026-12-18 a $1.20 heartbeat run
+            # was recorded as $9.02 and used up the heartbeat's day). Count
+            # what the team's own limit had counted. With a model named, the
+            # team had handed the turn back to the direct loop, whose tokens
+            # the team's count leaves out: those runs keep the estimate below.
+            budgeted = turn.spent_usd
         if isinstance(budgeted, (int, float)) and not isinstance(budgeted, bool):
             cost = float(budgeted)
         else:

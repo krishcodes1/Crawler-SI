@@ -324,6 +324,42 @@ async def test_a_run_past_its_deadline_times_out(session_factory):
 
 
 @pytest.mark.asyncio
+async def test_a_team_run_cut_off_by_its_deadline_costs_what_the_team_counted(session_factory):
+    """A team bills several models and names the turn's model only when it
+    ends. Cut off before that, its tokens have no model and were priced at
+    the highest listed rates: on 2026-12-18 a $1.20 run went down as $9.02."""
+    from services.agent.runtime import estimate_usd
+
+    usage = {"input_tokens": 457019, "output_tokens": 28811}
+
+    class CutOffTeam(FakeRuntime):
+        async def chat(self, **kwargs):
+            sink = kwargs["usage_sink"]
+            sink.usage.update(usage)
+            sink.spent_usd = 0.42  # what the team's own limit had counted
+            await asyncio.sleep(10)
+
+    user, _ = await make_user(session_factory, "team-deadline@example.com")
+    outcome = await runner(session_factory, CutOffTeam()).run(request(user, deadline_s=0.05))
+    assert outcome.status == "timed_out" and outcome.usage == usage
+    assert outcome.cost_usd == 0.42 < estimate_usd(usage, "", "")
+
+    class HandedBack(FakeRuntime):
+        """The team only triaged, then the direct loop ran and named its model."""
+
+        async def chat(self, **kwargs):
+            sink = kwargs["usage_sink"]
+            sink.usage.update(usage)
+            sink.spent_usd = 0.01  # the triage call alone
+            sink.provider, sink.model = "anthropic", "claude-sonnet-5"
+            await asyncio.sleep(10)
+
+    outcome = await runner(session_factory, HandedBack()).run(request(user, deadline_s=0.05))
+    priced = estimate_usd(usage, "anthropic", "claude-sonnet-5")
+    assert outcome.status == "timed_out" and outcome.cost_usd == priced > 0.01
+
+
+@pytest.mark.asyncio
 async def test_an_inactive_account_does_not_run(session_factory):
     from models.user import User
 

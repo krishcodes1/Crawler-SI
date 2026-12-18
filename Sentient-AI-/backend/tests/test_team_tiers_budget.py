@@ -71,3 +71,22 @@ def test_priced_calls_are_summed_each_on_its_own_model():
         ledger.spend(model, CALL)
     expected = sum(estimate_turn_cost_usd("anthropic", m, CALL) for m in ("claude-haiku-4-5", "claude-sonnet-4-6"))
     assert ledger.priced_usd == ledger.budget.spent_usd == expected
+
+
+def test_the_callers_meter_hears_what_the_limit_counted_after_every_call():
+    from services.agent.runtime import TurnUsage
+    from services.agent.team.orchestrator import _Ledger
+
+    meter = TurnUsage()
+    ledger = _Ledger(
+        provider="anthropic",
+        strong_model="claude-sonnet-4-6",
+        budget=TeamBudget(total_usd=10.0),
+        sink=None,
+        meter=meter,
+    )
+    assert meter.spent_usd is None  # a turn the team has not billed anything on
+    ledger.spend("claude-haiku-4-5", CALL)
+    first = meter.spent_usd
+    ledger.spend("claude-sonnet-4-6", CALL)
+    assert first and meter.spent_usd == ledger.budget.spent_usd > first

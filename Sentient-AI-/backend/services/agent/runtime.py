@@ -632,6 +632,12 @@ class TurnUsage:
     ``tool_calls`` holds) as soon as the call is recorded, so a turn
     cancelled from a chat (Telegram /stop) still leaves the calls that ran
     in its transcript row.
+
+    ``spent_usd`` is a team run's cost so far as its own limit counts it
+    (services/agent/team), set as each of its calls returns. A team's calls
+    run on several models and it names the turn's model only when it ends,
+    so a team cut off by a deadline has tokens but no model to price them
+    on; None for a turn the team did not take.
     """
 
     usage: dict[str, int] = field(default_factory=dict)
@@ -639,6 +645,7 @@ class TurnUsage:
     model: str = ""
     served_model: str = ""
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    spent_usd: Optional[float] = None
 
 
 # memory.remember, whose card carries where it was proposed after reading

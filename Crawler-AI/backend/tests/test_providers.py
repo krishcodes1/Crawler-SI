@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from services.agent import providers
@@ -138,8 +139,10 @@ def fake_anthropic(monkeypatch):
 def _anthropic_error(status: int, message: str) -> Exception:
     import anthropic
 
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    response = httpx.Response(status, request=request, text=message)
+    # httpx2 objects, as the SDK (2.0 and later) raises them: the provider's
+    # Retry-After and refused-key checks must recognise this type.
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    response = httpx2.Response(status, request=request, text=message)
     return anthropic.APIStatusError(message, response=response, body=None)
 
 
@@ -1569,7 +1572,7 @@ async def test_an_sdk_connection_error_is_unreachable(fake_anthropic):
 
     provider = AnthropicProvider(api_key="k")
     provider._client.error = anthropic.APIConnectionError(
-        request=httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     )
     with pytest.raises(ProviderError) as excinfo:
         await provider.complete([{"role": "user", "content": "hi"}])

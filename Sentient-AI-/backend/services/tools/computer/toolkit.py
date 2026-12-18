@@ -1678,8 +1678,11 @@ class ComputerToolkit:
         focused element that cannot be read. Crawler's own window is the
         exception to the last: the owner asks from there, and macOS often
         cannot read its chat box, so only a field that reads as a password
-        refuses. Nothing is refused when the app is in front already. Sends
-        no input."""
+        refuses. So is one of the owner's browsers, whose focus macOS often
+        cannot read on a web page (on 2026-12-18 that refused "book it in my
+        Chrome" from Arc): its window is read instead, and a password field
+        anywhere in it, or a window that cannot be read, refuses. Nothing is
+        refused when the app is in front already. Sends no input."""
         front_app, _ = self._frontmost()
         if front_app and rules.same_app(front_app, request.app):
             return
@@ -1695,6 +1698,8 @@ class ComputerToolkit:
                 focused = None
             busy = rules.looks_secure(focused) if focused is not None else not own
             why = "password_field" if focused is not None else "focus_unknown"
+            if busy and focused is None and web.by_app(front_app) is not None:
+                busy = self._shows_password(front_app)
         if busy:
             logger.info("computer_owner_busy", front=front_app or "", why=why)
             what = _label(front_app) if front_app else "The app in front"
@@ -1704,6 +1709,23 @@ class ComputerToolkit:
                 f"to {_label(request.app)} on its own. Ask the owner to switch, or try again "
                 "once they are done there.",
             )
+
+    def _shows_password(self, app: str) -> bool:
+        """Whether *app*'s front window shows a password field; True when
+        the window cannot be read."""
+        try:
+            todo = list(self._backend.outline(app, MAX_NODES))
+        except Exception as exc:
+            _log_failure("computer_outline_failed", exc)
+            return True
+        if not todo:
+            return True
+        while todo:
+            node = todo.pop()
+            if rules.looks_secure(node):
+                return True
+            todo.extend(node.children or ())
+        return False
 
     def _live_rules(self, request: _Request, snapshot: _Snapshot, *, waiting: bool = False) -> None:
         """Rules that need the screen as it is now. They read (frontmost app,

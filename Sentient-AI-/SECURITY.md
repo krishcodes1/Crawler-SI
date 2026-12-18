@@ -1581,3 +1581,28 @@ full checklist keeps its own schedule.
 
 Nothing is loosened: the same reads and writes, every write still a card,
 the texts still untrusted seed data, the same budget.
+
+## "Use my browser": which browser, a sign-in code the owner sends, and switching from a web page
+
+`services/agent/runtime.py` (the "Your browser" playbook),
+`services/tools/computer/toolkit.py` (`_check_front_free`, `_shows_password`).
+From the owner's Resy booking on 2026-12-18 and their ask: "it should ask
+the user if it should use users available browser and even when the user is
+giving the code it should be able to login".
+
+- **Which browser.** With more than one of the owner's browsers open and
+  none named in the conversation, Crawler asks once which to use.
+- **A sign-in code the owner sends in chat** may be typed into the sign-in
+  page of the login they asked for. This is the owner's decision and it is a
+  rule in the prompt: Crawler is told never to use a code it read itself
+  (Messages, email, the screen) and never to type a password. What code
+  enforces is unchanged: no typing into a password field, or one named
+  password, passphrase, passcode, PIN or one-time code (`rules.looks_secure`).
+  A six-digit code is too short for the taint gate to catch, so "only a code
+  the owner sent" rests on the model following the rule.
+- **Switching apps with no card.** A step that takes the front with no tap
+  was refused whenever the focused element could not be read. In one of the
+  owner's browsers that is the usual state on a web page, and it refused
+  "book it in my Chrome" from Arc. There the window is now read instead: a
+  password field anywhere in it, or a window that cannot be read, still
+  refuses. Every other app is judged as before.

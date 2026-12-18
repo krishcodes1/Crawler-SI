@@ -546,3 +546,34 @@ async def test_an_approval_the_audit_log_cannot_record_is_taken_back():
     assert outcome["result"]["ok"] is True  # approved once
     assert "weekly" not in outcome
     assert await turn.app_store.list_active(U1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_weekly_switch_leaves_a_browser_whose_focus_cannot_be_read_unless_it_shows_a_password():
+    # macOS often cannot read what is focused on a web page. That alone once
+    # refused "book it in my Chrome" asked while Arc was in front (2026-12-18).
+    # The browser's window is read instead: a password field in it refuses.
+    fake = calendar_and_sign_ins()
+    fake.apps["Arc"] = FakeApp(
+        "Arc", 304, [FakeWindow("Resy", (make_node("button", "6:45 PM", handle="slot"),))]
+    )
+    turn = Turn(fake)
+    await turn.app_store.allow(user_id=U1, app="Calendar", channel=TG)
+
+    def owner_in(app, step):
+        def run():
+            fake.front = app
+            fake.focused_handle = None
+            return step
+
+        return run
+
+    await turn.run(
+        OBSERVE,
+        owner_in("Safari", call("a1", ACT, action="focus_window", app="Calendar")),
+        owner_in("Arc", call("a2", ACT, action="focus_window", app="Calendar")),
+        ANSWER,
+    )
+    assert "owner_busy" in str(turn.model.calls[-1][-2])  # Safari shows a password field
+    assert "owner_busy" not in str(turn.model.calls[-1][-1])
+    assert fake.front == "Calendar"

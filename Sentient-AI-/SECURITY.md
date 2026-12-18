@@ -1733,3 +1733,12 @@ and asked for again: five cards for one message.
   (`focus_unknown`), in words that tell the model to stop and tell the
   owner what is in the way, not to look again and ask again. A real
   password field keeps its own refusal (`secure_field`).
+
+## The heartbeat remembers what it told the owner across a restart
+
+`services/automation/heartbeat.py` (`load_told`, `TOLD_FILE`). The last
+eight reports are kept for a day in `heartbeat-told.json` beside
+HEARTBEAT.md, the owner's own folder. 2026-12-18: each restart forgot them,
+so the same dinner was announced again and an email that had already gone
+out was proposed again (and approved). The file holds only what was already
+sent to the owner's chat; a file that cannot be read is no memory, as before.

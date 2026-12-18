@@ -41,6 +41,7 @@ budget of its own (origin ``heartbeat:``, ``HEARTBEAT_DAY_CAP_CENTS`` and
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -102,6 +103,27 @@ WRITES = (
 # How many of the last reports go with each run, so it does not repeat them.
 TOLD_KEPT = 8
 TOLD_CHARS = 600
+# They are kept in a file beside HEARTBEAT.md for a day. 2026-12-18: each
+# restart forgot them, so the same dinner was announced and an email that
+# had gone out was proposed again.
+TOLD_FILE = "heartbeat-told.json"
+TOLD_DAY = "%Y-%m-%d %H:%M"
+TOLD_KEEP = timedelta(hours=24)
+
+
+def load_told(path: Path) -> list[dict[str, str]]:
+    """The reports of the last day from *path*, oldest first; [] when the
+    file is missing or cannot be read."""
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        cut = datetime.now() - TOLD_KEEP
+        return [
+            {"at": str(row["at"]), "said": str(row["said"])[:TOLD_CHARS]}
+            for row in rows
+            if datetime.strptime(str(row["at"]), TOLD_DAY) >= cut
+        ][-TOLD_KEPT:]
+    except Exception:
+        return []
 # Someone the owner "texts with a lot": this many texts in the chat, this many
 # of them the owner's own. A stranger's first texts never reach either.
 KNOWN_TEXTS = 20
@@ -298,7 +320,8 @@ class Heartbeat:
         self._last_full: Optional[float] = None
         self._conversation_id: Optional[str] = None
         self._scans = tuple(scans)
-        self._told: deque[dict[str, str]] = deque(maxlen=TOLD_KEPT)
+        self._told_path = self._path.with_name(TOLD_FILE)
+        self._told: deque[dict[str, str]] = deque(load_told(self._told_path), maxlen=TOLD_KEPT)
         self._last_at: Optional[str] = None
         self.loop = SweepLoop(
             name="heartbeat",
@@ -534,7 +557,12 @@ class Heartbeat:
                 await asyncio.sleep(RESEND_SECONDS)
                 sent = await self._send(str(owner), text)
             if sent:
-                self._told.append({"at": at, "said": outcome.reply[:TOLD_CHARS]})
+                day = datetime.now().strftime(TOLD_DAY)
+                self._told.append({"at": day, "said": outcome.reply[:TOLD_CHARS]})
+                try:
+                    self._told_path.write_text(json.dumps(list(self._told)), encoding="utf-8")
+                except OSError as exc:  # the report went out; only the memory of it is lost
+                    logger.warning("heartbeat_told_not_saved", error_type=type(exc).__name__)
                 delivered.append("chat")
             elif not texts:
                 self._last_at = last  # not told: the next check looks again and says it

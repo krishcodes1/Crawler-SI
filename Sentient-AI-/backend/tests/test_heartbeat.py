@@ -412,3 +412,30 @@ async def test_a_message_that_reached_no_chat_is_sent_again_and_never_counted_as
     assert len(tried) == 4 and len(beat._told) == 1  # neither did: not told
     # ... and the check that told nobody does not move "the last check was at".
     assert beat._last_at == "00:01"
+
+
+@pytest.mark.asyncio
+async def test_what_was_told_survives_a_restart_for_a_day(session_factory, owner, tmp_path):
+    # 2026-12-18: every restart forgot the reports, so the dinner was
+    # announced again and an email that had gone out was proposed again.
+    clock = {"t": 0.0}
+    beat, _db = make(session_factory, tmp_path, Runner(reply="Your dinner needs a table.", quiet=False), clock)
+    await beat.beat()
+    assert [r["said"] for r in hb.load_told(tmp_path / hb.TOLD_FILE)] == ["Your dinner needs a table."]
+
+    again = hb.Heartbeat(  # the app, reopened
+        session_factory,
+        runner=Runner(),
+        ledger=Ledger(),
+        send=beat._send,
+        seconds=30,
+        full_seconds=300,
+        path=tmp_path / "HEARTBEAT.md",
+        chat_path=str(tmp_path / "chat.db"),
+    )
+    assert [r["said"] for r in again._told] == ["Your dinner needs a table."]
+
+    (tmp_path / hb.TOLD_FILE).write_text('[{"at": "2020-01-01 09:00", "said": "old news"}]')
+    assert hb.load_told(tmp_path / hb.TOLD_FILE) == []
+    (tmp_path / hb.TOLD_FILE).write_text("not json")
+    assert hb.load_told(tmp_path / hb.TOLD_FILE) == []

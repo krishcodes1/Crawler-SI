@@ -648,8 +648,9 @@ async def wire_services(
     # approved action in progress (services.agent.cancel). While any card
     # waits, no input goes into Telegram or Slack, where an Approve tap is
     # the owner's (services.agent.approval_chats).
+    desktop_backend = computer_backend.select_backend(platform.name)
     computer_toolkit = ComputerToolkit(
-        computer_backend.select_backend(platform.name),
+        desktop_backend,
         cancel_flag=agent_cancel.is_cancelled,
         pending_approvals=approval_store.list_pending,
     )
@@ -1065,6 +1066,20 @@ async def wire_services(
             "runs_per_day": settings.HEARTBEAT_RUNS_PER_DAY,
         }
 
+    computer_control_on = _autopilot_gate(installation, "computer_control")
+
+    async def _messages_window() -> Any:
+        # Texts read off the Messages window when chat.db cannot be opened
+        # (services/imessage/screen.py): only while "Control this computer"
+        # is on, since it is that permission (Accessibility) that reads it.
+        from services.imessage import screen as messages_screen
+
+        if not await computer_control_on():
+            return None
+        return await asyncio.to_thread(
+            desktop_backend.outline, messages_screen.APP, messages_screen.MAX_NODES
+        )
+
     async def _heartbeat_send(user_id: str, text: str) -> bool:
         # What the heartbeat told the owner goes into their chat's history
         # too, so "book it" or "yes" on Telegram is read with what it answers.
@@ -1089,6 +1104,7 @@ async def wire_services(
             enabled=_autopilot_gate(installation, SCHEDULED_TASKS.key),
             path=Path(settings.HEARTBEAT_FILE).expanduser() if settings.HEARTBEAT_FILE else None,
             scans=(_heartbeat_errand_scan,),
+            screen=_messages_window,
         )
         if settings.HEARTBEAT_SECONDS > 0 and unattended_runner is not None
         else None

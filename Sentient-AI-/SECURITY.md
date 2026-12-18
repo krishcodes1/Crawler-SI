@@ -1538,3 +1538,32 @@ that follows is an ordinary attended turn and asks for the same cards. The
 heartbeat's words can repeat what a hostile email or text said, exactly as a
 chat answer that summarised the same email can; the owner's reply is to what
 they read on their phone.
+
+## Texts read off the Messages window when chat.db cannot be opened
+
+`services/imessage/screen.py`, `services/automation/heartbeat.py` (`_on_screen`),
+`main.py` (`_messages_window`). On the owner's Mac (macOS 27.3) Full Disk
+Access could not be granted: the Privacy page it used to be on grants only
+"Control your entire Mac" (Accessibility), which Crawler has. The heartbeat
+therefore saw no texts. The owner asked that Crawler read the computer the
+way it already can (2026-12-18).
+
+- **What is read.** Only when chat.db is unreadable, and only while "Control
+  this computer" is on: the Messages window through Accessibility, in the
+  background. The conversation list (name, newest line, time) and the lines
+  of the one chat open in the window. The same texts chat.db holds, fewer of
+  them. Nothing is clicked, typed, scrolled or brought forward, so no chat is
+  marked read and the owner's desktop does not move.
+- **What counts as a new text from someone.** In the open chat: a line that
+  was not there at the last look and whose sender is the chat's own name (a
+  chat with any other sender is a group chat and is left alone). In any other
+  chat: a changed newest line on a row the window marks unread. A newest
+  line alone is never reported: it could be the owner's own.
+- **Who is a friend** is still decided by code: the chat is the open one,
+  its name is a saved contact's (not a number, an address or a guessed
+  "Maybe:" name) and at least 5 of its lines on screen are the owner's own.
+  Anyone else is only reported. Texts stay untrusted data, and every send
+  stays a card.
+- **Limits.** A text in a chat that is not open is seen by its newest line
+  only, and only if its row says unread. chat.db is used again as soon as
+  it can be opened.

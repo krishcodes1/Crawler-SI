@@ -54,6 +54,7 @@ from services.agent import cancel as agent_cancel
 from services.agent.unattended import SeedResult
 from services.automation.runner import QUIET_RULE, UnattendedRequest
 from services.imessage import autopilot, chatdb
+from services.imessage import screen as screen_texts
 from services.notifications.sweeper import Gate, SweepLoop
 
 logger = structlog.get_logger(__name__)
@@ -261,6 +262,7 @@ class Heartbeat:
         clock: Callable[[], float] = time.monotonic,
         notify: Optional[Callable[[str, str], Awaitable[Any]]] = None,
         scans: Sequence[Callable[[], Awaitable[Any]]] = (),
+        screen: Optional[Callable[[], Awaitable[Any]]] = None,
     ) -> None:
         self._session_factory = session_factory
         self._runner = runner
@@ -273,6 +275,13 @@ class Heartbeat:
         self._notify = notify or autopilot.tell_mac
         self._rowid: Optional[int] = None
         self._texts_off = False
+        # The Messages window (its outline, or None), read when chat.db
+        # cannot be opened: services/imessage/screen.py.
+        self._screen = screen
+        self._watcher = screen_texts.Watcher(
+            known_owner=KNOWN_OWNER_TEXTS, recent=RECENT_LINES, recent_chars=RECENT_CHARS
+        )
+        self._screen_on: Optional[bool] = None
         self._last_full: Optional[float] = None
         self._conversation_id: Optional[str] = None
         self._scans = tuple(scans)
@@ -322,9 +331,28 @@ class Heartbeat:
                 ).scalars()
             )
 
-    async def _new_texts(self, owner: Any) -> list[chatdb.Incoming]:
+    async def _on_screen(self) -> list[Any]:
+        """New texts read off the Messages window (already described, as
+        ``_about`` would), when chat.db cannot be opened. Empty when there
+        is no screen reader, the switch is off or Messages shows no window."""
+        if self._screen is None:
+            return []
+        why = None
+        try:
+            nodes = await self._screen()
+            window = screen_texts.read(nodes) if nodes else None
+        except Exception as exc:  # Messages is not open, or has no window
+            window, why = None, type(exc).__name__
+        if (window is not None) != self._screen_on:
+            # Said when it changes, not every beat.
+            self._screen_on = window is not None
+            logger.info("heartbeat_texts_screen", readable=self._screen_on, error_type=why)
+        return self._watcher.new_texts(window) if window is not None else []
+
+    async def _new_texts(self, owner: Any) -> list[Any]:
         """One-on-one texts since the last beat (none on the first: it only
-        notes where it starts), minus those an iMessage trigger takes."""
+        notes where it starts), minus those an iMessage trigger takes. From
+        chat.db; from the Messages window when chat.db cannot be opened."""
         try:
             top = await asyncio.to_thread(chatdb.max_rowid, self._chat_path)
             after, self._rowid = self._rowid, top
@@ -338,17 +366,21 @@ class Heartbeat:
             if not self._texts_off:
                 self._texts_off = True
                 logger.warning("heartbeat_texts_unreadable")
-            return []
+            return await self._on_screen()
         taken = await self._taken(owner)
         return [t for t in texts if not any(autopilot.listens_to(f, t.sender) for f in taken)]
 
-    def _about(self, texts: list[chatdb.Incoming]) -> list[dict[str, Any]]:
+    def _about(self, texts: list[Any]) -> list[dict[str, Any]]:
         """Each new text as seed data, with how much the owner and its sender
-        have texted and the chat's last lines (chat.db, read-only)."""
+        have texted and the chat's last lines (chat.db, read-only). A text
+        read off the Messages window comes already described."""
         from services.triggers import facts as shape
 
         out: list[dict[str, Any]] = []
         for t in texts:
+            if isinstance(t, dict):
+                out.append(t)
+                continue
             item: dict[str, Any] = {"from": t.sender, "at": shape.iso(t.at), "text": t.text}
             try:
                 total, mine = chatdb.history(t.chat_id, t.rowid, self._chat_path)

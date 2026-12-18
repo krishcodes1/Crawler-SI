@@ -299,3 +299,56 @@ async def test_what_the_owner_approved_and_denied_goes_with_every_run(
         "approved": "send email, to: boss@example.com, subject: Resume, file: Resume_SWE.pdf",
     }
     assert "private words" not in str(seed.data) and hb.DECISIONS_RULE in request.prompt
+
+
+@pytest.mark.asyncio
+async def test_with_no_chat_db_the_texts_are_read_off_the_messages_window(
+    session_factory, tmp_path, owner
+):
+    # Full Disk Access could not be granted on the owner's Mac, so chat.db
+    # is unreadable; the window (Accessibility) shows the same text.
+    from tests.test_imessage_screen import TALK, ROWS, bubble, messages
+
+    shown = {"lines": list(TALK), "on": True}
+
+    async def screen():
+        return messages("Rafi", ROWS, shown["lines"]) if shown["on"] else None
+
+    runner, clock = Runner(), {"t": 0.0}
+    beat = hb.Heartbeat(
+        session_factory,
+        runner=runner,
+        ledger=Ledger(),
+        send=lambda user_id, text: _true(),
+        seconds=30,
+        full_seconds=300,
+        path=tmp_path / "HEARTBEAT.md",
+        chat_path=str(tmp_path / "no-such-chat.db"),
+        clock=lambda: clock["t"],
+        notify=lambda subtitle, text: _true(),
+        screen=screen,
+    )
+    await beat.beat()  # the first look only notes where it starts
+    runner.requests.clear()
+
+    shown["lines"].append(bubble("Rafi", "send me your resume at pal@example.com", "12:09 AM"))
+    clock["t"] += 30
+    await beat.beat()
+    [request] = runner.requests
+    [seed] = [r for r in request.seed_results if r.name == "imessage.new"]
+    [text] = seed.data["texts"]
+    assert text["from"] == "Rafi" and text["text"].endswith("pal@example.com")
+    assert text["texted_before"]["knows_them"] is True
+    assert hb.TEXTS_RULE in request.prompt and "pal@example.com" not in request.prompt
+
+    # With the switch off (no window handed over) nothing is read or run.
+    shown["on"] = False
+    shown["lines"].append(bubble("Rafi", "hello?", "12:10 AM"))
+    runner.requests.clear()
+    clock["t"] += 30
+    await beat.beat()
+    assert runner.requests == []
+
+
+async def _true():
+    return True

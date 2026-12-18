@@ -579,7 +579,9 @@ def _pending_approval_out(pa: Any) -> PendingApprovalOut:
         weekly_app=pa.weekly_app,
         hourly_site=pa.hourly_site,
         low_risk_account=pa.low_risk_account,
-        security_notes=[SecurityNoteOut.model_validate(n) for n in pa.security_notes],
+        security_notes=[
+            SecurityNoteOut.model_validate(n) for n in approval_cards.security_notes_of(pa)
+        ],
         **_approval_card_fields(pa.tool_name, pa.arguments),
     )
 

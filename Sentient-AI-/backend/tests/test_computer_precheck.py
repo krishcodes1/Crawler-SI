@@ -934,10 +934,7 @@ async def test_a_look_at_another_app_later_in_the_round_cannot_move_the_card():
         ),
     )
     [pending] = response.pending_approvals
-    assert pending.reason == (
-        "Type 7 characters (including 1 line break) where the cursor is in Mail. "
-        "The full text is below."
-    )
+    assert pending.reason == "Type where the cursor is in Mail, then press Return"
     rows = [e for e in turn.audit.entries if e.get("policy") == PARKED_ROUND_POLICY]
     assert [(r["tool"], r["arguments"]) for r in rows] == [
         ("desktop.observe", {"action": "outline", "app": "Messages"})

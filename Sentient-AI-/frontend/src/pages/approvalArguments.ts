@@ -42,6 +42,12 @@ export function shownArguments(approval: PendingApproval): Record<string, unknow
   return Object.fromEntries(Object.entries(args).filter(([key]) => !key.startsWith("_")));
 }
 
+/** A step on the owner's computer. Its sentence ('Click "Send" in Mail', "Press Cmd+S in
+ *  TextEdit") already says these, so they are never rows: "Action: Click" and "On-screen item:
+ *  d523" told the person nothing (the server's cards._SAID_BY_SENTENCE, the same list). */
+const DESKTOP_TOOL = "desktop.act";
+const SAID_BY_SENTENCE = new Set(["action", "ref", "keys", "app", "direction", "index", "x", "y"]);
+
 /** The alt text of a browser.act card's picture (the page, with the step's target outlined). */
 export const ACT_PICTURE_ALT = "The page this step will run on, with its target outlined in red";
 
@@ -185,7 +191,11 @@ function isDetail(value: unknown): value is ApprovalDetail {
 export function approvalDetails(approval: PendingApproval): ApprovalDetail[] {
   const sent = approval.details;
   if (Array.isArray(sent) && sent.length > 0 && sent.every(isDetail)) return sent;
-  return labelArguments(shownArguments(approval));
+  const shown = shownArguments(approval);
+  if (approval.tool_name !== DESKTOP_TOOL) return labelArguments(shown);
+  return labelArguments(
+    Object.fromEntries(Object.entries(shown).filter(([key]) => !SAID_BY_SENTENCE.has(key))),
+  );
 }
 
 // Each tool family's everyday name, as services/action_text.py's _FAMILY_APPS

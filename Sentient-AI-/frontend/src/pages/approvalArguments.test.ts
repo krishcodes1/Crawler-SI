@@ -221,12 +221,10 @@ describe("approvalDetails", () => {
 
   it("labels the arguments itself for an older server, leaving reserved keys out", () => {
     const old = approval("desktop.act", { action: "type", text: "hello", _screen: { app: "Notepad" } });
-    expect(approvalDetails(old)).toEqual([
-      { label: "Action", value: "type" },
-      { label: "Text", value: "hello" },
-    ]);
-    expect(approvalDetails({ ...old, details: [] })).toHaveLength(2);
-    expect(approvalDetails({ ...old, details: [{ label: 1 }] as never })).toHaveLength(2);
+    // "Action: type" is the card's sentence ("Type into ..."), so it is never a row.
+    expect(approvalDetails(old)).toEqual([{ label: "Text", value: "hello" }]);
+    expect(approvalDetails({ ...old, details: [] })).toHaveLength(1);
+    expect(approvalDetails({ ...old, details: [{ label: 1 }] as never })).toHaveLength(1);
   });
 });
 

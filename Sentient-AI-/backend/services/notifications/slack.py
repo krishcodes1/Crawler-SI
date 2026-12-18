@@ -1644,6 +1644,7 @@ class SlackChannel:
                 tool_name=str(action.tool_name),
                 max_chars=SECTION_CHARS,
                 ask=cards.ask_line(action.expires_at),
+                code=action.tool_name != "desktop.act",
             )
             part_numbers = {part: index for index, part in enumerate(card.leading, start=1)}
 

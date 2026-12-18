@@ -418,110 +418,129 @@ function ApprovalCard({
     }
   };
 
+  // The runtime's warning opens with "Check this before you approve:"; the
+  // callout's own label says that, so the sentence after it is shown.
+  const riskNote = (approval.risk_note ?? "").replace(/^Check this before you approve:\s*/i, "");
+
+  // A calm card on the page's own surface: who is asking, the one sentence
+  // in the largest type, only the rows that sentence cannot hold, any
+  // warning right above the question, then Deny and Approve side by side.
   return (
     <div
-      className="rounded-[10px] p-3 mt-2"
+      data-approval-card
+      className="mt-2 overflow-hidden"
       style={{
-        background: expired ? "var(--claw-surface)" : "var(--fill-warning)",
-        border: `1px solid ${expired ? "var(--claw-border)" : "var(--border-warning)"}`,
-        opacity: expired ? 0.75 : 1,
+        background: "var(--claw-panel)",
+        border: "1px solid var(--claw-border)",
+        borderRadius: 14,
+        boxShadow: "var(--shadow-card)",
+        opacity: expired ? 0.7 : 1,
       }}
     >
-      <div className="flex items-center gap-2 mb-2">
-        <Shield
-          className="w-4 h-4"
-          style={{ color: expired ? "var(--text-muted)" : "var(--accent-warning)" }}
-        />
-        <span
-          className="eyebrow"
-          style={{ color: expired ? "var(--text-muted)" : "var(--accent-warning)" }}
-        >
-          {expired ? "Ran out of time" : "Needs your OK"}
-        </span>
-      </div>
-      {/* The card's one plain sentence, verb first ("Send an email to
-          priya@acme.com from your Gmail"): never a tool id. A browser.act
-          card is this sentence and its picture: what will be typed, chosen
-          or clicked, and on which site, from the toolkit's facts. */}
-      <p className="text-sm font-medium mb-2" style={{ color: "var(--text-primary)" }}>
-        {approval.reason}
-      </p>
-      {/* A purchase is judged on what the page says (amount, merchant,
-          items, screenshot), so its card shows those instead of the model's
-          arguments. */}
-      {approval.tool_name === PURCHASE_TOOL ? (
-        <PurchaseApproval approval={approval} />
-      ) : isSentenceCard(approval) ? (
-        // A browser.act step is approved on the page it will run on: the
-        // picture taken when the card was made, its target outlined in red.
-        <ApprovalPicture approval={approval} alt={ACT_PICTURE_ALT} className="mb-3" />
-      ) : (
-        // Every value the action will use, labelled, whole (spec F3).
-        <ApprovalDetailList approval={approval} className="mb-3" />
-      )}
-      {/* What the server's call checks noticed (security wave), on every card type. */}
-      <SecurityNotes notes={approval.security_notes} />
-      {/* Backend-flagged risk: the request was shaped by external/untrusted
-          content. Rendered in danger colors directly above the buttons so it
-          cannot be missed on the way to Approve. */}
-      {approval.risk_note && (
-        <div
-          className="flex items-start gap-2 p-2.5 rounded-[8px] mb-3"
-          style={{
-            background: "var(--fill-danger)",
-            border: "1px solid var(--border-danger)",
-          }}
-        >
-          <AlertTriangle
-            className="w-4 h-4 mt-0.5 shrink-0"
-            style={{ color: "var(--accent-danger)" }}
-          />
-          <div className="min-w-0">
-            <div className="eyebrow" style={{ color: "var(--accent-danger)" }}>
-              Check this first
-            </div>
-            <p className="text-xs mt-1" style={{ color: "var(--text-secondary)" }}>
-              {approval.risk_note}
-            </p>
-          </div>
+      <div className="px-4 pt-4 pb-1">
+        <div className="flex items-center gap-2 mb-2">
+          <span
+            className="inline-flex items-center justify-center w-6 h-6 rounded-full shrink-0"
+            style={{ background: expired ? "var(--claw-surface)" : "var(--fill-warning)" }}
+          >
+            <Shield
+              className="w-3.5 h-3.5"
+              style={{ color: expired ? "var(--text-muted)" : "var(--accent-warning)" }}
+            />
+          </span>
+          <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            {expired ? "Ran out of time" : "Crawler needs your OK"}
+          </span>
         </div>
-      )}
-      <ApprovalAsk remaining={remaining} className="mb-2" />
-      {error && (
-        <p role="alert" className="text-xs mb-2" style={{ color: "var(--accent-danger)" }}>
-          {error}
+        {/* The card's one plain sentence, verb first ("Send an email to
+            priya@acme.com from your Gmail"): never a tool id. A browser.act
+            card is this sentence and its picture: what will be typed, chosen
+            or clicked, and on which site, from the toolkit's facts. */}
+        <p
+          className="text-base font-semibold leading-snug mb-3"
+          style={{ color: "var(--text-primary)" }}
+        >
+          {approval.reason}
         </p>
-      )}
-      <div className="flex gap-2">
-        <button
-          type="button"
-          disabled={pending || expired}
-          onClick={() => handle(true)}
-          className="px-3 py-2 rounded-[8px] text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5"
-          style={{
-            minHeight: 36,
-            background: "var(--accent-success)",
-            color: "var(--text-on-accent)",
-          }}
-        >
-          {pending ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-          Approve
-        </button>
-        <button
-          type="button"
-          disabled={pending || expired}
-          onClick={() => handle(false)}
-          className="px-3 py-2 rounded-[8px] text-xs font-medium disabled:opacity-50"
-          style={{
-            minHeight: 36,
-            border: "1px solid var(--border-danger)",
-            color: "var(--accent-danger)",
-          }}
-        >
-          Deny
-        </button>
+        {/* A purchase is judged on what the page says (amount, merchant,
+            items, screenshot), so its card shows those instead of the model's
+            arguments. */}
+        {approval.tool_name === PURCHASE_TOOL ? (
+          <PurchaseApproval approval={approval} />
+        ) : isSentenceCard(approval) ? (
+          // A browser.act step is approved on the page it will run on: the
+          // picture taken when the card was made, its target outlined in red.
+          <ApprovalPicture approval={approval} alt={ACT_PICTURE_ALT} className="mb-3" />
+        ) : (
+          // Every value the sentence does not already say, labelled, whole (spec F3).
+          <ApprovalDetailList approval={approval} className="mb-3" />
+        )}
+        {/* What the server's call checks noticed (security wave), on every card type. */}
+        <SecurityNotes notes={approval.security_notes} />
+        {/* Backend-flagged risk: the request was shaped by external/untrusted
+            content. Directly above the question and the buttons so it cannot
+            be missed on the way to Approve. */}
+        {approval.risk_note && (
+          <div
+            className="flex items-start gap-2.5 px-3 py-2.5 rounded-[10px] mb-3"
+            style={{ background: "var(--fill-warning)" }}
+          >
+            <AlertTriangle
+              className="w-4 h-4 mt-0.5 shrink-0"
+              style={{ color: "var(--accent-warning)" }}
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+                Check this first
+              </div>
+              <p className="text-[13px] leading-snug mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                {riskNote ? riskNote.charAt(0).toUpperCase() + riskNote.slice(1) : approval.risk_note}
+              </p>
+            </div>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="text-xs mb-3" style={{ color: "var(--accent-danger)" }}>
+            {error}
+          </p>
+        )}
       </div>
-      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="mt-2">
+      <div
+        className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
+        style={{ borderTop: "1px solid var(--claw-border)", background: "var(--claw-surface)" }}
+      >
+        <ApprovalAsk remaining={remaining} className="flex-1 min-w-[11rem]" />
+        <div className="flex gap-2 ml-auto">
+          <button
+            type="button"
+            disabled={pending || expired}
+            onClick={() => handle(false)}
+            className="px-3.5 rounded-[10px] text-[13px] font-medium disabled:opacity-50 transition-colors hover:bg-[var(--claw-surface-active)]"
+            style={{
+              minHeight: 36,
+              border: "1px solid var(--claw-border)",
+              color: "var(--text-primary)",
+            }}
+          >
+            Deny
+          </button>
+          <button
+            type="button"
+            disabled={pending || expired}
+            onClick={() => handle(true)}
+            className="px-4 rounded-[10px] text-[13px] font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 transition-[filter] hover:brightness-110"
+            style={{
+              minHeight: 36,
+              background: "var(--accent-primary)",
+              color: "var(--text-on-accent)",
+            }}
+          >
+            {pending ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+            Approve
+          </button>
+        </div>
+      </div>
+      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="px-4 py-2">
         <WeeklyAppButton
           approval={approval}
           disabled={pending || expired}

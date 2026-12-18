@@ -22,7 +22,7 @@ export default function SecurityNotes({ notes }: { notes?: SecurityNote[] | null
   if (!notes || notes.length === 0) return null;
   return (
     <section aria-label="Security notes" className="mb-3">
-      <div className="eyebrow mb-1" style={{ color: "var(--text-muted)" }}>
+      <div className="text-xs font-medium mb-1.5" style={{ color: "var(--text-muted)" }}>
         Security notes
       </div>
       <ul className="flex flex-col gap-1">
@@ -34,10 +34,10 @@ export default function SecurityNotes({ notes }: { notes?: SecurityNote[] | null
             <li
               key={`${note.kind}-${index}`}
               data-severity={STYLE[note.severity] ? note.severity : "warn"}
-              className="flex items-start gap-2 px-2 py-1.5 rounded-[8px] text-xs"
+              className="flex items-start gap-2.5 px-3 py-2 rounded-[10px] text-[13px] leading-snug"
               style={{ background: style.background, color: "var(--text-secondary)" }}
             >
-              <Icon className="w-3.5 h-3.5 mt-0.5 shrink-0" style={{ color: style.color }} aria-hidden />
+              <Icon className="w-4 h-4 mt-0.5 shrink-0" style={{ color: style.color }} aria-hidden />
               <span className="min-w-0 break-words">{note.text}</span>
             </li>
           );

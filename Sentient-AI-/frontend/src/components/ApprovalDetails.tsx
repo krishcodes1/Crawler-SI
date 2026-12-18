@@ -22,7 +22,7 @@ import { expiresInWords } from "@/pages/approvalCountdown";
 
 const detailBox = {
   background: "var(--claw-surface)",
-  border: "1px solid var(--claw-border)",
+  border: "1px solid transparent",
 };
 
 /** Every value the action will use, labelled in everyday words. Renders nothing for a request
@@ -41,7 +41,7 @@ export function ApprovalDetailList({
   return (
     <dl
       aria-label="What this request will use"
-      className={`grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5 p-2.5 rounded-[8px] text-xs ${className}`.trim()}
+      className={`grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-2 px-3 py-2.5 rounded-[10px] text-[13px] leading-snug ${className}`.trim()}
       style={boxStyle}
     >
       {details.map((detail, i) => (

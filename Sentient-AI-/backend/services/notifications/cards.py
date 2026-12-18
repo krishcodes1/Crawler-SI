@@ -61,6 +61,7 @@ from services.action_text import (
 from services.security.call_checks import has_warnings, notes_from
 from services.security.policies import CHANNEL
 from services.security.redact import redact_obj
+from services.security.tool_rules.texts import FOUND_ADDRESS_NOTE, FOUND_LINK_NOTE
 
 # Hex characters of the sha256 behind a card's check code: 64 bits, enough
 # to tell two calls apart at a glance while staying readable. The code shows
@@ -246,6 +247,17 @@ def _labelled(tool_name: Any, path: str, value: Any, depth: int) -> list[str]:
     return _label_block(field_label(tool_name, path), lines, under)
 
 
+# What a desktop.act card's sentence already says ('Click "Send" in Mail',
+# "Press Cmd+S in TextEdit", "Open Calculator"). As rows they read "Action:
+# Click" and "On-screen item: d523", which told the owner nothing ("click
+# 6bd, how does a grandma understand what that is", 2026-12-18). What the
+# sentence cannot hold stays a row: the text to type and the web address.
+# The check code is still of every argument.
+_SAID_BY_SENTENCE: Mapping[str, frozenset[str]] = {
+    "desktop.act": frozenset({"action", "ref", "keys", "app", "direction", "index", "x", "y"}),
+}
+
+
 def _details(tool_name: Any, arguments: Any) -> list[tuple[str, list[str], bool]]:
     """``(label, value lines, under)`` for every argument, in order. None or
     an empty mapping gives none; anything that is not a mapping gives one
@@ -258,7 +270,10 @@ def _details(tool_name: Any, arguments: Any) -> list[tuple[str, list[str], bool]
             lines, under = _value_lines(tool_name, "", arguments, 0)
             return [("Details", lines, under)]
         out = []
+        said = _SAID_BY_SENTENCE.get(str(tool_name), frozenset())
         for key, value in arguments.items():
+            if key in said:
+                continue
             path = _join_path("", key)
             lines, under = _value_lines(tool_name, path, value, 0)
             out.append((field_label(tool_name, path), lines, under))
@@ -323,14 +338,22 @@ def card_arguments(tool_name: Any, arguments: Any) -> dict[str, Any]:
 
 
 # ── security notes on cards (security wave, services/security/call_checks.py)
+_SAID_BY_RISK_NOTE = frozenset({FOUND_ADDRESS_NOTE, FOUND_LINK_NOTE})
 # The mark each note's line starts with, by severity.
 SEVERITY_MARKS: Mapping[str, str] = {"high": "🚨", "warn": "⚠️", "info": "ℹ️"}
 
 
 def security_notes_of(action: Any) -> list[dict[str, str]]:
     """The card's validated notes (``StoredAction.security_notes``); none
-    for a card without them or with anything that is not a note."""
-    return notes_from(list(getattr(action, "security_notes", None) or ()))
+    for a card without them or with anything that is not a note. A card that
+    carries the runtime's own warning ("'resy.com' came from something I
+    read ... not from you") leaves out the built-in rule's note of the same
+    thing: one warning, not three."""
+    notes = notes_from(list(getattr(action, "security_notes", None) or ()))
+    risk = getattr(action, "risk_note", None)
+    if isinstance(risk, str) and risk.strip():
+        notes = [n for n in notes if n.get("text") not in _SAID_BY_RISK_NOTE]
+    return notes
 
 
 def security_note_lines(notes: Sequence[Mapping[str, str]]) -> list[str]:
@@ -871,6 +894,7 @@ def layout_card(
     length: LengthFn = len,
     max_parts: int = MAX_CARD_PARTS,
     ask: str = "",
+    code: bool = True,
 ) -> CardLayout:
     """Lay out a whole approval card for a channel with a message limit.
 
@@ -882,6 +906,8 @@ def layout_card(
     repeats *head_lines* (or just their first line, the sentence, when they
     are too long to repeat), says it closes the request and ends the same
     way, so the message with the buttons always says what it approves.
+    *code* False leaves the check code line out (a step on the owner's
+    computer: its card is the sentence, like a website step's).
     Every message measures at most *max_chars*; joining the leading parts
     without their header and marker lines gives back the head (when it
     moved) and the rendered details exactly. More than *max_parts* messages
@@ -899,7 +925,7 @@ def layout_card(
     rendered = render_details(tool_name, redact_obj(arguments, CHANNEL))
     head = list(head_lines)
     details = rendered.split("\n") if rendered else []
-    tail = [ask, check_code_line(arguments)] if ask else [check_code_line(arguments)]
+    tail = ([ask] if ask else []) + ([check_code_line(arguments)] if code or not ask else [])
     single = _blocks(head, details, tail)
     if length("\n".join(single)) <= max_chars:
         return CardLayout(label=label, parts=1, final_lines=tuple(single))

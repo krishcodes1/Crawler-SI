@@ -302,7 +302,10 @@ async def test_a_desktop_card_leaves_out_the_screen_it_stores(session_factory, f
     )
     await service.notify_pending(action("mcp.github.search", {"q": "x", "_scope": "org"}))
     desktop, other = (m["text"] for m in fake_api.sent_messages())
-    assert "On-screen item: d3" in desktop
+    # The sentence says the step; "Action: Click" and "On-screen item: d3"
+    # told the owner nothing, and a step's card has no check code line.
+    assert "On-screen item" not in desktop and "Action:" not in desktop
+    assert "Check code" not in desktop and "Okay to go ahead?" in desktop
     assert "_screen" not in desktop and "Screen" not in desktop and "9f2c1a" not in desktop
     assert "Scope: org" in other
     await service._client.aclose()

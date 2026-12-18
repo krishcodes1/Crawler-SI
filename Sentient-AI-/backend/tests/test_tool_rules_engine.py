@@ -1513,7 +1513,8 @@ async def test_an_unreadable_store_asks_before_writes_with_every_builtin_on_and_
     )
     assert isinstance(verdict, Escalate)
     assert verdict.rule == "tool_rules:unavailable,builtin:many_recipients"
-    assert verdict.reason == "Tool rules: rules unavailable; More than 10 recipients."
+    # A built-in rule is not named in the sentence: its note says it in plain words.
+    assert verdict.reason == "Tool rule: rules unavailable."
     assert verdict.notes[0].text == texts.UNAVAILABLE_NOTE
     read = await check.check(
         _facts("google_workspace.get_message", {"message_id": "m1"}, turn_facts=facts_turn)

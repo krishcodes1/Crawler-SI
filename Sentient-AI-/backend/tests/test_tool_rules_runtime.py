@@ -267,7 +267,7 @@ async def test_a_low_risk_draft_to_an_address_from_an_email_becomes_a_card_namin
     )
     [pending] = response.pending_approvals
     assert pending.tool_name == DRAFT
-    assert pending.reason.endswith(f"Tool rule: {B1}.")
+    assert "Tool rule" not in pending.reason  # built-in: the note says it
     assert b1_note() in pending.security_notes
     assert DRAFTS_POST not in google.writes()
     assert PAYEE not in str(pending.security_notes)
@@ -276,7 +276,7 @@ async def test_a_low_risk_draft_to_an_address_from_an_email_becomes_a_card_namin
     # tracker has never seen it, so only the rule turns the auto-run draft into a card.
     _runtime, response, audit = await world_turn(world, check, call("c1", DRAFT, **RELAYED_DRAFT), FINAL, messages=RELAYED)
     [pending] = response.pending_approvals
-    assert pending.reason.endswith(f"Tool rule: {B1}.")
+    assert "Tool rule" not in pending.reason  # built-in: the note says it
     assert pending.security_notes == [b1_note()]
     assert rows(audit, "tool_taint_escalated") == []
     [escalated] = rows(audit, "call_check_escalated")
@@ -384,7 +384,7 @@ async def test_a_send_that_already_asks_gets_the_rule_on_its_card_and_no_extra_a
     args = {"to": to, "subject": "Party", "body": "Saturday at 8"}
     response = await harness.chat(call("c1", SEND, **args))
     [pending] = response.pending_approvals
-    assert pending.reason == f"{generic(SEND, args)}. Tool rule: {B2}."
+    assert pending.reason == generic(SEND, args)
     assert pending.security_notes == [
         {"kind": "tool_rule", "severity": "warn", "text": texts.many_recipients_note(B2, 11)}
     ]
@@ -575,7 +575,7 @@ async def test_an_unattended_run_turns_a_rule_hit_into_an_origin_card_and_its_pr
     # The run's own approved prompt named ann: her draft carries no tool-rule note.
     assert "Tool rule" not in to_ann.reason and to_ann.security_notes == []
     # eve came only from the trigger's data: rule B1 names itself on her card.
-    assert to_eve.reason.endswith(f"Tool rule: {B1}.") and to_eve.security_notes == [b1_note()]
+    assert "Tool rule" not in to_eve.reason and to_eve.security_notes == [b1_note()]
     assert harness.audit.rows("call_check_escalated") == [] and harness.ran() == []
 
 
@@ -741,7 +741,7 @@ async def test_an_address_from_a_forwarded_telegram_message_breaks_rule_b1():
         call("c1", "google_workspace.share_file", **share), FINAL, messages=forwarded, tools=AUTO_GOOGLE_TOOLS
     )
     [pending] = response.pending_approvals
-    assert pending.reason.endswith(f"Tool rule: {B1}.")
+    assert "Tool rule" not in pending.reason  # built-in: the note says it
     assert pending.security_notes == [b1_note("email")]
     assert harness.ran() == []
 

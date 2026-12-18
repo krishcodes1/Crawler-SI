@@ -1498,6 +1498,7 @@ class TelegramService:
                     max_chars=max(room, _MESSAGE_CHUNK // 2),
                     length=cards.utf16_len,
                     ask=ask,
+                    code=action.tool_name != "desktop.act",
                 )
 
                 async def send_part(text: str) -> bool:

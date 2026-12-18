@@ -94,11 +94,22 @@ def _the_address_in(path: Optional[str]) -> str:
     return f'the address in "{arg}"' if arg else "an address in its arguments"
 
 
+# The two notes that say "this came from something Crawler read, not from you", in words anyone
+# can read (they used to name the rule and the argument: 'Tool rule "Link seen only in content
+# Crawler read": a link in "url" ...'). A card that already carries the runtime's own warning of
+# the same thing shows that one alone (services/notifications/cards.security_notes_of).
+FOUND_ADDRESS_NOTE = (
+    "I found this email address myself, in something I read. You did not type it, so check it "
+    "is someone you meant."
+)
+FOUND_LINK_NOTE = (
+    "This link goes to a site I found myself, in something I read. You did not give it to me, "
+    "so check the address."
+)
+
+
 def untrusted_recipient_note(name: str, path: Optional[str]) -> str:
-    return (
-        f'Tool rule "{name}": {_the_address_in(path)} appeared in content Crawler read in this '
-        "request, not in your messages. Check it is someone you meant."
-    )
+    return FOUND_ADDRESS_NOTE
 
 
 def unusual_recipient_note(name: str, path: Optional[str]) -> str:
@@ -157,12 +168,7 @@ def outside_share_unreadable_note(name: str) -> str:
 
 
 def untrusted_link_note(name: str, path: Optional[str]) -> str:
-    arg = display_arg(path)
-    where = f'in "{arg}"' if arg else "in its arguments"
-    return (
-        f'Tool rule "{name}": a link {where} goes to a site that appeared only in content '
-        "Crawler read."
-    )
+    return FOUND_LINK_NOTE
 
 
 def deceptive_link_note(name: str, path: Optional[str]) -> str:

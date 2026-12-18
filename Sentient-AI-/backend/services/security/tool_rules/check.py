@@ -88,7 +88,9 @@ def verdict_for(hits: tuple[RuleHit, ...]) -> Verdict:
     )
     return Escalate(
         notes=notes,
-        reason=texts.card_reason([hit.name for hit in hits]),
+        # A built-in rule's name ("Link seen only in content Crawler read") is
+        # not part of the sentence: its note says the same in plain words.
+        reason=texts.card_reason([hit.name for hit in hits if hit.source != "built_in"]),
         rule=engine.rule_ids(hits),
         refusal_text=texts.EXECUTE_REFUSAL,
         names_rule=True,

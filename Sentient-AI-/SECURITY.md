@@ -1606,3 +1606,35 @@ giving the code it should be able to login".
   "book it in my Chrome" from Arc. There the window is now read instead: a
   password field anywhere in it, or a window that cannot be read, still
   refuses. Every other app is judged as before.
+
+## Approval cards anyone can read
+
+`services/notifications/cards.py`, `services/tools/computer/toolkit.py`
+(`describe`), `services/security/tool_rules/{check,texts}.py`,
+`frontend/src/pages/Chat.tsx` (`ApprovalCard`). The owner, 2026-12-18: "its
+like click 6bd, how does a grandma understand what that is, even I don't",
+and "it has to look beautiful and understandable".
+
+What a card shows changed; what is approved, and what code checks, did not.
+
+- **A step on the owner's computer is its sentence.** 'Click "Search" in
+  Messages' no longer has the rows "Action: Click" and "On-screen item:
+  d523": the sentence already says both, and the handle meant nothing to a
+  person. What the sentence cannot hold stays a row, whole: the text to type
+  and the web address. The check code is still worked out from every
+  argument; on a chat card for such a step its line is left out, as it
+  already was for a website step, and it stays under "More options" in the
+  app.
+- **Typing** reads 'Type into "Subject" in Mail' with the text as the one
+  row (so the chat channels still mask a card or ID number in it), and says
+  ", then press Return" when the text ends with a line break.
+- **One warning, in plain words.** A built-in rule ("Link seen only in
+  content Crawler read") is no longer named in the sentence, and its note
+  reads "This link goes to a site I found myself, in something I read. You
+  did not give it to me, so check the address." When the runtime's own
+  warning of the same thing is on the card, that one is shown alone. The
+  rule still fires, the card is still made, and the audit row still names
+  the rule. An owner's own rule is named as before.
+- **The card in the app** is the page's own surface, not a yellow box: who
+  is asking, the sentence in the largest type, the rows, any warning right
+  above the question, then Deny and Approve.

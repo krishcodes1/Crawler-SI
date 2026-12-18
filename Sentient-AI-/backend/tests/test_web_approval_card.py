@@ -71,7 +71,8 @@ def test_a_desktop_act_card_leaves_out_the_stored_screen_as_the_chat_card_does()
     shown = cards.card_arguments("desktop.act", arguments)
     assert "_screen" not in shown
     assert fields["check_code"] == cards.check_code(shown)
-    assert len(fields["details"]) == 2
+    # "Action: Type" is the card's sentence; the one row is the text to type.
+    assert [d["label"] for d in fields["details"]] == ["Text to type"]
     assert "Notepad" not in json.dumps(fields["details"])
 
 
@@ -233,3 +234,19 @@ def test_a_decision_row_without_a_usable_tool_name_still_reads_plainly(tool_name
     content, _ = agent_routes._render_decision_message(False, tool_name, None)  # type: ignore[arg-type]
     assert content == "You denied my request to do that step, so I didn't do it."
     assert "—" not in content and "–" not in content and "[" not in content
+
+
+def test_one_warning_when_the_runtime_and_a_built_in_rule_say_the_same_thing():
+    # The Resy card of 2026-12-18 said "came from something I read" three
+    # times. With the runtime's own warning on the card, the built-in rule's
+    # note of the same thing is left out; alone, it stays.
+    from types import SimpleNamespace
+
+    from services.security.tool_rules import texts
+
+    found = {"kind": "tool_rule", "severity": "warn", "text": texts.untrusted_link_note("x", "url")}
+    other = {"kind": "tool_rule", "severity": "warn", "text": 'Your tool rule "Refunds" asks.'}
+    both = SimpleNamespace(security_notes=[found, other], risk_note="'resy.com' came from…")
+    assert cards.security_notes_of(both) == [other]
+    assert cards.security_notes_of(SimpleNamespace(security_notes=[found], risk_note=None)) == [found]
+    assert "Tool rule" not in found["text"] and '"url"' not in found["text"]

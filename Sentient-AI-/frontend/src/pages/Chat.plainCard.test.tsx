@@ -117,7 +117,7 @@ describe("The chat's plain words", () => {
     });
 
     expect(await screen.findByText(EMAIL.reason)).toBeInTheDocument();
-    const card = screen.getByText(EMAIL.reason).parentElement as HTMLElement;
+    const card = screen.getByText(EMAIL.reason).closest("[data-approval-card]") as HTMLElement;
     expect(within(card).getByText("To")).toBeInTheDocument();
     expect(within(card).getByText("priya@acme.com")).toBeInTheDocument();
     expect(within(card).getByText("Subject")).toBeInTheDocument();
@@ -215,5 +215,21 @@ describe("The chat's plain words", () => {
     expect(visibleText()).not.toMatch(/web\.search|desktop\.act|google_workspace|Blocked:/);
     // The raw result is still there for anyone who opens the step's technical details.
     expect(document.body.textContent).toContain('"results": []');
+  });
+});
+
+describe("A step on the owner's computer", () => {
+  it("is its sentence alone: no 'Action' or 'On-screen item' rows, even from an older server", async () => {
+    const { approvalDetails } = await import("@/pages/approvalArguments");
+    const click = {
+      action_id: "a1",
+      tool_name: "desktop.act",
+      reason: 'Click "Search" in Messages',
+      arguments: { action: "click", ref: "d523", _screen: { app: "Messages" } },
+      details: [],
+    };
+    expect(approvalDetails(click as never)).toEqual([]);
+    const typed = { ...click, arguments: { action: "type", ref: "d9", text: "hello" } };
+    expect(approvalDetails(typed as never).map((d) => d.value)).toEqual(["hello"]);
   });
 });

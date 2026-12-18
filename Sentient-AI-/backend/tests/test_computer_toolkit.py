@@ -782,14 +782,13 @@ async def test_describe_builds_the_card_from_facts():
     assert kit.describe({"action": "click", "ref": send}, user_id=U1) == 'Click "Send" in Mail'
     assert (
         kit.describe({"action": "type", "text": "x" * 42, "ref": subject}, user_id=U1)
-        == 'Type 42 characters into "Subject" in Mail. The full text is below.'
+        == 'Type into "Subject" in Mail'
     )
     assert kit.describe({"action": "type", "text": "a"}, user_id=U1) == (
-        "Type 1 character where the cursor is in Mail. The full text is below."
+        "Type where the cursor is in Mail"
     )
     assert kit.describe({"action": "type", "text": "hi\nthere\n"}, user_id=U1) == (
-        "Type 9 characters (including 2 line breaks) where the cursor is in Mail. "
-        "The full text is below."
+        "Type where the cursor is in Mail, then press Return"
     )
     assert kit.describe({"action": "double_click", "ref": send}, user_id=U1) == (
         'Double-click "Send" in Mail'
@@ -842,7 +841,7 @@ async def test_describe_uses_element_names_not_model_words():
         "Click something that's no longer on the screen, so this won't run"
     )
     assert kit.describe({"action": "type", "ref": "d999", "text": "hi"}, user_id=U1) == (
-        "Type 2 characters into a box that's no longer on the screen, so this won't run"
+        "Type into a box that's no longer on the screen, so this won't run"
     )
     cant = "I can't do this step as it was asked, so nothing will happen."
     assert kit.describe({"action": "click", "ref": evil, "label": "Cancel"}, user_id=U1) == cant
@@ -968,8 +967,8 @@ async def test_input_is_refused_once_another_app_was_looked_at(params):
     # Messages, which is in front with its chat box focused.
     fake, kit, _ = await observed(apps=(messages_app(),))
     card = kit.bind(params, user_id=U1)
-    # The sentence (before any "The full text is below.") names Mail.
-    assert kit.describe(card, user_id=U1).split(". ")[0].endswith(" in Mail")
+    # The sentence names Mail.
+    assert kit.describe(card, user_id=U1).split(", then")[0].endswith(" in Mail")
     fake.front, fake.focused_handle = "Messages", "imsg"
     assert (await observe(kit))["app"] == "Messages"
     fake.reads.clear()

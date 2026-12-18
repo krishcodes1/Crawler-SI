@@ -435,6 +435,10 @@ def _chat_rule(app: str, title: str, waiting: bool) -> None:
         raise _Refused(approval_chats.RULE, approval_chats.message(chat))
 
 
+# "Type 42 characters (including 1 line break) " at the start of a sentence.
+_TYPED_AMOUNT = re.compile(r"^Type \d+ characters?(?: \(including \d+ line breaks?\))? ")
+
+
 def _characters(count: int) -> str:
     return "1 character" if count == 1 else f"{count} characters"
 
@@ -746,8 +750,8 @@ class ComputerToolkit:
         self, params: Optional[Mapping[str, Any]], *, user_id: Optional[str] = None
     ) -> str:
         """The approval-card sentence for a desktop.act call, built from facts:
-        ``Click "Send" in Mail``, ``Type 42 characters into "Subject" in
-        Mail. The full text is below.`` (the card's details show the text),
+        ``Click "Send" in Mail``, ``Type into "Subject" in Mail`` (the
+        card's one row shows the text, whole),
         ``Press Cmd+S in TextEdit``, ``Open Calculator``. Refs resolve against
         *user_id*'s latest outline. With the screen ``bind`` added, the
         sentence names that screen's app, and a ref resolves only while that
@@ -784,12 +788,15 @@ class ComputerToolkit:
             request = dataclasses.replace(request, app=str(page.get("browser") or ""))
         text = _facts(request, app, with_role=False)
         text = text[:1].upper() + text[1:]
+        if request.action == "type":
+            # 'Type into "Subject" in Mail': the words are the card's one row,
+            # whole, so their count is left out. A last line break is Return.
+            text = _TYPED_AMOUNT.sub("Type ", text, count=1)
+            if request.text.endswith(("\n", "\r")):
+                text += ", then press Return"
         checkout = page.get("checkout") if isinstance(page, Mapping) else None
         if isinstance(page, Mapping) and isinstance(checkout, Mapping):
             text = f"{_checkout_sentence(page, checkout)} {text}."
-        if request.action == "type" and not (request.ref is not None and request.node is None):
-            # The words to be typed are the card's details below it, whole.
-            text += ". The full text is below."
         return text
 
     def bind(

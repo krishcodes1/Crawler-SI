@@ -461,7 +461,7 @@ async def test_describe_approval_uses_the_toolkits_facts(backend_ready):
     )
     assert ex.describe_approval(
         "desktop.act", {"action": "type", "ref": subject, "text": "x" * 42}, U1
-    ) == 'Type 42 characters into "Subject" in Mail. The full text is below.'
+    ) == 'Type into "Subject" in Mail'
     assert ex.describe_approval("desktop.act", {"action": "key", "keys": "cmd+s"}, U1) == (
         "Press Cmd+S in Mail"
     )

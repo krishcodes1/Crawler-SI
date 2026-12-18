@@ -753,3 +753,22 @@ describe("Settings permission tiers", () => {
     expect(screen.getByRole("region", { name: "Connected apps" })).toContainElement(region);
   });
 });
+
+
+describe("Settings search box", () => {
+  afterEach(() => vi.mocked(getMe).mockReset());
+
+  it("finds a setting on another tab and opens that tab", async () => {
+    vi.mocked(getMe).mockResolvedValue(user());
+    renderSettings("permissions");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search settings" }), {
+      target: { value: "password" },
+    });
+    // While searching, the results replace the tabs.
+    expect(screen.getByRole("tablist", { hidden: true })).not.toBeVisible();
+    fireEvent.click(await screen.findByRole("button", { name: /Change password/ }));
+    expect(screen.getByRole("tab", { name: "Account" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("searchbox", { name: "Search settings" })).toHaveValue("");
+    expect(screen.getByText("Your name, email and password.")).toBeInTheDocument();
+  });
+});

@@ -115,7 +115,7 @@ describe("CapabilityList", () => {
   it("falls back to the first sentence, and the full description, for a permission without facts", async () => {
     const UNLISTED = { ...CAPS[0], key: "something_new", label: "Something new", description: "Does one thing. Then a long story." };
     renderList([...CAPS, UNLISTED]);
-    await openCategory("Other");
+    await openCategory("Advanced");
     expect(screen.getByText("Does one thing.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "About Something new" }));
     expect(screen.getByText("Does one thing. Then a long story.")).toBeInTheDocument();

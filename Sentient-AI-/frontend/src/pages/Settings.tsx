@@ -1,7 +1,9 @@
 /**
- * Settings page, in five tabs chosen with `?tab=<id>`: Permissions (protection level and
- * capability switches, with the payment card, app approvals, low-risk grants and tutor locks in
- * their categories), Approvals (permission tier, rate limit, Telegram), Account (profile,
+ * Settings page, in five tabs chosen with `?tab=<id>`, each with a one-line caption, and a search
+ * box above them that finds any setting on any tab (components/SettingsSearch.tsx): Permissions
+ * (protection level and capability switches, with the payment card, app approvals, low-risk
+ * grants and tutor locks in their categories), Approvals & Telegram (how often Crawler asks,
+ * rate limit, Telegram), Account (profile,
  * password, sign out), AI model (LLM provider, plus the owner's Server section) and Your data
  * (export, delete account).
  *
@@ -30,6 +32,8 @@ import TouchIdSettings from "@/components/TouchIdSettings";
 import TutorLocks from "@/components/TutorLocks";
 import ServerSettings from "@/components/ServerSettings";
 import TabBar from "@/components/TabBar";
+import SettingsSearchResults, { SettingsSearchBox, type SettingsTarget } from "@/components/SettingsSearch";
+import type { CategoryId } from "@/components/capabilityGroups";
 import { useProviderModels } from "@/hooks/useProviderModels";
 import type { CapabilityStatus, User } from "@/types";
 import {
@@ -118,12 +122,20 @@ const PROVIDER_CHOICES: { value: string | null; label: string; hint?: string }[]
 // The ids are the `?tab=` values other pages link to (`/settings?tab=ai`), so they never change.
 const SETTINGS_TABS = [
   { id: "permissions", label: "Permissions" },
-  { id: "approvals", label: "Approvals" },
+  { id: "approvals", label: "Approvals & Telegram" },
   { id: "account", label: "Account" },
   { id: "ai", label: "AI model" },
   { id: "data", label: "Your data" },
 ] as const;
 type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
+// One line under the tabs: what the open tab is for, in plain words.
+const TAB_CAPTIONS: Record<SettingsTabId, string> = {
+  permissions: "Turn features on or off, and see what each one may touch. Not sure? Pick a protection level.",
+  approvals: "How often Crawler checks with you before acting, and getting those requests on your phone (Telegram).",
+  account: "Your name, email and password.",
+  ai: "Which AI model Crawler thinks with, and the key it uses.",
+  data: "Download everything Crawler keeps about you, or delete your account.",
+};
 const TAB_PANEL_ID = "settings-tabpanel";
 const tabElementId = (id: SettingsTabId) => `settings-tab-${id}`;
 
@@ -216,6 +228,25 @@ export default function Settings() {
       },
       { replace: true },
     );
+  const [query, setQuery] = useState("");
+  const [focus, setFocus] = useState<{ category?: CategoryId; capability?: string; nonce: number } | null>(null);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  // A search result: open its tab, then show what it named.
+  const openTarget = (target: SettingsTarget) => {
+    setQuery("");
+    openTab(target.tab);
+    if (target.category || target.capability) {
+      setFocus({ category: target.category, capability: target.capability, nonce: Date.now() });
+    }
+    setAnchor(target.anchor ?? null);
+  };
+  useEffect(() => {
+    if (!anchor) return;
+    const frame = requestAnimationFrame(() =>
+      document.getElementById(anchor)?.scrollIntoView?.({ block: "start", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [anchor, tab]);
   const [me, setMe] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -636,6 +667,9 @@ export default function Settings() {
         <p className="text-sm mt-1.5" style={{ color: "var(--text-secondary)" }}>
           Choose what Crawler may do, how it asks you, and the AI it uses.
         </p>
+        <div className="mt-4 max-w-xl">
+          <SettingsSearchBox query={query} onQueryChange={setQuery} />
+        </div>
       </div>
 
       {loadError && (
@@ -652,6 +686,19 @@ export default function Settings() {
         </div>
       )}
 
+      {query.trim() && (
+        <SettingsSearchResults
+          query={query.trim()}
+          capabilities={capabilities}
+          editable={!!me?.is_admin}
+          isOwner={!!me?.is_admin}
+          busyKey={capabilitiesBusyKey}
+          onToggle={(key, enabled) => void handleToggleCapability(key, enabled)}
+          onOpen={openTarget}
+        />
+      )}
+
+      <div hidden={!!query.trim()} className="space-y-6">
       <TabBar
         tabs={SETTINGS_TABS}
         activeId={tab}
@@ -660,6 +707,9 @@ export default function Settings() {
         panelId={TAB_PANEL_ID}
         tabId={tabElementId}
       />
+      <p className="text-sm -mt-2" style={{ color: "var(--text-secondary)" }}>
+        {TAB_CAPTIONS[tab]}
+      </p>
 
       <div
         role="tabpanel"
@@ -702,6 +752,7 @@ export default function Settings() {
                   busyKey={capabilitiesBusyKey}
                   onSettingsChange={(key, patch) => void handleCapabilitySettingsChange(key, patch)}
                   onApplyLevel={async (patch) => setCapabilities(await updateCapabilities(patch))}
+                  focus={focus}
                   extras={{
                     // Payment card (owner only): the card "Buy things for me" pays with. The vault
                     // route refuses anyone else, so it is not rendered for them at all.
@@ -724,9 +775,9 @@ export default function Settings() {
         {tab === "approvals" && (
           <>
             {/* Security policy */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-asking" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Policy</div>
-              <h2 className="mb-4">Security settings</h2>
+              <h2 className="mb-4">How often Crawler asks you</h2>
               <div className="space-y-4">
                 <div>
                   <label htmlFor={ids.tier} className={labelCls}>
@@ -775,7 +826,7 @@ export default function Settings() {
             </section>
 
             {/* Telegram approvals */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-telegram" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               {/* Not part of first-run setup any more: Crawler works without it. */}
               <div className="eyebrow mb-1">Add later · optional</div>
               <h2 className="mb-4">Telegram approvals</h2>
@@ -962,7 +1013,7 @@ export default function Settings() {
         {tab === "account" && (
           <>
             {/* Profile */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-profile" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Profile</div>
               <h2 className="mb-4">Account details</h2>
               <div className="space-y-4">
@@ -1004,7 +1055,7 @@ export default function Settings() {
             </section>
 
             {/* Password */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-password" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Security</div>
               <h2 className="mb-4">Change password</h2>
               <div className="space-y-4">
@@ -1050,7 +1101,7 @@ export default function Settings() {
             {me?.is_admin && <TouchIdSettings />}
 
             {/* Account actions */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-signout" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Session</div>
               <h2 className="mb-1">Sign out</h2>
               <p className="text-sm mb-4" style={{ color: "var(--text-muted)" }}>
@@ -1070,7 +1121,7 @@ export default function Settings() {
         {tab === "ai" && (
           <>
             {/* LLM Provider */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-model" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Runtime</div>
               <h2 className="mb-4">LLM provider</h2>
               <div className="space-y-4">
@@ -1168,7 +1219,7 @@ export default function Settings() {
         {tab === "data" && (
           <>
             {/* Data export */}
-            <section className="rounded-[14px] p-6" style={panelStyle}>
+            <section id="settings-export" className="rounded-[14px] p-6 scroll-mt-6" style={panelStyle}>
               <div className="eyebrow mb-1">Your data</div>
               <h2 className="mb-1">Export everything</h2>
               <p className="text-sm mb-4" style={{ color: "var(--text-muted)" }}>
@@ -1197,7 +1248,8 @@ export default function Settings() {
 
             {/* Danger Zone */}
             <section
-              className="rounded-[14px] p-6"
+              id="settings-delete"
+              className="rounded-[14px] p-6 scroll-mt-6"
               style={{
                 background: "var(--claw-panel)",
                 border: "1px solid var(--border-danger)",
@@ -1231,6 +1283,7 @@ export default function Settings() {
             </section>
           </>
         )}
+      </div>
       </div>
 
       <ConfirmDialog

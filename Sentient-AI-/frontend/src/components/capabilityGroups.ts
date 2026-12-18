@@ -86,6 +86,7 @@ export const CATEGORIES: Category[] = [
       "browser_act",
       "browser_ask_every_step",
       "browser_site_rules",
+      "site_api",
     ],
   },
   {
@@ -93,7 +94,7 @@ export const CATEGORIES: Category[] = [
     label: "Money",
     blurb: "Crawler only pays with a card you stored, inside the limits you set, and shows you each checkout first.",
     icon: CreditCard,
-    keys: ["purchases"],
+    keys: ["purchases", "daily_spend_cap"],
   },
   {
     id: "apps",
@@ -107,7 +108,15 @@ export const CATEGORIES: Category[] = [
     label: "Background tasks",
     blurb: "Work Crawler does while you are away, on a schedule or when something happens.",
     icon: Clock,
-    keys: ["scheduled_tasks", "trigger_runs", "page_watch", "errand_runs", "calendar_errands", "reminders"],
+    keys: [
+      "scheduled_tasks",
+      "trigger_runs",
+      "text_autopilot",
+      "page_watch",
+      "errand_runs",
+      "calendar_errands",
+      "reminders",
+    ],
   },
   {
     id: "learning",
@@ -116,8 +125,19 @@ export const CATEGORIES: Category[] = [
     icon: BookOpen,
     keys: ["save_memories", "skills", "knowledge_base", "knowledge_semantic", "study", "tutor_mode"],
   },
-  { id: "other", label: "Other", blurb: "Everything else Crawler can do.", icon: Shapes, keys: [] },
+  {
+    id: "other",
+    label: "Advanced",
+    blurb: "How Crawler's AI works behind the scenes, and anything new.",
+    icon: Shapes,
+    keys: ["model_failover", "agent_team"],
+  },
 ];
+
+/** The category a switch is shown in ("other", Advanced, for one not listed above). */
+export function categoryOfKey(key: string): Category {
+  return CATEGORIES.find((c) => c.keys.includes(key)) ?? CATEGORIES[CATEGORIES.length - 1];
+}
 
 export function groupByCategory(items: CapabilityStatus[]): { category: Category; items: CapabilityStatus[] }[] {
   const home = new Map<string, CategoryId>();

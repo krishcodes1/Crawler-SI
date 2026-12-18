@@ -13,7 +13,7 @@
  * anyone fine-tuning is one click from any switch.
  */
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -124,6 +124,8 @@ interface RowHandlers {
   onRequestAccess: (key: string) => void;
   onInstall: (key: string) => void;
   onSettingsChange?: (key: string, patch: Record<string, number | string>) => void;
+  /** The switch a settings search just led to: outlined for a moment. */
+  highlight?: string | null;
 }
 
 function CapabilityRow({ item, ...h }: RowHandlers & { item: CapabilityStatus }) {
@@ -150,7 +152,14 @@ function CapabilityRow({ item, ...h }: RowHandlers & { item: CapabilityStatus })
   const sendsData = about?.chips?.some(([kind]) => kind === "cloud");
   const smallBtn = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-semibold disabled:opacity-50";
   return (
-    <li className="py-4 first:pt-1 border-t first:border-t-0" style={{ borderColor: "var(--claw-border)" }}>
+    <li
+      id={`setting-${item.key}`}
+      className="py-4 first:pt-1 border-t first:border-t-0 scroll-mt-24 rounded-[10px] transition-shadow"
+      style={{
+        borderColor: "var(--claw-border)",
+        boxShadow: h.highlight === item.key ? "0 0 0 2px var(--accent-primary)" : undefined,
+      }}
+    >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
@@ -471,6 +480,9 @@ export interface CapabilityListProps {
   onApplyLevel?: (patch: Record<string, boolean>) => Promise<void>;
   /** Shown at the foot of a category's panel (the payment card under Money). */
   extras?: Partial<Record<CategoryId, ReactNode>>;
+  /** Opens a category, and outlines one switch in it, when a settings search leads here; a new
+   *  ``nonce`` opens it again. */
+  focus?: { category?: CategoryId; capability?: string; nonce: number } | null;
 }
 
 /**
@@ -489,6 +501,7 @@ export default function CapabilityList({
   onSettingsChange,
   onApplyLevel,
   extras = {},
+  focus = null,
 }: CapabilityListProps) {
   const panelId = useId();
   const panelRef = useRef<HTMLElement>(null);
@@ -509,7 +522,33 @@ export default function CapabilityList({
     }
   };
 
-  const handlers: RowHandlers = { editable, busyKey, onToggle, onRequestAccess, onInstall, onSettingsChange };
+  const [highlight, setHighlight] = useState<string | null>(null);
+  // A new search pick opens its category and outlines its switch (set while rendering, React's
+  // way to follow a prop); the effect below only scrolls to it and clears the outline.
+  const [seenNonce, setSeenNonce] = useState<number | null>(null);
+  if (focus && focus.nonce !== seenNonce) {
+    setSeenNonce(focus.nonce);
+    const target = focus.category ?? (focus.capability ? categoryOf(focus.capability)?.id : undefined);
+    if (target) setSelected(target);
+    setHighlight(focus.capability ?? null);
+  }
+  useEffect(() => {
+    if (!focus) return;
+    const key = focus.capability;
+    const frame = requestAnimationFrame(() => {
+      const row = key ? document.getElementById(`setting-${key}`) : panelRef.current;
+      row?.scrollIntoView?.({ block: key ? "center" : "start", behavior: "smooth" });
+    });
+    const done = setTimeout(() => setHighlight(null), 2500);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(done);
+    };
+    // Only a new search pick moves the view, not a list refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.nonce]);
+
+  const handlers: RowHandlers = { editable, busyKey, onToggle, onRequestAccess, onInstall, onSettingsChange, highlight };
 
   return (
     <div className="@container space-y-5">

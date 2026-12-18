@@ -415,7 +415,9 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
             "they name one ('in my Chrome'), open_app it first, and never type an "
             "address into the address bar. The result says what was done and "
             "carries a fresh outline: read it (or call desktop.observe, no "
-            "approval) before asking for another act. Crawler never types into password "
+            "approval) before asking for another act. In a new message (Messages, "
+            "Mail), the cursor stays in the 'To:' line after a name: press Tab "
+            "before typing the message itself. Crawler never types into password "
             "fields, never acts in password managers, terminals or system "
             "settings, and never enters payment details: ask the owner to do "
             "those steps.",

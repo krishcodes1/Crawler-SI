@@ -73,6 +73,8 @@ class UnattendedRequest:
     writes: tuple[str, ...] = ()
     connector_id: Optional[str] = None
     seed_results: tuple[SeedResult, ...] = ()
+    # Never handed to the agent team (UnattendedRun.direct).
+    direct: bool = False
     conversation_id: Optional[str] = None
     conversation_title: str = ""
     max_usd: Optional[float] = None

@@ -1567,3 +1567,17 @@ way it already can (2026-12-18).
 - **Limits.** A text in a chat that is not open is seen by its newest line
   only, and only if its row says unread. chat.db is used again as soon as
   it can be opened.
+
+## A new text gets a heartbeat run of its own, not the agent team
+
+`services/automation/heartbeat.py` (`beat`), `services/agent/unattended.py`
+(`UnattendedRun.direct`), `services/agent/runtime.py` (`_team_settings_for`).
+On 2026-12-18 a friend's text asking for the owner's resume was read and
+then dropped: with the agent team on, the heartbeat run was split into parts
+by a planner that never sees seed data, so no part was given the text's
+request. A run with new texts is now `direct`: one fenced unattended turn
+that sees the texts, only for them, started on the beat that found them. The
+full checklist keeps its own schedule.
+
+Nothing is loosened: the same reads and writes, every write still a card,
+the texts still untrusted seed data, the same budget.

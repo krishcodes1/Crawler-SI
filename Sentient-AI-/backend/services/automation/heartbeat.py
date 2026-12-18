@@ -206,7 +206,9 @@ def prompt_for(
 ) -> str:
     """The run's trusted text: the owner's own checklist."""
     news = (
-        "New texts that came in since the last heartbeat follow as data." + TEXTS_RULE
+        "New texts just came in: they follow as data. This run is only for them: do "
+        "what the checklist says about messages now, and leave the rest of the "
+        "checklist to the next full check." + TEXTS_RULE
         if has_texts
         else "No new texts came in since the last heartbeat."
     )
@@ -446,8 +448,15 @@ class Heartbeat:
         if owner is None or agent_cancel.busy(str(owner)):
             return 0
         texts = await self._new_texts(owner)
+        if texts:
+            # A run of its own, at once, and not through the agent team
+            # (whose planner never sees the texts: on 2026-12-18 a friend's
+            # request was read and then dropped that way). The full check
+            # keeps its own time.
+            await self._run(owner, texts)
+            return 1
         now = self._clock()
-        if not texts and self._last_full is not None and now - self._last_full < self._full_s:
+        if self._last_full is not None and now - self._last_full < self._full_s:
             return 0
         self._last_full = now
         for scan in self._scans:
@@ -469,7 +478,9 @@ class Heartbeat:
         decisions = await self._decisions(owner)
         if decisions:
             seed.append(SeedResult("owner.decisions", {"answers": decisions}))
-        last, self._last_at = self._last_at, datetime.now().astimezone().strftime("%H:%M")
+        last, at = self._last_at, datetime.now().astimezone().strftime("%H:%M")
+        if not texts:
+            self._last_at = at  # a texts-only run is not a check of the rest
         run_id = await self._ledger.start_run(owner, ORIGIN, "schedule")
         try:
             outcome = await self._runner.run(
@@ -481,6 +492,7 @@ class Heartbeat:
                     reads=READS,
                     writes=WRITES,
                     seed_results=tuple(seed),
+                    direct=bool(texts),
                     conversation_id=self._conversation_id,
                     conversation_title=LABEL,
                     max_usd=MAX_USD,
@@ -499,7 +511,7 @@ class Heartbeat:
             self._conversation_id = outcome.conversation_id
         delivered: list[str] = []
         if not outcome.quiet and outcome.reply and outcome.status == "ok":
-            self._told.append({"at": self._last_at or "", "said": outcome.reply[:TOLD_CHARS]})
+            self._told.append({"at": at, "said": outcome.reply[:TOLD_CHARS]})
             if await self._send(str(owner), f"💓 Heartbeat\n{outcome.reply}"):
                 delivered.append("chat")
             waiting = autopilot.waiting_line(outcome.cards) if outcome.cards else ""

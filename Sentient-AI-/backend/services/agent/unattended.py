@@ -179,7 +179,9 @@ class UnattendedRun:
     "trigger:<id>", "errand:<id>" or "team:<id>") is stamped on every card
     the turn parks. An errand run lists its browser steps (browser.act) among its
     reads. ``searched`` is filled as the turn runs (``note_result``): the
-    links and sites the run's web searches returned."""
+    links and sites the run's web searches returned. ``direct`` keeps the
+    turn away from the agent team: for a run whose seed data says what to do
+    (a new text), since the team's planner never sees seed data."""
 
     label: str
     origin: str
@@ -191,6 +193,7 @@ class UnattendedRun:
     max_rounds: int = 6
     card_ttl_minutes: int = 180
     seed_results: tuple[SeedResult, ...] = ()
+    direct: bool = False
     searched: set[str] = field(default_factory=set, compare=False, repr=False)
 
     @property

@@ -4354,7 +4354,7 @@ class AgentRuntime:
             self._team_settings is None
             or team_member
             or approved_step is not None
-            or (unattended is not None and unattended.errand)
+            or (unattended is not None and (unattended.errand or unattended.direct))
             or (tutor is not None and tutor_hooks.begin_turn(tutor, messages) is not None)
         ):
             return None

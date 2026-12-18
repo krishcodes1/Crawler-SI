@@ -267,6 +267,7 @@ class UnattendedTurnRunner:
                 max_rounds=req.max_rounds,
                 card_ttl_minutes=req.card_ttl_minutes,
                 seed_results=tuple(req.seed_results),
+                direct=req.direct,
             )
             fenced, missing = build_fence(list(ctx.tools), run)
             conversation_id = conversation.id

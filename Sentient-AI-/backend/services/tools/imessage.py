@@ -59,21 +59,48 @@ MAX_SEND_CHARS = 1000
 MAX_TO_CHARS = 80
 MAX_MATCHES = 5
 LOOKUP_TIMEOUT_S = 8.0
-# Read-only and fixed: the names and handles Messages itself lists, so a name
-# becomes the number the card shows. Takes no argument at all.
+# Read-only and fixed: the names and handles of everyone in the owner's
+# conversations, as Messages itself lists them, so a name becomes the number
+# the card shows. Takes no argument at all. A chat lists its participants; an
+# account does not (asking it for every participant is an error at run time,
+# which is what this script did until 2026-12-18). A chat that will not
+# answer is skipped, and a name and its handle are added together or not at
+# all, so the two lists stay in step. When no chat answers at all the script
+# fails with the last error's number, so "nobody by that name" is never said
+# for a lookup that did not work.
+# ponytail: two questions a chat; one bulk question if a long chat list is slow.
 PEOPLE_SCRIPT = """on run
+  set theNames to {}
+  set theHandles to {}
+  set lastError to 0
   tell application "Messages"
-    set theService to 1st account whose service type = iMessage
-    set theNames to name of participants of theService
-    set theHandles to handle of participants of theService
+    repeat with theChat in (get chats)
+      try
+        set chatNames to name of participants of theChat
+        set chatHandles to handle of participants of theChat
+        repeat with i from 1 to count of chatHandles
+          set aName to (item i of chatNames) as text
+          set aHandle to (item i of chatHandles) as text
+          set end of theNames to aName
+          set end of theHandles to aHandle
+        end repeat
+      on error number errorNumber
+        set lastError to errorNumber
+      end try
+    end repeat
   end tell
+  if lastError is not 0 and (count of theNames) = 0 then error "no chat listed its people" number lastError
   set AppleScript's text item delimiters to linefeed
   return ((count of theNames) as text) & linefeed & (theNames as text) & linefeed & (theHandles as text)
 end run"""
 _CONTROL_HINT = (
-    "Crawler needs the owner's OK to control Messages: macOS asks once (the question may be "
-    "waiting on the Mac), or System Settings, Privacy & Security, Automation, Crawler AI, Messages."
+    "Either macOS is waiting for the owner's OK to let Crawler control Messages (the question "
+    "may be on the Mac's screen; or System Settings, Privacy & Security, Automation, Crawler AI, "
+    "Messages), or Messages gave an error."
 )
+# The number AppleScript ends an error with, e.g. "... (-1743)": all that is
+# logged of it, since the sentence before it can name a person.
+_SCRIPT_ERROR_RE = re.compile(rb"\((-?\d+)\)\s*$")
 _KEYS = frozenset({"text", "to"})
 _LINK_RE = re.compile(
     r"https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|co|app|me|ly|gg|xyz|link)\b", re.I
@@ -230,8 +257,9 @@ class IMessageToolkit:
 
     def describe_send(self, params: Mapping[str, Any]) -> Optional[str]:
         bound = params.get(SEND_KEY)
-        to = bound.get("to") if isinstance(bound, Mapping) else None
-        text = params.get("text")
+        if not isinstance(bound, Mapping):
+            return None
+        to, text = bound.get("to"), params.get("text")
         if not isinstance(to, str) or not isinstance(text, str):
             return None
         name = bound.get("name")
@@ -247,7 +275,7 @@ class IMessageToolkit:
             return _refused("In a text autopilot run the only text is imessage.reply.", "autopilot_run")
         bound = params.get(SEND_KEY)
         to = bound.get("to") if isinstance(bound, Mapping) else None
-        if not isinstance(to, str) or normalize_handle(to) != to:
+        if not isinstance(bound, Mapping) or not isinstance(to, str) or normalize_handle(to) != to:
             return _refused("This text has no recipient of Crawler's own lookup.", "recipient")
         text, err = clean_send_text(params.get("text"))
         if err or text is None:
@@ -397,7 +425,7 @@ async def people() -> Optional[list[tuple[str, str]]]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        out, _err = await asyncio.wait_for(proc.communicate(), timeout=LOOKUP_TIMEOUT_S)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=LOOKUP_TIMEOUT_S)
     except (OSError, asyncio.TimeoutError) as exc:
         if proc is not None and proc.returncode is None:
             proc.kill()
@@ -406,7 +434,13 @@ async def people() -> Optional[list[tuple[str, str]]]:
     lines = (out or b"").decode("utf-8", "replace").rstrip("\n").split("\n")
     count = int(lines[0]) if lines[0].isdigit() else -1
     if proc.returncode != 0 or count < 0 or len(lines) != 1 + 2 * count:
-        logger.warning("imessage_lookup_failed", returncode=proc.returncode, lines=len(lines))
+        code = _SCRIPT_ERROR_RE.search(err or b"")
+        logger.warning(
+            "imessage_lookup_failed",
+            returncode=proc.returncode,
+            lines=len(lines),
+            script_error=int(code.group(1)) if code else None,
+        )
         return None
     return list(zip(lines[1 : 1 + count], lines[1 + count :], strict=True))
 

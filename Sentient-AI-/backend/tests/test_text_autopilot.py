@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
+import structlog
 
 from core.config import settings
 from services.agent import cancel
@@ -694,11 +695,18 @@ async def test_people_reads_messages_own_list_or_nothing(monkeypatch):
             return out["code"]
 
         async def communicate(self):
-            return out["bytes"], b""
+            return out["bytes"], out.get("err", b"")
 
     async def spawn(*argv, **kwargs):
         assert argv == (reply_tool.OSASCRIPT, "-e", reply_tool.PEOPLE_SCRIPT)
         return Proc()
+
+    # A chat lists its people; asking the account for every participant is an
+    # error at run time (three failed lookups on 2026-12-18).
+    assert "participants of theChat" in reply_tool.PEOPLE_SCRIPT
+    # No chat answering is a failed lookup (an error with its number), never an empty list.
+    assert "error \"no chat listed its people\" number lastError" in reply_tool.PEOPLE_SCRIPT
+    assert "participants of theService" not in reply_tool.PEOPLE_SCRIPT
 
     monkeypatch.setattr(reply_tool.asyncio, "create_subprocess_exec", spawn)
     assert await reply_tool.people() == [("Eddy", "+17325550156"), ("Rafi", "rafi@example.com")]
@@ -708,6 +716,12 @@ async def test_people_reads_messages_own_list_or_nothing(monkeypatch):
     assert await reply_tool.people() is None
     out.update(bytes=b"", code=1)  # macOS has not let Crawler control Messages
     assert await reply_tool.people() is None
+    # Only the error's number is logged: the sentence before it can name a person.
+    out["err"] = "execution error: Messages got an error: Can\u2019t get name of Rafi. (-1728)\n".encode()
+    with structlog.testing.capture_logs() as logs:
+        assert await reply_tool.people() is None
+    assert [(e["event"], e["script_error"]) for e in logs] == [("imessage_lookup_failed", -1728)]
+    assert "Rafi" not in str(logs)
 
 
 @pytest.mark.asyncio

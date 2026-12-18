@@ -24,6 +24,9 @@ export function canHash(): boolean {
 
 /** The file's SHA-256 as 64 lowercase hex characters (the form the backend and VirusTotal use). */
 export async function sha256Hex(file: Blob): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  // A view of the bytes, not the buffer itself: Web Crypto takes either, and Node's Web Crypto
+  // (the unit tests) refuses a buffer made in another realm, which is what jsdom's Blob hands back.
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }

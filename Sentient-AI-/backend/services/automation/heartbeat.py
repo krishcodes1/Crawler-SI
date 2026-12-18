@@ -99,6 +99,7 @@ WRITES = (
     "google_workspace.create_event",
     "google_workspace.respond_to_invite",
     "reminders.create",
+    "imessage.send",
 )
 # How many of the last reports go with each run, so it does not repeat them.
 TOLD_KEPT = 8

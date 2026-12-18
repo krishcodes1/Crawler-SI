@@ -37,6 +37,7 @@ from services.agent.tool_registry import (
 from services.agent.unattended import AUTOPILOT_ORIGIN_PREFIX, UnattendedRun
 from services.imessage import autopilot, chatdb
 from services.imessage.poller import ACCESS, IMessagePoller
+from services.notifications import cards as approval_cards
 from services.tools import imessage as reply_tool
 from tests.conftest import make_user, use_provider
 from tests.test_browser_act_card import gate as _gate
@@ -587,6 +588,126 @@ async def test_reply_refuses_any_other_recipient_and_everything_outside_a_run(ha
         "reply", {"text": "hi", "_reply": {"to": FRIEND, "trigger_id": "t"}}, U1, approved=True
     )
     assert gone["rule"] == "trigger_inactive" and harness.sent.argv == []
+
+
+# ── imessage.send ────────────────────────────────────────────────────────
+
+PEOPLE = [
+    ("eddy", "+17325550156"),
+    ("eddy", "eddy@example.com"),
+    ("Eddy Smith", FRIEND),
+    ("Rafi", "rafi@example.com"),
+    (STRANGER, STRANGER),  # someone with no contact card: listed by the number alone
+]
+
+
+@pytest.mark.asyncio
+async def test_send_texts_who_messages_says_the_name_is_behind_one_card(harness, monkeypatch):
+    listed: dict[str, Any] = {"people": PEOPLE}
+
+    async def people():
+        return listed["people"]
+
+    monkeypatch.setattr(reply_tool, "people", people)
+    kit = reply_tool.IMessageToolkit()
+    # A name that is nobody, or more than one person, gets no card.
+    assert (await kit.precheck_send({"to": "zed", "text": "hi"}, U1))["rule"] == "unknown_recipient"
+    several = await kit.precheck_send({"to": "ed", "text": "hi"}, U1)
+    assert several["rule"] == "ambiguous_recipient" and "ends 0156" in several["error"]
+    given = {"to": "eddy", "text": "hi", "_send": {"to": STRANGER}}
+    assert (await kit.precheck_send(given, U1))["rule"] == "recipient"
+    assert await kit.precheck_send({"to": "eddy", "text": " "}, U1) is not None
+    assert await kit.precheck_send({"to": "eddy", "text": "x" * 1001}, U1) is not None
+
+    # The card: the number Messages lists for that name, not the model's word.
+    call = {"to": "eddy", "text": "see you at 6 - crawler SI"}
+    assert await kit.precheck_send(call, U1) is None
+    card = kit.bind_send(call, U1)
+    assert card == {**call, "_send": {"to": "+17325550156", "name": "eddy"}}
+    assert kit.describe_send(card) == 'Text eddy (+1 (732) 555-0156): "see you at 6 - crawler SI"'
+    face = approval_cards.card_face("imessage.send", card, kit.describe_send(card))
+    assert face == {
+        "category": "Text message", "label": "To", "value": "eddy", "sub": "+1 (732) 555-0156"
+    }
+    assert approval_cards.card_arguments("imessage.send", card) == call
+
+    # Sent only once allowed, to the card's number, as argv of the fixed script.
+    assert (await kit.execute("send", card, U1, approved=False))["rule"] == "not_approved"
+    assert (await kit.execute("send", call, U1, approved=True))["rule"] == "recipient"
+    assert harness.sent.argv == []
+    done = await kit.execute("send", card, U1, approved=True)
+    assert done["ok"] and done["to"] == "+17325550156"
+    assert harness.sent.argv == [
+        (reply_tool.OSASCRIPT, "-e", reply_tool.SCRIPT, "--", "+17325550156", call["text"])
+    ]
+
+    # A number is taken as given (its name, if Messages has one); a name needs the lookup.
+    assert await kit.precheck_send({"to": "(555) 123-4567", "text": "hi"}, U1) is None
+    known = kit.bind_send({"to": "(555) 123-4567", "text": "hi"}, U1)
+    assert known == {"to": "Eddy Smith", "text": "hi", "_send": {"to": FRIEND, "name": "Eddy Smith"}}
+    listed["people"] = None
+    assert await kit.precheck_send({"to": STRANGER, "text": "hi"}, U1) is None
+    unknown = kit.bind_send({"to": STRANGER, "text": "hi"}, U1)
+    assert unknown["_send"] == {"to": STRANGER, "name": ""}
+    assert approval_cards.card_face("imessage.send", unknown, "")["sub"] == "Not a name in your Messages"
+    assert (await kit.precheck_send({"to": "eddy", "text": "hi"}, U1))["rule"] == "lookup_failed"
+    # A card whose lookup never ran has no recipient, so it sends nothing.
+    assert kit.bind_send({"to": "eddy", "text": "hi"}, U1) == {"to": "eddy", "text": "hi"}
+
+    # Stop, and a text autopilot run, send nothing.
+    cancel.request_cancel(U1)
+    assert (await kit.execute("send", card, U1, approved=True))["rule"] == "cancelled"
+    cancel.clear(U1)
+    token = autopilot.TARGET.set(autopilot.Report(str(uuid.uuid4()), U1, FRIEND, True))
+    try:
+        assert (await kit.precheck_send(call, U1))["rule"] == "autopilot_run"
+        assert (await kit.execute("send", card, U1, approved=True))["rule"] == "autopilot_run"
+    finally:
+        autopilot.TARGET.reset(token)
+    assert len(harness.sent.argv) == 1
+
+
+@pytest.mark.asyncio
+async def test_send_goes_through_the_executors_card_path(harness, monkeypatch):
+    async def people():
+        return PEOPLE
+
+    monkeypatch.setattr(reply_tool, "people", people)
+    executor = ConnectorToolExecutor(session_factory=None, capability_gate=_gate(*CAPS))
+    refused = await executor.precheck_approval("imessage.send", {"to": "zed", "text": "hi"}, U1)
+    assert refused.rule == "unknown_recipient" and refused.policy == reply_tool.IMESSAGE_RULE_POLICY
+    call = {"to": "rafi", "text": "happy birthday!"}
+    assert await executor.precheck_approval("imessage.send", call, U1) is None
+    card = executor.approval_arguments("imessage.send", call, U1)
+    assert card["_send"] == {"to": "rafi@example.com", "name": "Rafi"} and card["to"] == "Rafi"
+    sentence = executor.describe_approval("imessage.send", card, U1)
+    assert sentence == 'Text Rafi (rafi@example.com): "happy birthday!"'
+
+
+@pytest.mark.asyncio
+async def test_people_reads_messages_own_list_or_nothing(monkeypatch):
+    out = {"bytes": b"2\nEddy\nRafi\n+17325550156\nrafi@example.com\n", "code": 0}
+
+    class Proc:
+        @property
+        def returncode(self):
+            return out["code"]
+
+        async def communicate(self):
+            return out["bytes"], b""
+
+    async def spawn(*argv, **kwargs):
+        assert argv == (reply_tool.OSASCRIPT, "-e", reply_tool.PEOPLE_SCRIPT)
+        return Proc()
+
+    monkeypatch.setattr(reply_tool.asyncio, "create_subprocess_exec", spawn)
+    assert await reply_tool.people() == [("Eddy", "+17325550156"), ("Rafi", "rafi@example.com")]
+    out["bytes"] = b"0\n\n"
+    assert await reply_tool.people() == []
+    out["bytes"] = b"2\nEddy\n+17325550156\n"  # does not add up
+    assert await reply_tool.people() is None
+    out.update(bytes=b"", code=1)  # macOS has not let Crawler control Messages
+    assert await reply_tool.people() is None
 
 
 @pytest.mark.asyncio

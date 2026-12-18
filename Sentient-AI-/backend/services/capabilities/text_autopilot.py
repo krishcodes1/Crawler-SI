@@ -64,9 +64,10 @@ CAPABILITY = Capability(
         "does your task for it, like booking a restaurant table, then texts them back. It only "
         "books without asking where you turned that on, and never pays. With 'Ask me about "
         "every text' on Automations, any one-on-one text gets read, and Crawler gets what they "
-        "asked for ready (like your resume from Documents) and asks you before sending anything."
+        "asked for ready (like your resume from Documents) and asks you before sending anything. "
+        "You can also ask Crawler to text someone: one request shows who and what before it goes."
     ),
-    tools=("imessage.reply", "documents.find"),
+    tools=("imessage.reply", "imessage.send", "documents.find"),
     default_enabled=False,
     risk="high",
     when_denied=(

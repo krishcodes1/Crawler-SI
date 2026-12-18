@@ -415,9 +415,11 @@ CONNECTOR_CATALOG: dict[str, list[ToolSpec]] = {
             "they name one ('in my Chrome'), open_app it first, and never type an "
             "address into the address bar. The result says what was done and "
             "carries a fresh outline: read it (or call desktop.observe, no "
-            "approval) before asking for another act. In a new message (Messages, "
-            "Mail), the cursor stays in the 'To:' line after a name: press Tab "
-            "before typing the message itself. Crawler never types into password "
+            "approval) before asking for another act. To text someone use "
+            "imessage.send when it is offered (one approval), not the Messages "
+            "window. In a new message (Messages, Mail), the cursor stays in the "
+            "'To:' line after a name: press Tab before typing the message itself. "
+            "Crawler never types into password "
             "fields, never acts in password managers, terminals or system "
             "settings, and never enters payment details: ask the owner to do "
             "those steps.",
@@ -1940,6 +1942,26 @@ CONNECTOR_CATALOG["imessage"] = [
         ),
         always_confirm=True,
     ),
+    # A text the owner asked for: one card that shows who (looked up in
+    # Messages by Crawler, never the model's word) and what.
+    ToolSpec(
+        "send",
+        "Text someone from the owner's Messages when the owner asked for it: one approval "
+        "card shows who and what, then it is sent. Use this, not desktop.act, to send a "
+        "text. 'to' is a name as Messages shows it, a phone number or an email address; a "
+        "name that matches nobody or several people is refused, then ask the owner. Not in "
+        "a text autopilot run.",
+        ActionCategory.WRITE,
+        _schema(
+            to={
+                "type": "string",
+                "description": "A name as Messages shows it, a phone number or an email address",
+                "required": True,
+            },
+            text={"type": "string", "description": "The text (max 1000 chars)", "required": True},
+        ),
+        always_confirm=True,
+    ),
 ]
 BUILTIN_CONNECTOR_TYPES = (*BUILTIN_CONNECTOR_TYPES, "imessage")
 _BUILTIN_STANCE["imessage"] = "user_confirm"
@@ -3453,7 +3475,7 @@ class ConnectorToolExecutor:
                 lambda a, p, uid, ok: self._imessage.execute(a, p, uid, approved=ok),
                 frozenset({write}),
                 confirm=frozenset({write}),
-                confirm_note="texts someone back",
+                confirm_note="texts someone",
             ),
         }
         # Returns the owner's capability report by key. Unwired, the
@@ -3636,6 +3658,8 @@ class ConnectorToolExecutor:
             return self._triggers.describe(key[1], params, user_id)
         if key == ("imessage", "reply"):
             return self._imessage.describe(params, user_id)
+        if key == ("imessage", "send"):
+            return self._imessage.describe_send(params)
 
         # top10:permission_tiers
 
@@ -3685,6 +3709,9 @@ class ConnectorToolExecutor:
         if key == ("imessage", "reply"):
             # The recipient and trigger, from the run (never the model).
             return self._imessage.bind(_without_confirmation(arguments), user_id)
+        if key == ("imessage", "send"):
+            # Who Messages says it is, from the precheck's lookup.
+            return self._imessage.bind_send(_without_confirmation(arguments), user_id)
         # top10:secret_pii_redaction
 
         # top10:file_extraction
@@ -3908,6 +3935,8 @@ class ConnectorToolExecutor:
             return PrecheckRefusal(
                 reason=str(refusal["error"]), policy=IMESSAGE_RULE_POLICY, result=refusal, rule=str(refusal["rule"])
             )
+        if key == ("imessage", "send"):
+            return self._precheck_text(params, user_id)
 
         # top10:permission_tiers
 
@@ -3963,6 +3992,18 @@ class ConnectorToolExecutor:
         if result is None:
             return None
         return _file_reputation_refusal(result)
+
+    async def _precheck_text(
+        self, params: dict[str, Any], user_id: str
+    ) -> Optional[PrecheckRefusal]:
+        """imessage.send before its card: the text, and who the name is in
+        Messages (read-only), filed under imessage_rule."""
+        refusal = await self._imessage.precheck_send(params, user_id)
+        if refusal is None:
+            return None
+        return PrecheckRefusal(
+            reason=str(refusal["error"]), policy=IMESSAGE_RULE_POLICY, result=refusal, rule=str(refusal["rule"])
+        )
 
     async def _precheck_shortcut(self, params: dict[str, Any]) -> Optional[PrecheckRefusal]:
         """The shortcuts toolkit's checks before a run's card (it lists the

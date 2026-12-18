@@ -506,6 +506,20 @@ def card_face(tool_name: str, arguments: Mapping[str, Any], reason: str) -> dict
                 face.update(value=step + rest, sub=where)
             elif ending:
                 face.update(value=ending.group(1), sub=ending.group(2))
+        elif family == "imessage" and action == "send":
+            # Who Messages says it is (the toolkit's lookup), never the model's word.
+            bound = args.get("_send")
+            bound = bound if isinstance(bound, Mapping) else {}
+            number, name = _one(bound.get("to")), _one(bound.get("name"))
+            if number:
+                us = re.fullmatch(r"\+1(\d{3})(\d{3})(\d{4})", number)
+                number = f"+1 ({us[1]}) {us[2]}-{us[3]}" if us else number
+                face.update(
+                    category="Text message",
+                    label="To",
+                    value=name or number,
+                    sub=number if name else "Not a name in your Messages",
+                )
         elif action in ("send_email", "send_mail", "create_draft"):
             face["category"] = "Email"
             to = args.get("to")
@@ -558,7 +572,9 @@ def card_arguments(tool_name: Any, arguments: Any) -> dict[str, Any]:
     model can never set them. Nothing the owner approves is hidden."""
     if not isinstance(arguments, dict):
         return {}
-    if tool_name not in {"desktop.act", "security.upload_to_virustotal", "memory.remember"}:
+    if tool_name not in {
+        "desktop.act", "security.upload_to_virustotal", "memory.remember", "imessage.send"
+    }:
         return arguments
     return {k: v for k, v in arguments.items() if not str(k).startswith("_")}
 

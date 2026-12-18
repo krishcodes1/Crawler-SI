@@ -338,6 +338,7 @@ _RESERVED_KEY_TOOLS = frozenset(
         "security.upload_to_virustotal",
         "memory.remember",
         "imessage.reply",
+        "imessage.send",
     }
 )
 

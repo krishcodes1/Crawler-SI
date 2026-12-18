@@ -1760,3 +1760,31 @@ typed after the recipient's name, twice, and reported as typed into
   into a different one.
 - Only that certain case changes anything. Focus that cannot be read is
   handled as before (password-field and unreadable-focus refusals stay).
+
+## A text the owner asked for: one card, and the recipient is never the model's word
+
+`imessage.send` (`backend/services/tools/imessage.py`). Before it, texting
+someone meant driving the Messages window: five cards (compose, To, the
+name, the message, Enter), and on 2026-12-18 the message was typed into
+"To:". Now one card shows who and what, and the text goes out through the
+same fixed AppleScript `imessage.reply` uses (recipient and text as `argv`,
+never part of the script).
+
+- **Who is on the card.** A name ("Eddy") is looked up in what Messages
+  itself lists, by a second fixed, read-only script that takes no argument.
+  The card stores that number under `_send`, a key the model cannot set (a
+  call that brings its own is refused), and the approved call texts that
+  number and nothing else. The card shows the name Messages has for it, or
+  "Not a name in your Messages" for a bare number.
+- **No guessing.** A name that matches nobody, or more than one person, gets
+  no card: the model is told to ask the owner. Nothing is sent to a best guess.
+- **Always a card.** `always_confirm`: no weekly grant, no low-risk rule and
+  no unattended run sends a text unasked. The heartbeat may propose one
+  (its card waits for the owner). A text autopilot run cannot use it at all:
+  there the only text is `imessage.reply`, back to the person who texted.
+- **What is sent is what was shown.** Hidden characters are stripped before
+  the card, the text is capped at 1,000 characters, and Stop cancels it.
+- **Switch.** Offered only with "Text autopilot" on (high risk, off by
+  default). macOS asks the owner once whether Crawler may control Messages.
+- **Limit.** iMessage only; whether a text was delivered shows in Messages,
+  not in Crawler's answer.

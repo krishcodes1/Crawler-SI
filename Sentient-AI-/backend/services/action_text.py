@@ -2168,6 +2168,11 @@ _TOOLS: dict[str, _Entry] = {
         lambda a: f'Text back: "{a.text("text")}"' if a.text("text") else "Text back the person who texted you",
         labels={"text": "Text", "to": "To"},
     ),
+    "imessage.send": _Entry(
+        "text someone",
+        lambda a: f'Text {a.text("to")}: "{a.text("text")}"' if a.text("to") and a.text("text") else "Send a text",
+        labels={"text": "Message", "to": "To"},
+    ),
     # Security wave (security10): the safety checks' own actions (S3, S10).
     # An upload card's sentence comes from the file reputation toolkit's
     # describer (it names the file and what VirusTotal does with it).

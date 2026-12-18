@@ -160,6 +160,7 @@ _LENGTH_ONLY_ARGUMENTS: dict[tuple[str, str], frozenset[str]] = {
     ("security", "upload_to_virustotal"): frozenset({"_upload"}),
     # Text autopilot: a text back and its recipient (the log keeps lengths).
     ("imessage", "reply"): frozenset({"text", "to", "_reply"}),
+    ("imessage", "send"): frozenset({"text", "to", "_send"}),
 
 }
 

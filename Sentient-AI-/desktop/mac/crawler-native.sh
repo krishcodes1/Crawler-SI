@@ -192,6 +192,7 @@ cmd_start() {
     FRONTEND_DIST="$CRAWLER_STACK/frontend-dist" FREEFALL_MCP=1 \
       HEARTBEAT_SECONDS="${HEARTBEAT_SECONDS:-30}" HEARTBEAT_FULL_SECONDS="${HEARTBEAT_FULL_SECONDS:-120}" \
       HEARTBEAT_DAY_CAP_CENTS="${HEARTBEAT_DAY_CAP_CENTS:-2000}" \
+      HEARTBEAT_RUNS_PER_DAY="${HEARTBEAT_RUNS_PER_DAY:-1000}" \
       nohup "$VENV/bin/uvicorn" main:app --host 127.0.0.1 --port "$PORT" \
       >>"$LOGS/backend.log" 2>&1 </dev/null &
     echo $! >"$RUN/backend.pid"

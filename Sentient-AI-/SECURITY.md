@@ -1214,9 +1214,13 @@ card, never in unattended runs, and a site marked Blocked is refused before
 the card. The start URL must be a public http(s) address. Only that program
 runs, without a shell, with options written `--name=value`, `--headless` (a
 separate browser, never the owner's signed-in Chrome), in an empty temporary
-folder and with an environment holding only PATH, HOME, user and locale:
-Crawler's database URL, encryption key and provider keys never reach its
-agent. Crawler never runs the client it writes; the model reads the
+folder and with an environment holding only PATH (Crawler's own, then the
+usual folders for Node, which the program's browser tooling needs), HOME,
+user and locale: Crawler's database URL, encryption key and provider keys
+never reach its agent. Its agent asks its model through the owner's own
+Claude Code sign-in; when that has lapsed nothing is looked up and the
+answer says how to sign in again. Crawler never runs the client it writes;
+the model reads the
 endpoints its notes name with `web.fetch_page` (which reads
 `application/json`), under the SSRF check, pinning, site rules and untrusted
 fence of any page. It does not get past bot checks, CAPTCHAs or sign-in
@@ -1423,8 +1427,10 @@ Mac app's start script sets 30 for the demo, with a full check every
   happen only through an errand, whose one purchase card the owner approves.
 - Each full check also runs the calendar errand finder's scan (only while
   "calendar_errands" is on; one scan at a time), so a "buy ..." note becomes
-  an errand within minutes. A run has no history: the last 8 reports go
-  with it as untrusted seed data so it does not repeat them.
+  an errand within minutes. A run has no history: the last 30 reports (kept
+  for a day, across restarts) go with it as untrusted seed data so it does
+  not repeat them; something that has merely not been dealt with yet (an
+  email still unread) is not news.
 - Without news, the model runs at most every `HEARTBEAT_FULL_SECONDS`; never
   two at once, never while the owner has a turn in flight, only while
   "Scheduled tasks" is on, at most $0.50 a run, recorded in the automation
@@ -1432,7 +1438,16 @@ Mac app's start script sets 30 for the demo, with a full check every
   `HEARTBEAT_DAY_CAP_CENTS`, default $3 a rolling day ($20 in the Mac app's
   start script, the owner's choice on 2026-12-17: a full check costs about
   5 cents, so $3 lasted two hours of 2-minute checks), and
-  `HEARTBEAT_RUNS_PER_DAY`), so it never uses up the scheduled tasks'.
+  `HEARTBEAT_RUNS_PER_DAY`, default 400 (1000 in the Mac app's start script:
+  a check every 2 minutes is about 650 a day)), so it never uses up the
+  scheduled tasks'.
+- A run that its deadline cuts off is still counted. When the agent team was
+  still running it, the ledger takes what the team's own limit had counted so
+  far (`TurnUsage.spent_usd`): a team names the turn's model only when it
+  ends, and tokens with no model are priced at the highest listed rates (on
+  2026-12-18 a run whose tokens come to about $1.20 on the chat model went
+  down as $9.02 that way). A run the team had handed back to the direct
+  loop has a model and is priced on it.
 - A run with nothing to say answers HEARTBEAT_OK and is delivered nowhere.
   Otherwise the answer goes to the owner's own linked chats, and the Mac shows
   a notification whose text is fixed by Crawler (never from the model).
@@ -1771,7 +1786,14 @@ same fixed AppleScript `imessage.reply` uses (recipient and text as `argv`,
 never part of the script).
 
 - **Who is on the card.** A name ("Eddy") is looked up in what Messages
-  itself lists, by a second fixed, read-only script that takes no argument.
+  itself lists, by a second fixed, read-only script that takes no argument:
+  the people in the owner's conversations. (Until 2026-12-18 it asked the
+  iMessage account for every participant, which Messages answers with an
+  error: three lookups failed that day and the texts went out through the
+  Messages window instead, two cards each. A chat lists its participants, so
+  the script asks each chat, and a failed lookup now logs the error's number,
+  never its sentence, which can name a person. When no chat answers, the
+  lookup fails rather than saying nobody has that name.)
   The card stores that number under `_send`, a key the model cannot set (a
   call that brings its own is refused), and the approved call texts that
   number and nothing else. The card shows the name Messages has for it, or
@@ -1787,4 +1809,6 @@ never part of the script).
 - **Switch.** Offered only with "Text autopilot" on (high risk, off by
   default). macOS asks the owner once whether Crawler may control Messages.
 - **Limit.** iMessage only; whether a text was delivered shows in Messages,
-  not in Crawler's answer.
+  not in Crawler's answer. As of 2026-12-18 the lookup script compiles against
+  Messages' dictionary and its parsing is unit-tested, but neither it nor the
+  send has run against the real Messages on a Mac yet.

@@ -478,6 +478,37 @@ use [Tailscale](https://tailscale.com/) or an SSH tunnel (for example
 Crawler doesn't open a tunnel of its own. (`docker-compose.prod.yml`
 publishes port 3000 on every interface; keep that behind your own firewall.)
 
+### On the Mac app: Crawler checks on its own
+
+The Mac app also runs an always-on check, apart from scheduled tasks. Every
+`HEARTBEAT_SECONDS` (30 in the Mac app's start script; 0 or unset turns it
+off) it looks for new one-on-one texts without asking the AI model. A new
+text, or a full check due every `HEARTBEAT_FULL_SECONDS` (120 there), starts
+one run that follows your own checklist (`HEARTBEAT.md` in
+`~/Library/Application Support/Crawler AI/`): it reads your mail, calendar
+and file names and only proposes. An email it would send is an approval
+card, and a run with nothing to report says nothing. It needs the
+**Scheduled tasks** switch and has a budget of its own
+(`HEARTBEAT_DAY_CAP_CENTS`, `HEARTBEAT_RUNS_PER_DAY`).
+
+Also on the Mac app, each behind its own switch and approval cards:
+
+- **Texts**: with **Ask me about every text** (Automations), a friend's text
+  is asked about once ("Sam wants your resume: send it?"). With **Text
+  autopilot** on, "text Sam I'm running late" is one card, and the number
+  it goes to comes from Messages, never from the AI model.
+- **Use my browser**: Crawler works in your own signed-in browser when a
+  site needs your sign-in.
+- **Find a site's API** (off by default): when a site's pages read empty,
+  [reverse-api-engineer](https://github.com/kalil0321/reverse-api-engineer)
+  finds the JSON API its pages call. It needs that tool installed
+  (`uv tool install reverse-api-engineer`), Node on the Mac, and the `claude`
+  command signed in.
+- **Freefall**: an MCP connector can reach a
+  [Freefall](https://github.com/walidboulanouar/freefall) server on this Mac.
+
+How each one is fenced in is in [SECURITY.md](SECURITY.md).
+
 ## Integrations
 
 Each user connects their own accounts on the **Connectors** page. A card

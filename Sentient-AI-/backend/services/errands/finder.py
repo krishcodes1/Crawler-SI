@@ -350,6 +350,7 @@ class CalendarErrandFinder:
         self._alias: dict[str, uuid.UUID] = {}
         self._spent: Optional[tuple[date, float]] = None
         self._told_denied = False
+        self._scan_lock = asyncio.Lock()
         self._loop = SweepLoop(
             name="calendar_errand", interval_seconds=tick_seconds, sweep=self._tick, enabled=enabled
         )
@@ -375,7 +376,13 @@ class CalendarErrandFinder:
 
     async def scan_once(self) -> int:
         """Read the calendars, plan what the notes ask for, cancel what they
-        no longer ask for. Returns how many errands were planned."""
+        no longer ask for. Returns how many errands were planned. One scan at
+        a time: the heartbeat (services/automation/heartbeat.py) calls this
+        too."""
+        async with self._scan_lock:
+            return await self._scan()
+
+    async def _scan(self) -> int:
         owner = await self._owner()
         if owner is None:
             return 0

@@ -1414,10 +1414,17 @@ Mac app's start script sets 30 for the demo, with a full check every
   the first time, mode 0600, at most 6000 characters). New one-on-one texts
   reach the model only as untrusted seed data, never in the prompt; texts an
   active iMessage trigger takes are left to it.
-- Reads only: Gmail list/read/search, calendar events, file names
-  (`documents.find`), web search. Its one write, Gmail `send_email`, is
-  always an approval card. No browser, desktop, memory, schedule or tool
-  changes (the unattended fence, as for every scheduled task).
+- Reads (`heartbeat.READS`): Gmail, Google Calendar and Drive search, Canvas
+  deadlines/announcements/grades, GitHub notifications/PRs/checks, file
+  names (`documents.find`), web search and pages, reminders. Its writes
+  (Gmail send/reply/draft, a calendar event or invite answer, a reminder)
+  are always approval cards. No browser, desktop, memory, schedule or tool
+  changes (the unattended fence, as for every scheduled task); purchases
+  happen only through an errand, whose one purchase card the owner approves.
+- Each full check also runs the calendar errand finder's scan (only while
+  "calendar_errands" is on; one scan at a time), so a "buy ..." note becomes
+  an errand within minutes. A run has no history: the last 8 reports go
+  with it as untrusted seed data so it does not repeat them.
 - Without news, the model runs at most every `HEARTBEAT_FULL_SECONDS`; never
   two at once, never while the owner has a turn in flight, only while
   "Scheduled tasks" is on, at most $0.50 a run, recorded in the automation

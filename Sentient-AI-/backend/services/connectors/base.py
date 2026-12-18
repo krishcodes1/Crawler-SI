@@ -391,6 +391,41 @@ def _vendor_error_code(
     return None
 
 
+# Google's reasons for "this API is turned off in the app's Cloud project":
+# no permission the owner grants fixes it, only turning the API on.
+API_OFF_REASONS = frozenset({"SERVICE_DISABLED", "accessNotConfigured"})
+
+
+def _error_reason(response: httpx.Response, secrets: tuple[str, ...] = ()) -> Optional[str]:
+    """Google's machine-readable reason (``error.details[].reason``, else
+    ``error.errors[0].reason``), checked like a vendor code; else None."""
+    try:
+        body = response.json()
+    except (ValueError, UnicodeDecodeError, httpx.ResponseNotRead):
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return None
+    details = error.get("details")
+    candidates = (
+        [d.get("reason") for d in details if isinstance(d, dict)]
+        if isinstance(details, list)
+        else []
+    )
+    errors = error.get("errors")
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        candidates.append(errors[0].get("reason"))
+    for candidate in candidates:
+        if (
+            isinstance(candidate, str)
+            and _VENDOR_CODE_RE.fullmatch(candidate)
+            and not looks_like_credential(candidate)
+            and not _overlaps_secret(candidate, secrets)
+        ):
+            return candidate
+    return None
+
+
 def parse_retry_after(value: Optional[str], *, now: Optional[float] = None) -> Optional[float]:
     """Seconds to wait from a ``Retry-After`` header, or ``None``.
 
@@ -479,7 +514,18 @@ def http_error_for(
         after = f" Retry after {math.ceil(wait)} s." if wait is not None else ""
         return RateLimitExceededError(f"{head}: rate limited by the provider.{after}", **fields)
     if status == 403:
-        return AuthenticationError(f"{head}: {_STATUS_HINTS[403]}.", **fields)
+        reason = _error_reason(response, secrets)
+        if reason in API_OFF_REASONS:
+            error = AuthenticationError(
+                f"{head}: this API is turned off in the Google Cloud project {name} signs in "
+                "with. Nothing the user grants in Crawler fixes it: they turn the API on in "
+                "Google Cloud Console (APIs & Services, Library), then try again.",
+                **fields,
+            )
+            error.api_off = True
+            return error
+        tail = f" Reason: {reason}." if reason else ""
+        return AuthenticationError(f"{head}: {_STATUS_HINTS[403]}.{tail}", **fields)
     if status in _STATUS_HINTS:
         return ConnectorError(f"{head}: {_STATUS_HINTS[status]}.", **fields)
     if status >= 500:

@@ -12,10 +12,17 @@ is new: one-on-one texts since the last beat (Messages' chat.db, read-only;
 texts an iMessage trigger already takes are left to it). News, or a full
 check due every ``HEARTBEAT_FULL_SECONDS``, starts one unattended run: its
 trusted prompt is HEARTBEAT.md, the new texts are untrusted seed data, it
-reads (mail, calendar, file names, web search) and only proposes: its one
-write, a Gmail send, is always an approval card. A run with nothing to say
-answers HEARTBEAT_OK and leaves no trace; otherwise its answer goes to the
-owner's linked chats and the Mac shows a notification.
+reads (mail, calendar, Canvas, GitHub, file names, web search) and only
+proposes: its one write, a Gmail send, is always an approval card. A run with
+nothing to say answers HEARTBEAT_OK and leaves no trace; otherwise its answer
+goes to the owner's linked chats and the Mac shows a notification. A run has
+no history, so what the last runs told the owner goes with it as seed data,
+and it is told not to say it again.
+
+Each full check first runs the ``scans`` main.py hands it (the calendar
+errand finder: a "buy ..." note becomes an errand, whose run ends in one
+purchase card), so purchases planned in the calendar start within minutes
+instead of the next day.
 
 Never two runs at once, never while the owner has a turn in flight, only
 while "Scheduled tasks" is on, recorded in the automation ledger and paid
@@ -26,8 +33,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 import structlog
 from sqlalchemy import select
@@ -52,11 +61,37 @@ READS = (
     "google_workspace.get_messages",
     "google_workspace.search_emails",
     "google_workspace.get_message",
+    "google_workspace.get_thread",
+    "google_workspace.get_attachment_text",
     "google_workspace.get_events",
+    "google_workspace.check_availability",
+    "google_workspace.search_files",
+    "canvas.get_upcoming",
+    "canvas.get_assignments",
+    "canvas.get_calendar_events",
+    "canvas.get_announcements",
+    "canvas.get_recent_grades",
+    "github.list_notifications",
+    "github.list_prs",
+    "github.get_pr_checks",
+    "github.list_runs",
     "documents.find",
     "web.search",
+    "web.fetch_page",
+    "reminders.list",
 )
-WRITES = ("google_workspace.send_email",)
+# Every one of these is a card for the owner's OK (the unattended fence).
+WRITES = (
+    "google_workspace.send_email",
+    "google_workspace.reply",
+    "google_workspace.create_draft",
+    "google_workspace.create_event",
+    "google_workspace.respond_to_invite",
+    "reminders.create",
+)
+# How many of the last reports go with each run, so it does not repeat them.
+TOLD_KEPT = 8
+TOLD_CHARS = 600
 
 TEMPLATE = """\
 # Crawler heartbeat
@@ -65,19 +100,41 @@ Crawler reads this file on every heartbeat and checks each item below on its
 own, without being asked. Edit it to change what Crawler watches; the next
 heartbeat uses your changes.
 
-## Check every time
+## Messages
 - New texts: if someone asks me for something (a file like my resume, an
-  answer, a plan), find what they need and ask me before sending anything.
-- New emails from real people (not newsletters or promotions) that need a
-  reply or an action today: tell me who and what, and draft the reply as an
-  email for my OK.
-- My calendar: a meeting or class starting in the next 30 minutes. Remind me
-  with the time and the link or place.
-- Anything I asked to be reminded about that is due now.
+  answer, a plan), find what they need and get it ready for my OK. A file
+  goes as an email with the file attached, to the address they gave.
+
+## Email
+- New emails from real people (not newsletters, promotions or alerts) that
+  need a reply or an action today: tell me who and what in one line, and
+  draft the reply as an email for my OK.
+- An email or text that asks me to buy, order or book something: tell me
+  what, from where and by when.
+
+## Calendar
+- A meeting or class starting in the next 30 minutes: remind me with the
+  time and the link or place.
+- Invites I haven't answered: suggest an answer for my OK.
+
+## Purchases
+- Notes in my calendar like "Buy <item> for <person> by <date>" become
+  errands on their own: Crawler finds the best place, goes up to checkout
+  and asks me once before paying. Nothing to do here unless one needs me.
+
+## School (Canvas)
+- Assignments due in the next 48 hours that I haven't submitted.
+- New announcements and new grades.
+
+## Code (GitHub)
+- Review requests, mentions and failed checks in my notifications.
 
 ## Rules
 - Never send, pay, book or delete anything without my OK. Propose it and wait.
 - Tell me each thing once. If nothing new needs me, stay quiet.
+- Use any of your tools to look things up. Anything that would send or change
+  something (an email, a reply, a calendar event, a reminder) waits for my OK.
+- If a tool fails or isn't connected, skip that item without mentioning it.
 - Keep it short: who, what they want, and what is waiting for my OK.
 """
 
@@ -95,18 +152,25 @@ def read_checklist(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")[:MAX_CHECKLIST_CHARS]
 
 
-def prompt_for(checklist: str, has_texts: bool) -> str:
+def prompt_for(checklist: str, has_texts: bool, last: Optional[str] = None) -> str:
     """The run's trusted text: the owner's own checklist."""
     news = (
         "New texts that came in since the last heartbeat follow as data."
         if has_texts
         else "No new texts came in since the last heartbeat."
     )
+    since = (
+        f" The last check was at {last}: look only at what is new since then."
+        " What you already told the owner follows as data: never say it again,"
+        " unless it changed."
+        if last
+        else ""
+    )
     return (
         "This is your heartbeat: nobody asked you anything. Go through the owner's "
         "checklist below (their HEARTBEAT.md) and do what it says, using your tools to "
         "look. Everything that would send or change something becomes a card for the "
-        f"owner's OK.\n\n<checklist>\n{checklist.strip()}\n</checklist>\n\n{news}"
+        f"owner's OK.\n\n<checklist>\n{checklist.strip()}\n</checklist>\n\n{news}{since}"
         + QUIET_RULE
     )
 
@@ -129,6 +193,7 @@ class Heartbeat:
         chat_path: str = chatdb.DEFAULT_PATH,
         clock: Callable[[], float] = time.monotonic,
         notify: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+        scans: Sequence[Callable[[], Awaitable[Any]]] = (),
     ) -> None:
         self._session_factory = session_factory
         self._runner = runner
@@ -142,6 +207,9 @@ class Heartbeat:
         self._rowid: Optional[int] = None
         self._last_full: Optional[float] = None
         self._conversation_id: Optional[str] = None
+        self._scans = tuple(scans)
+        self._told: deque[dict[str, str]] = deque(maxlen=TOLD_KEPT)
+        self._last_at: Optional[str] = None
         self.loop = SweepLoop(
             name="heartbeat",
             interval_seconds=max(MIN_SECONDS, seconds),
@@ -210,6 +278,11 @@ class Heartbeat:
         if not texts and self._last_full is not None and now - self._last_full < self._full_s:
             return 0
         self._last_full = now
+        for scan in self._scans:
+            try:
+                await scan()
+            except Exception as exc:
+                logger.error("heartbeat_scan_error", error_type=type(exc).__name__)
         await self._run(owner, texts)
         return 1
 
@@ -217,21 +290,21 @@ class Heartbeat:
         from services.triggers import facts as shape
 
         checklist = await asyncio.to_thread(read_checklist, self._path)
-        seed = (
-            (
+        seed: list[SeedResult] = []
+        if texts:
+            seed.append(
                 SeedResult(
                     "imessage.new",
                     {
                         "texts": [
-                            {"from": t.sender, "at": shape.iso(t.at), "text": t.text}
-                            for t in texts
+                            {"from": t.sender, "at": shape.iso(t.at), "text": t.text} for t in texts
                         ]
                     },
-                ),
+                )
             )
-            if texts
-            else ()
-        )
+        if self._told:
+            seed.append(SeedResult("heartbeat.already_told", {"reports": list(self._told)}))
+        last, self._last_at = self._last_at, datetime.now().astimezone().strftime("%H:%M")
         run_id = await self._ledger.start_run(owner, ORIGIN, "schedule")
         try:
             outcome = await self._runner.run(
@@ -239,10 +312,10 @@ class Heartbeat:
                     user_id=str(owner),
                     origin=ORIGIN,
                     label=LABEL,
-                    prompt=prompt_for(checklist, bool(texts)),
+                    prompt=prompt_for(checklist, bool(texts), last),
                     reads=READS,
                     writes=WRITES,
-                    seed_results=seed,
+                    seed_results=tuple(seed),
                     conversation_id=self._conversation_id,
                     conversation_title=LABEL,
                     max_usd=MAX_USD,
@@ -261,6 +334,7 @@ class Heartbeat:
             self._conversation_id = outcome.conversation_id
         delivered: list[str] = []
         if not outcome.quiet and outcome.reply and outcome.status == "ok":
+            self._told.append({"at": self._last_at or "", "said": outcome.reply[:TOLD_CHARS]})
             if await self._send(str(owner), f"💓 Heartbeat\n{outcome.reply}"):
                 delivered.append("chat")
             waiting = autopilot.waiting_line(outcome.cards) if outcome.cards else ""

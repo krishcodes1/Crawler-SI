@@ -1050,6 +1050,14 @@ async def wire_services(
     from services.automation.ledger import AutomationLedger
     from services.capabilities.scheduled_tasks import CAPABILITY as SCHEDULED_TASKS
 
+    calendar_errands_on = _autopilot_gate(installation, CALENDAR_ERRANDS)
+
+    async def _heartbeat_errand_scan() -> None:
+        # A "buy ..." calendar note becomes an errand within one full check,
+        # not at the finder's next daily scan (still only while it is on).
+        if await calendar_errands_on():
+            await app.state.calendar_errands.scan_once()
+
     app.state.heartbeat = (
         Heartbeat(
             session_factory,
@@ -1060,6 +1068,7 @@ async def wire_services(
             full_seconds=settings.HEARTBEAT_FULL_SECONDS,
             enabled=_autopilot_gate(installation, SCHEDULED_TASKS.key),
             path=Path(settings.HEARTBEAT_FILE).expanduser() if settings.HEARTBEAT_FILE else None,
+            scans=(_heartbeat_errand_scan,),
         )
         if settings.HEARTBEAT_SECONDS > 0 and unattended_runner is not None
         else None

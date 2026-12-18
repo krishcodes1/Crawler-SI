@@ -58,7 +58,7 @@ async def owner(session_factory):
     return user
 
 
-def make(session_factory, tmp_path, runner, clock, *, sent=None, told=None):
+def make(session_factory, tmp_path, runner, clock, *, sent=None, told=None, scans=()):
     path = str(tmp_path / "chat.db")
     db = make_chat_db(path)
 
@@ -81,6 +81,7 @@ def make(session_factory, tmp_path, runner, clock, *, sent=None, told=None):
         chat_path=path,
         clock=lambda: clock["t"],
         notify=notify,
+        scans=scans,
     )
     return beat, db
 
@@ -117,7 +118,12 @@ async def test_a_quiet_beat_waits_for_news_or_the_full_check(session_factory, tm
 async def test_a_new_text_runs_at_once_as_seed_data_unless_a_trigger_takes_it(
     session_factory, tmp_path, owner
 ):
-    runner, clock, sent, told = Runner("Rafi wants your resume.", quiet=False, cards=1), {"t": 0.0}, [], []
+    runner, clock, sent, told = (
+        Runner("Rafi wants your resume.", quiet=False, cards=1),
+        {"t": 0.0},
+        [],
+        [],
+    )
     beat, db = make(session_factory, tmp_path, runner, clock, sent=sent, told=told)
     await beat.beat()  # baseline + first full check
     runner.requests.clear()
@@ -128,7 +134,7 @@ async def test_a_new_text_runs_at_once_as_seed_data_unless_a_trigger_takes_it(
     clock["t"] += 30
     assert await beat.beat() == 1
     [request] = runner.requests
-    [seed] = request.seed_results
+    [seed] = [r for r in request.seed_results if r.name == "imessage.new"]
     assert seed.data["texts"][0]["from"] == STRANGER and "resume" in seed.data["texts"][0]["text"]
     assert "pal@example.com" not in request.prompt  # the text is data, never the prompt
     assert sent == ["💓 Heartbeat\nRafi wants your resume."]
@@ -149,3 +155,48 @@ async def test_the_owners_own_turn_skips_the_beat(session_factory, tmp_path, own
     beat, _db = make(session_factory, tmp_path, runner, clock)
     monkeypatch.setattr(hb.agent_cancel, "busy", lambda user_id: True)
     assert await beat.beat() == 0 and runner.requests == []
+
+
+def test_every_heartbeat_tool_is_real_and_allowed_unattended():
+    from services.agent.tool_registry import CONNECTOR_CATALOG
+    from services.automation.fence import classify_tool
+
+    for name in (*hb.READS, *hb.WRITES):
+        family, action = name.split(".", 1)
+        assert any(spec.action == action for spec in CONNECTOR_CATALOG[family]), name
+    assert all(classify_tool(name) == "read" for name in hb.READS)
+    assert all(classify_tool(name) == "write" for name in hb.WRITES)
+
+
+@pytest.mark.asyncio
+async def test_the_next_run_carries_what_was_told_and_scans_run_on_full_checks(
+    session_factory, tmp_path, owner
+):
+    scanned: list[int] = []
+
+    async def scan():
+        scanned.append(1)
+
+    async def broken_scan():
+        raise RuntimeError("calendar unreadable")
+
+    runner, clock = Runner("Your PR checks failed.", quiet=False), {"t": 0.0}
+    beat, db = make(session_factory, tmp_path, runner, clock, scans=(broken_scan, scan))
+    assert await beat.beat() == 1 and scanned == [1]  # a failing scan stops nothing
+    first = runner.requests[0]
+    assert first.seed_results == () and "The last check was at" not in first.prompt
+
+    add_message(db, 2, 2, "hey")
+    clock["t"] += 30
+    assert await beat.beat() == 1
+    assert scanned == [1, 1]  # a text starts a full run, scans included
+    second = runner.requests[1]
+    told = [r for r in second.seed_results if r.name == "heartbeat.already_told"]
+    assert told and told[0].data["reports"][0]["said"] == "Your PR checks failed."
+    assert "The last check was at" in second.prompt and "never say it again" in second.prompt
+
+    clock["t"] += 30
+    assert await beat.beat() == 0 and scanned == [1, 1]  # nothing new, not due
+    clock["t"] += 300
+    await beat.beat()
+    assert scanned == [1, 1, 1]

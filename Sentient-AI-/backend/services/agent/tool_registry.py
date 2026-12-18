@@ -5041,7 +5041,7 @@ class ConnectorToolExecutor:
         """
         message = str(exc)
         scope = resolved.spec.required_scope
-        if getattr(exc, "status_code", None) != 403 or not scope:
+        if getattr(exc, "status_code", None) != 403 or not scope or getattr(exc, "api_off", False):
             return message
         definition = connector_registry.get_definition(resolved.connector_type)
         label = definition.label if definition is not None else resolved.connector_type

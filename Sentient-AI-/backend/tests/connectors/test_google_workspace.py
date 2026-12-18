@@ -764,3 +764,32 @@ async def test_executor_write_without_confirmation_raises_before_any_request():
     with pytest.raises(UserConfirmationRequired):
         await connector.execute("create_folder", {"name": "X"})
     assert seen == []
+
+
+def test_a_google_api_switched_off_is_named_not_sent_to_grant_more_access():
+    import httpx
+
+    from services.connectors.base import http_error_for
+
+    off = httpx.Response(
+        403,
+        json={
+            "error": {
+                "code": 403,
+                "status": "PERMISSION_DENIED",
+                "errors": [{"reason": "accessNotConfigured"}],
+                "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SERVICE_DISABLED"}],
+            }
+        },
+    )
+    err = http_error_for("Google Workspace", off)
+    assert err.vendor_code == "PERMISSION_DENIED" and getattr(err, "api_off", False)
+    assert "turned off in the Google Cloud project" in str(err)
+
+    scope = httpx.Response(
+        403,
+        json={"error": {"status": "PERMISSION_DENIED", "errors": [{"reason": "insufficientPermissions"}]}},
+    )
+    err = http_error_for("Google Workspace", scope)
+    assert not getattr(err, "api_off", False)
+    assert str(err).endswith("missing permission or scope. Reason: insufficientPermissions.")

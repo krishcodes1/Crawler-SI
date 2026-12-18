@@ -155,6 +155,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // pid_alive shells out to /bin/kill; the supervisor only runs for the Mac native stack
     fn only_a_stale_pid_file_is_a_crash() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("backend.pid");

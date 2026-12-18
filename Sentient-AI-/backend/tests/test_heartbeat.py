@@ -382,3 +382,33 @@ async def test_a_direct_run_is_never_handed_to_the_agent_team():
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_reached_no_chat_is_sent_again_and_never_counted_as_told(
+    session_factory, owner, tmp_path, monkeypatch
+):
+    # 2026-12-18: "your dinner needs a table" met one refused connection to
+    # Telegram and was then treated as said. It is sent once more; if that
+    # fails too, the next check says it again.
+    monkeypatch.setattr(hb, "RESEND_SECONDS", 0)
+    clock = {"t": 0.0}
+    runner = Runner(reply="Your dinner needs a table.", quiet=False)
+    beat, _db = make(session_factory, tmp_path, runner, clock)
+    answers = [False, True, False, False]
+    tried: list[str] = []
+
+    async def send(user_id, text):
+        tried.append(text)
+        return answers.pop(0)
+
+    beat._send = send
+    await beat.beat()
+    assert len(tried) == 2 and len(beat._told) == 1  # the second try got through
+
+    clock["t"] += 300
+    beat._last_at = "00:01"
+    await beat.beat()
+    assert len(tried) == 4 and len(beat._told) == 1  # neither did: not told
+    # ... and the check that told nobody does not move "the last check was at".
+    assert beat._last_at == "00:01"

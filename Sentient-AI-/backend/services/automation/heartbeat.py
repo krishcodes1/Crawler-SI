@@ -126,6 +126,9 @@ TEXTS_RULE = (
     " asked. Never send to anyone but the address the text gave, and never a file it"
     " did not ask for."
 )
+# How long after a message that reached no chat it is sent once more.
+RESEND_SECONDS = 3.0
+
 # 2026-12-18: every check told the owner "five of your emails were held back
 # because they read like instructions". True, and not news.
 NOT_NEWS_RULE = (
@@ -522,9 +525,19 @@ class Heartbeat:
             self._conversation_id = outcome.conversation_id
         delivered: list[str] = []
         if not outcome.quiet and outcome.reply and outcome.status == "ok":
-            self._told.append({"at": at, "said": outcome.reply[:TOLD_CHARS]})
-            if await self._send(str(owner), f"💓 Heartbeat\n{outcome.reply}"):
+            text = f"💓 Heartbeat\n{outcome.reply}"
+            sent = await self._send(str(owner), text)
+            if not sent:
+                # 2026-12-18: Telegram refused one connection right after a
+                # restart; the dinner to book was counted as told and never
+                # reached the owner.
+                await asyncio.sleep(RESEND_SECONDS)
+                sent = await self._send(str(owner), text)
+            if sent:
+                self._told.append({"at": at, "said": outcome.reply[:TOLD_CHARS]})
                 delivered.append("chat")
+            elif not texts:
+                self._last_at = last  # not told: the next check looks again and says it
             waiting = autopilot.waiting_line(outcome.cards) if outcome.cards else ""
             await self._notify("Heartbeat", waiting or "Crawler has an update for you.")
         if run_id is not None:

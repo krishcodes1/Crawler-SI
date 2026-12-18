@@ -1443,8 +1443,11 @@ Mac app's start script sets 30 for the demo, with a full check every
 written in their own browser not need a card per click. In a turn the owner
 started, on Gmail, Outlook, Yahoo, Proton or Fastmail webmail, opening the inbox,
 Compose, typing the address, subject and body (line breaks included) and
-scrolling run with no card. Still a card every time: Send (and any send,
-reply or forward word), attaching or uploading a file, a shortcut with
+scrolling run with no card. So do the Attach button and Cmd+Shift+G ("Go to
+folder" in the file window): the owner counted four cards for one email they
+had asked for (2026-12-17), and an attached file only sits in their own
+draft until Send. Still a card every time: Send (and any send, reply or
+forward word), any other download or upload, any other shortcut with
 Cmd/Ctrl/Alt (Cmd+Enter sends), and any control or address that deletes,
 archives, moves, labels, marks, reports, blocks, unsubscribes, discards or
 opens settings, filters, rules, forwarding or accounts (`_MAIL_RISK_WORDS`).
@@ -1477,3 +1480,28 @@ Found when an email written in Arc looped on Compose (2026-12-17):
   cannot be read. In Crawler's own window unreadable focus no longer refuses:
   the owner asks from there, and macOS often cannot read its chat box. The
   log says why a switch was refused (`computer_owner_busy`).
+
+## A friend's text: asked about once, and a deny is remembered
+
+`services/automation/heartbeat.py` (`_about`, `_decisions`), `services/imessage/chatdb.py`
+(`history`). The owner asked that a text like "send me your resume" from
+someone they text with a lot be asked about once, with the files that might
+fit, and that a deny be kept so Crawler learns.
+
+- **Who is a friend** is decided by code, never by the text: the chat holds
+  at least 20 texts and at least 5 are the owner's own (`KNOWN_TEXTS`,
+  `KNOWN_OWNER_TEXTS`), read from chat.db as two counts. A friend's request
+  is made ready on ONE card (a file request: the best match attached, the
+  other matches named). Anyone else is only reported: no card is prepared
+  for a stranger who asks for a file.
+- The chat's last 6 lines go with the text as untrusted data, like the text
+  itself. Nothing is ever sent without the card: the unattended fence makes
+  every write a card.
+- **Deny.** The owner's answers to this heartbeat's cards over the last 30
+  days (approved or denied: the tool, the recipient, the subject and the
+  file's name, never the body) go with every run, with the instruction not
+  to propose again what was denied. The cards' own table is the log; nothing
+  new is stored.
+- An address that came from a text still shows the "address seen only in
+  content Crawler read" warning on its card: it is the one place the owner
+  checks who the mail goes to.

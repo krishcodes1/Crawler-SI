@@ -180,6 +180,25 @@ def new_incoming(after: int, upto: int, path: str = DEFAULT_PATH) -> list[Incomi
     return found
 
 
+def history(chat_id: int, upto: int, path: str = DEFAULT_PATH) -> tuple[int, int]:
+    """(texts in one chat up to ROWID *upto*, how many of them the owner
+    sent): how well the owner knows the person, as two counts and no words."""
+    conn = _connect(path)
+    try:
+        row = conn.execute(
+            """SELECT COUNT(*), COALESCE(SUM(m.is_from_me), 0)
+               FROM message m JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+               WHERE cmj.chat_id = ? AND m.ROWID <= ?
+                 AND COALESCE(m.associated_message_type, 0) = 0""",
+            (chat_id, upto),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise Unavailable(type(exc).__name__) from None
+    finally:
+        conn.close()
+    return int(row[0] or 0), int(row[1] or 0)
+
+
 def recent_lines(
     chat_id: int, upto: int, limit: int = 10, path: str = DEFAULT_PATH
 ) -> list[ChatLine]:

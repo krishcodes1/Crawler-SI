@@ -707,11 +707,15 @@ class GmailActions(GoogleBase):
             to, subject, body, attachment=(file.name, file.read_bytes()) if file else None
         )
         sent = await self._call_object("POST", f"{GMAIL_API}/messages/send", json={"raw": raw})
-        return {
+        result = {
             "status": "sent",
             "message_id": scalar(sent.get("id")),
             "thread_id": scalar(sent.get("threadId")),
         }
+        if file is not None:
+            # So the answer can say the file went, not "check your inbox".
+            result["attached"] = file.name
+        return result
 
     async def _read_original(self, message_id: str, *, fmt: str) -> dict[str, Any]:
         """The message a reply or forward is based on (needs gmail.read)."""

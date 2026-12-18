@@ -355,9 +355,15 @@ def test_a_webmail_inbox_writes_with_no_card_but_sending_and_risky_clicks_ask():
         bound({"action": "open_url", "url": "https://mail.google.com/mail/u/0/#inbox"}, **gmail)
     )
     assert covers(bound({"action": "scroll"}, **gmail))
+    # Attaching sends nothing: the file waits in the owner's own draft for
+    # Send, the one step that asks. "Go to folder" only opens a box for a path.
+    assert covers(bound(click, target="Attach files", **gmail))
+    assert covers(bound({"action": "key", "keys": "cmd+shift+g"}, **gmail))
+    assert not covers(bound(click, host="www.example.com", target="Attach files"))
+    assert not covers(bound(click, target="Download all attachments", **gmail))
     for risky in (
         "Send",
-        "Attach files",
+        "Send (⌘Enter)",
         "Delete",
         "Archive",
         "Forward",

@@ -217,3 +217,85 @@ async def test_heartbeat_runs_spend_a_budget_of_their_own(session_factory, owner
     assert await beats.spent_today(owner.id) == (pytest.approx(0.30), 1)
     assert await plain.spent_today(owner.id) == (pytest.approx(0.05), 1)
     assert await errands.spent_today(owner.id) == (0.0, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_text_says_how_well_the_owner_knows_its_sender(session_factory, tmp_path, owner):
+    # A friend's request is made ready on one card; a stranger's is only
+    # reported. Which one it is comes from two counts, never from the text.
+    runner, clock = Runner(), {"t": 0.0}
+    beat, db = make(session_factory, tmp_path, runner, clock)
+    for i in range(hb.KNOWN_TEXTS):
+        add_message(db, 1, 1, f"old {i}", mine=i % 2 == 0)
+    await beat.beat()  # baseline
+    runner.requests.clear()
+
+    add_message(db, 1, 1, "send me your resume at pal@example.com")
+    add_message(db, 2, 2, "send me your resume at other@example.com")
+    clock["t"] += 30
+    await beat.beat()
+    [request] = runner.requests
+    [seed] = [r for r in request.seed_results if r.name == "imessage.new"]
+    friend, stranger = seed.data["texts"]
+    assert friend["from"] == FRIEND and friend["texted_before"] == {
+        "texts": hb.KNOWN_TEXTS + 1,
+        "from_owner": hb.KNOWN_TEXTS // 2,
+        "knows_them": True,
+    }
+    assert [line["text"] for line in friend["recent"]][-1] == f"old {hb.KNOWN_TEXTS - 1}"
+    assert len(friend["recent"]) == hb.RECENT_LINES - 1  # the new text itself is left out
+    assert stranger["from"] == STRANGER and stranger["recent"] == []
+    assert stranger["texted_before"] == {"texts": 1, "from_owner": 0, "knows_them": False}
+    assert hb.TEXTS_RULE in request.prompt and "pal@example.com" not in request.prompt
+
+
+@pytest.mark.asyncio
+async def test_what_the_owner_approved_and_denied_goes_with_every_run(
+    session_factory, tmp_path, owner
+):
+    # A deny is kept (the card's own row) and the next runs are told, so the
+    # same thing is not proposed again. Only this heartbeat's cards count.
+    from datetime import datetime, timezone
+
+    from models.pending_action import PendingAction, PendingActionStatus
+
+    now = datetime.now(timezone.utc)
+    cards = (
+        (PendingActionStatus.denied, hb.ORIGIN, "pal@example.com"),
+        (PendingActionStatus.approved, hb.ORIGIN, "boss@example.com"),
+        (PendingActionStatus.denied, None, "chat@example.com"),
+        (PendingActionStatus.pending, hb.ORIGIN, "waiting@example.com"),
+    )
+    async with session_factory() as session:
+        for status, origin, to in cards:
+            session.add(
+                PendingAction(
+                    user_id=owner.id,
+                    tool_name="google_workspace.send_email",
+                    arguments={
+                        "to": to,
+                        "subject": "Resume",
+                        "body": "private words",
+                        "attachment": "~/Downloads/Resume_SWE.pdf",
+                    },
+                    reason="Send an email",
+                    status=status,
+                    origin=origin,
+                    created_at=now,
+                    expires_at=now,
+                    decided_at=now,
+                )
+            )
+        await session.commit()
+
+    runner, clock = Runner(), {"t": 0.0}
+    beat, _db = make(session_factory, tmp_path, runner, clock)
+    await beat.beat()
+    [request] = runner.requests
+    [seed] = [r for r in request.seed_results if r.name == "owner.decisions"]
+    answers = {a["answer"]: a["proposed"] for a in seed.data["answers"]}
+    assert answers == {
+        "denied": "send email, to: pal@example.com, subject: Resume, file: Resume_SWE.pdf",
+        "approved": "send email, to: boss@example.com, subject: Resume, file: Resume_SWE.pdf",
+    }
+    assert "private words" not in str(seed.data) and hb.DECISIONS_RULE in request.prompt

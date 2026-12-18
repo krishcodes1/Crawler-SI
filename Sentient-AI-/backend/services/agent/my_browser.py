@@ -13,9 +13,10 @@ is attended), a step in the chosen browser runs with no card unless it is:
   managers, government, health, Crawler's own pages): every step asks.
   The one exception is a webmail inbox (``WEBMAIL_HOSTS``): the owner asked
   for an email to be written there, so opening it, Compose, typing the
-  address, subject and body and scrolling run with no card, while sending,
-  attaching a file and anything that deletes, archives, forwards, files mail
-  away or opens settings or filters (``_MAIL_RISK_WORDS``) still asks;
+  address, subject and body, the Attach button and scrolling run with no
+  card (an attached file sits in the owner's own draft until Send), while
+  sending and anything that deletes, archives, forwards, files mail away or
+  opens settings or filters (``_MAIL_RISK_WORDS``) still asks;
 - a step that places an order, pays or subscribes (the toolkit's checkout
   facts): ONE checkout card with the total and item lines read from the
   page, and only within the daily spending limit (``limit_refusal``; the
@@ -26,7 +27,8 @@ is attended), a step in the chosen browser runs with no card unless it is:
   window titled like Telegram or Slack), Enter there, or a line break typed
   there;
 - a download or an upload (words on the control, or a shortcut with Cmd,
-  Ctrl or Alt: Cmd+S saves, Cmd+O opens a file, Cmd+W closes a tab);
+  Ctrl or Alt: Cmd+S saves, Cmd+O opens a file, Cmd+W closes a tab; only
+  Cmd+Shift+G, "Go to folder" in a file window, runs with no card);
 - a click by screen position or on a control with no name.
 
 Password and card fields are never typed into (the toolkit refuses). The
@@ -97,6 +99,14 @@ _MAIL_RISK_WORDS = re.compile(
     re.IGNORECASE,
 )
 _BLOCKED_MODIFIERS = frozenset({"cmd", "ctrl", "alt", "win"})
+# The one shortcut with Cmd that runs with no card: "Go to folder" in a file
+# window (on a page: find the previous match). It opens a box to type a path
+# into and changes nothing itself.
+_GO_TO_FOLDER = (frozenset({"cmd", "shift"}), "g")
+# Attaching in webmail sends nothing: the file sits in the owner's own draft
+# until Send, which keeps its card.
+# The whole name, so "Download all attachments" still asks.
+_ATTACH_BUTTON = re.compile(r"\s*attach(?:\s+(?:a\s+)?files?)?\s*", re.IGNORECASE)
 _OFF = (
     "Opening pages in your own browser needs 'Use my browser' on (Settings, under "
     "Permissions). Use the browser tools for this page instead."
@@ -166,6 +176,8 @@ def covers(arguments: Any) -> bool:
             combo = keymod.parse_combo(arguments.get("keys"))
         except keymod.KeyComboError:
             return False
+        if (frozenset(combo.modifiers), combo.key) == _GO_TO_FOLDER:
+            return True
         if combo.modifiers & _BLOCKED_MODIFIERS:
             return False
         return not (social and not mail and combo.key == "enter")
@@ -174,7 +186,7 @@ def covers(arguments: Any) -> bool:
         name = str(target.get("name") or "") if isinstance(target, Mapping) else ""
         if not isinstance(arguments.get("ref"), str) or not name.strip():
             return False
-        if _FILE_WORDS.search(name):
+        if _FILE_WORDS.search(name) and not (mail and _ATTACH_BUTTON.fullmatch(name)):
             return False
         if mail and _MAIL_RISK_WORDS.search(name):
             return False

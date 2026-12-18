@@ -330,7 +330,8 @@ async def test_send_email_card_names_the_file_and_the_send_attaches_it(docs):
             "~/Documents/Jobs/Krish Resume 2026.pdf",
             user_confirmed=True,
         )
-    assert sent["status"] == "sent"
+    # The result names the file, so the answer can say it went.
+    assert sent["status"] == "sent" and sent["attached"] == "Krish Resume 2026.pdf"
     raw = base64.urlsafe_b64decode(json.loads(recorder.only().content)["raw"])
     message = email.message_from_bytes(raw, policy=email.policy.default)
     [part] = list(message.iter_attachments())

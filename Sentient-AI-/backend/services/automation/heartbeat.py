@@ -19,6 +19,14 @@ goes to the owner's linked chats and the Mac shows a notification. A run has
 no history, so what the last runs told the owner goes with it as seed data,
 and it is told not to say it again.
 
+A text is asked about once. With each new text go two counts from chat.db
+(how many texts the chat holds, how many the owner sent) and its last lines:
+someone the owner texts with a lot gets what they asked for made ready on one
+card (a file request: the best match attached, the other matches named, so
+the owner approves, denies or names another); anyone else is only reported.
+The owner's answers to earlier cards (approved, denied) go with every run, so
+a denied proposal is not made again: the cards' own table is the log.
+
 Each full check first runs the ``scans`` main.py hands it (the calendar
 errand finder: a "buy ..." note becomes an errand, whose run ends in one
 purchase card), so purchases planned in the calendar start within minutes
@@ -35,7 +43,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
@@ -93,6 +101,36 @@ WRITES = (
 # How many of the last reports go with each run, so it does not repeat them.
 TOLD_KEPT = 8
 TOLD_CHARS = 600
+# Someone the owner "texts with a lot": this many texts in the chat, this many
+# of them the owner's own. A stranger's first texts never reach either.
+KNOWN_TEXTS = 20
+KNOWN_OWNER_TEXTS = 5
+# The chat's last lines that go with a new text, and each line's length.
+RECENT_LINES = 6
+RECENT_CHARS = 300
+# The owner's answers to earlier cards that go with each run.
+DECISIONS_KEPT = 12
+DECISION_DAYS = 30
+DECISION_CHARS = 200
+
+TEXTS_RULE = (
+    " For each new text, texted_before says how much the owner and this person have"
+    " texted, and recent holds the chat's last lines (me = the owner). Someone they"
+    " text with a lot (knows_them true) who asks for something you can get ready is"
+    " asked about once: for a file, find every file that fits by name, put the best"
+    " match on ONE email card to the address the text gave (a short subject, a two"
+    " line body), and in your answer say who asked, which file is attached and which"
+    " other files you found, so the owner can approve, deny or name another. From"
+    " anyone else (knows_them false) propose nothing: say who texted and what they"
+    " asked. Never send to anyone but the address the text gave, and never a file it"
+    " did not ask for."
+)
+DECISIONS_RULE = (
+    " The owner's answers to what you proposed before follow as data"
+    " (owner.decisions): learn from them. What they denied, do not propose again for"
+    " the same person and thing; say it was asked again and that they said no last"
+    " time."
+)
 
 TEMPLATE = """\
 # Crawler heartbeat
@@ -102,9 +140,13 @@ own, without being asked. Edit it to change what Crawler watches; the next
 heartbeat uses your changes.
 
 ## Messages
-- New texts: if someone asks me for something (a file like my resume, an
-  answer, a plan), find what they need and get it ready for my OK. A file
-  goes as an email with the file attached, to the address they gave.
+- New texts from someone I text with a lot: if they ask me for something (a
+  file like my resume, an answer, a plan), find what they need and ask me
+  once. A file goes as an email with the best match attached, to the address
+  they gave; tell me the other files you found in case I want another.
+- A text from someone I barely know: just tell me who it is and what they
+  asked. Propose nothing.
+- If I deny something, remember it and don't propose it again.
 
 ## Email
 - New emails from real people (not newsletters, promotions or alerts) that
@@ -153,13 +195,17 @@ def read_checklist(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")[:MAX_CHECKLIST_CHARS]
 
 
-def prompt_for(checklist: str, has_texts: bool, last: Optional[str] = None) -> str:
+def prompt_for(
+    checklist: str, has_texts: bool, last: Optional[str] = None, decided: bool = False
+) -> str:
     """The run's trusted text: the owner's own checklist."""
     news = (
-        "New texts that came in since the last heartbeat follow as data."
+        "New texts that came in since the last heartbeat follow as data." + TEXTS_RULE
         if has_texts
         else "No new texts came in since the last heartbeat."
     )
+    if decided:
+        news += DECISIONS_RULE
     since = (
         f" The last check was at {last}: look only at what is new since then."
         " What you already told the owner follows as data: never say it again,"
@@ -174,6 +220,21 @@ def prompt_for(checklist: str, has_texts: bool, last: Optional[str] = None) -> s
         f"owner's OK.\n\n<checklist>\n{checklist.strip()}\n</checklist>\n\n{news}{since}"
         + QUIET_RULE
     )
+
+
+def proposal(tool: str, arguments: Any) -> str:
+    """One line for a card the owner answered: what it would have done, to
+    whom, about what and with which file (its name only)."""
+    parts = [str(tool).rsplit(".", 1)[-1].replace("_", " ")]
+    if isinstance(arguments, dict):
+        for key in ("to", "subject", "summary", "title"):
+            value = arguments.get(key)
+            if isinstance(value, str) and value.strip():
+                parts.append(f"{key}: {value.strip()}")
+        attached = arguments.get("attachment")
+        if isinstance(attached, str) and attached.strip():
+            parts.append(f"file: {Path(attached).name}")
+    return ", ".join(parts)[:DECISION_CHARS]
 
 
 class Heartbeat:
@@ -276,6 +337,72 @@ class Heartbeat:
         taken = await self._taken(owner)
         return [t for t in texts if not any(autopilot.listens_to(f, t.sender) for f in taken)]
 
+    def _about(self, texts: list[chatdb.Incoming]) -> list[dict[str, Any]]:
+        """Each new text as seed data, with how much the owner and its sender
+        have texted and the chat's last lines (chat.db, read-only)."""
+        from services.triggers import facts as shape
+
+        out: list[dict[str, Any]] = []
+        for t in texts:
+            item: dict[str, Any] = {"from": t.sender, "at": shape.iso(t.at), "text": t.text}
+            try:
+                total, mine = chatdb.history(t.chat_id, t.rowid, self._chat_path)
+                lines = chatdb.recent_lines(t.chat_id, t.rowid, RECENT_LINES, self._chat_path)
+            except chatdb.Unavailable:
+                out.append(item)
+                continue
+            item["texted_before"] = {
+                "texts": total,
+                "from_owner": mine,
+                "knows_them": total >= KNOWN_TEXTS and mine >= KNOWN_OWNER_TEXTS,
+            }
+            item["recent"] = [
+                {"me": line.from_me, "text": line.text[:RECENT_CHARS]}
+                for line in lines
+                if line.rowid != t.rowid
+            ]
+            out.append(item)
+        return out
+
+    async def _decisions(self, owner: Any) -> list[dict[str, str]]:
+        """The owner's answers to this heartbeat's earlier cards, newest
+        first: what they approved and what they denied."""
+        from models.pending_action import PendingAction, PendingActionStatus
+
+        since = datetime.now(timezone.utc) - timedelta(days=DECISION_DAYS)
+        answered = (PendingActionStatus.approved, PendingActionStatus.denied)
+        try:
+            async with self._session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(
+                            PendingAction.status,
+                            PendingAction.tool_name,
+                            PendingAction.arguments,
+                            PendingAction.decided_at,
+                        )
+                        .where(
+                            PendingAction.user_id == owner,
+                            PendingAction.origin == ORIGIN,
+                            PendingAction.status.in_(answered),
+                            PendingAction.decided_at >= since,
+                        )
+                        .order_by(PendingAction.decided_at.desc())
+                        .limit(DECISIONS_KEPT)
+                    )
+                ).all()
+        except Exception as exc:
+            logger.error("heartbeat_decisions_error", error_type=type(exc).__name__)
+            return []
+        return [
+            {
+                "on": decided.astimezone().strftime("%b %d") if decided else "",
+                "answer": status.value,
+                "proposed": proposal(tool, arguments),
+            }
+            for status, tool, arguments, decided in rows
+        ]
+
     async def beat(self) -> int:
         """One beat; 1 when it ran the model, else 0."""
         owner = await self._owner()
@@ -295,23 +422,16 @@ class Heartbeat:
         return 1
 
     async def _run(self, owner: Any, texts: list[chatdb.Incoming]) -> None:
-        from services.triggers import facts as shape
-
         checklist = await asyncio.to_thread(read_checklist, self._path)
         seed: list[SeedResult] = []
         if texts:
-            seed.append(
-                SeedResult(
-                    "imessage.new",
-                    {
-                        "texts": [
-                            {"from": t.sender, "at": shape.iso(t.at), "text": t.text} for t in texts
-                        ]
-                    },
-                )
-            )
+            about = await asyncio.to_thread(self._about, texts)
+            seed.append(SeedResult("imessage.new", {"texts": about}))
         if self._told:
             seed.append(SeedResult("heartbeat.already_told", {"reports": list(self._told)}))
+        decisions = await self._decisions(owner)
+        if decisions:
+            seed.append(SeedResult("owner.decisions", {"answers": decisions}))
         last, self._last_at = self._last_at, datetime.now().astimezone().strftime("%H:%M")
         run_id = await self._ledger.start_run(owner, ORIGIN, "schedule")
         try:
@@ -320,7 +440,7 @@ class Heartbeat:
                     user_id=str(owner),
                     origin=ORIGIN,
                     label=LABEL,
-                    prompt=prompt_for(checklist, bool(texts), last),
+                    prompt=prompt_for(checklist, bool(texts), last, bool(decisions)),
                     reads=READS,
                     writes=WRITES,
                     seed_results=tuple(seed),

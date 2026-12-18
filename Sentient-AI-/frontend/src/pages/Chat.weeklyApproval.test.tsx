@@ -131,14 +131,14 @@ describe("Chat's weekly button on an approval card", () => {
 
     const allow = await screen.findByRole("button", { name: ALLOW });
     expect(screen.getByText(HELPER)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Deny" })).toBeInTheDocument();
     // The card's first look is the sentence and Approve / Deny; the grant and the check code
     // are one click away under a closed "More options".
     const more = allow.closest("details")!;
     expect(more).not.toHaveAttribute("open");
     expect(more.querySelector("summary")).toHaveTextContent("More options");
-    expect(more).not.toContainElement(screen.getByRole("button", { name: "Approve" }));
+    expect(more).not.toContainElement(screen.getByRole("button", { name: "Allow once" }));
 
     vi.mocked(decideApproval).mockResolvedValue({
       action_id: "a7",
@@ -153,7 +153,7 @@ describe("Chat's weekly button on an approval card", () => {
     ).toBeInTheDocument();
     expect(vi.mocked(decideApproval).mock.calls).toEqual([["a7", true, "week"]]);
     expect(screen.queryByRole("button", { name: ALLOW })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
   });
 
   it("offers a browser card's site for an hour and, pressed, allows it with remember site", async () => {
@@ -198,7 +198,7 @@ describe("Chat's weekly button on an approval card", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Approval request not found or expired");
     await waitFor(() => expect(screen.getByRole("button", { name: ALLOW })).toBeEnabled());
-    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled();
     expect(screen.queryByText(/is allowed until/)).not.toBeInTheDocument();
   });
 
@@ -207,14 +207,14 @@ describe("Chat's weekly button on an approval card", () => {
     vi.mocked(decideApproval).mockResolvedValue({ action_id: "a8", approved: true, weekly: null });
     render(<Chat />);
 
-    const approve = await screen.findByRole("button", { name: "Approve" });
+    const approve = await screen.findByRole("button", { name: "Allow once" });
     expect(screen.queryByRole("button", { name: /for 7 days/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/without asking/)).not.toBeInTheDocument();
 
     fireEvent.click(approve);
 
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument(),
+      expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument(),
     );
     expect(vi.mocked(decideApproval).mock.calls).toEqual([["a8", true]]);
     expect(screen.queryByText(/is allowed until/)).not.toBeInTheDocument();

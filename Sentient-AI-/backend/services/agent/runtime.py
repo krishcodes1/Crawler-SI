@@ -2037,7 +2037,7 @@ def _provider_words(name: Any) -> str:
 def pending_reply(tool_names: Any) -> str:
     """The reply of a turn that parked approval cards and wrote nothing
     itself: what is waiting, as short plain phrases ("I need your OK
-    before I send an email. Tap Approve or Deny on the request."). Built
+    before I send an email. Tap a button on the request to answer."). Built
     from tool names only (action_text.short_phrase), never their
     arguments: the cards show those. Never raises."""
     try:
@@ -2046,7 +2046,8 @@ def pending_reply(tool_names: Any) -> str:
         phrases = []
     what = _and_list(phrases) or action_text.GENERIC_PHRASE
     where = "each request" if len(phrases) > 1 else "the request"
-    return f"I need your OK before I {what}. Tap Approve or Deny on {where}."
+    # No button is named: the app and Telegram say "Allow once", Slack "Approve".
+    return f"I need your OK before I {what}. Tap a button on {where} to answer."
 
 
 def stopped_reply(*, ran: int, skipped: int) -> str:

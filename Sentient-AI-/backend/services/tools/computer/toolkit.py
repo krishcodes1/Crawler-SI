@@ -276,6 +276,7 @@ class _Snapshot:
     browser: str = ""
     url: str = ""
     money: tuple[str, ...] = ()
+    at: float = 0.0  # time.monotonic() when it was read
 
 
 @dataclass
@@ -461,9 +462,21 @@ def _ordinal(number: int) -> str:
     return f"{number}{suffix}"
 
 
+# A choice in a list is called by what it shows: Resy's time menu holds menu
+# items with no name and the value "6:00 PM". Never a box's own text.
+_CALLED_BY_VALUE = frozenset({"menu item", "option", "radio button", "tab", "cell", "row"})
+
+
+def _called(node: Node) -> str:
+    """The node's name, or what a choice with no name shows."""
+    if node.name.strip() or node.secure or _role_of(node) not in _CALLED_BY_VALUE:
+        return node.name
+    return node.value or ""
+
+
 def _target(node: Node, with_role: bool) -> str:
     role = clean_text(node.role, 30).lower() or "element"
-    name = _label(node.name)
+    name = _label(_called(node))
     if name:
         return f'{role} "{name}"' if with_role else f'"{name}"'
     return f"the {role}"
@@ -528,6 +541,28 @@ def _find_handle(nodes: Iterable[Node], handle: Any) -> Optional[Node]:
 
 def _role_of(node: Node) -> str:
     return clean_text(node.role, 30).lower()
+
+
+# How long the address read before a menu opened stands for the page under it.
+MENU_PAGE_SECONDS = 20.0
+
+
+def _page_under_menu(
+    last: Optional[_Snapshot], browser: str, title: str, nodes: Iterable[Node]
+) -> str:
+    """The address of the page under an open menu, or "". While a page's own
+    menu is open (a time picker) the browser does not answer its scripting,
+    so the active tab cannot be asked; on 2026-12-18 that made choosing
+    "6:00 PM" on Resy a card of its own. The address read from the same
+    browser window (same title) a moment ago stands, and only while a menu
+    is on screen: anything else leaves the site unknown, and the card."""
+    if last is None or not last.url or last.browser != browser:
+        return ""
+    if not title.strip() or last.window_title != title:
+        return ""
+    if time.monotonic() - last.at > MENU_PAGE_SECONDS:
+        return ""
+    return last.url if any(_role_of(n) in ("menu", "menu item") for n in nodes) else ""
 
 
 def _modal_first(nodes: list[Node]) -> tuple[list[Node], Optional[Node]]:
@@ -829,7 +864,7 @@ class ComputerToolkit:
         if node is not None:
             screen["target"] = {
                 "role": clean_text(node.role, 40),
-                "name": clean_text(node.name, 200),
+                "name": clean_text(_called(node), 200),
             }
         page = _web_facts(params, snapshot, node, browser)
         if page is not None:
@@ -1138,6 +1173,7 @@ class ComputerToolkit:
         listed in ``windows`` (title and index, for focus_window)."""
         state = self._state(user_id)
         with self._state_lock:
+            last = state.snapshot
             state.snapshot = None
             ref_start = state.next_ref
         if read is not None and app is None:
@@ -1170,6 +1206,7 @@ class ComputerToolkit:
                 nodes if read is not None and app is None else [],
                 max_chars=max_chars,
                 ref_start=ref_start,
+                last=last,
             )
         if read is None or app is not None:
             nodes = self._read_tree(target)
@@ -1243,6 +1280,7 @@ class ComputerToolkit:
         *,
         max_chars: int,
         ref_start: int,
+        last: Optional[_Snapshot] = None,
     ) -> dict[str, Any]:
         """The outline of the page in the owner's browser (browser mode): the
         page only, small (``build_web_outline``), read once it stopped
@@ -1263,10 +1301,15 @@ class ComputerToolkit:
         out = build_web_outline(roots, max_chars=min(max_chars, WEB_MAX_CHARS), ref_start=ref_start)
         tab = web.active_tab(spec)
         url = tab[0] if tab else ""
+        read_at = time.monotonic()
+        if tab is None:
+            url = _page_under_menu(last, spec.app, title, out.refs.values())
+            if url and last is not None:
+                read_at = last.at  # the moment does not start over under the menu
         # The address is the tab the browser's scripting calls active; the
         # window in front may be one it does not list. Then the site is
         # unknown, and every step keeps its card.
-        if url and rules.same_app(target, front_app):
+        if tab and url and rules.same_app(target, front_app):
             if not web.same_page(tab[1], self._frontmost()[1]):
                 logger.info("my_browser_tab_mismatch", browser=spec.key)
                 url = ""
@@ -1281,6 +1324,7 @@ class ComputerToolkit:
                 browser=spec.app,
                 url=url,
                 money=money,
+                at=read_at,
             )
         notes = [
             f"The page in {spec.label} (your browser). open_url opens another page in a new tab."

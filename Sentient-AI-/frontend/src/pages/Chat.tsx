@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   XCircle,
   Shield,
+  ShieldCheck,
+  Timer,
   ChevronRight,
   ChevronDown,
   Loader2,
@@ -99,7 +101,7 @@ const STOP_FALLBACK_MS = 10_000;
 // Countdown helpers live in their own module (shared with Dashboard) so the
 // Dashboard chunk doesn't drag in this whole page. Not re-exported from
 // here: a page module that exports non-components loses Fast Refresh.
-import { useCountdown } from "./approvalCountdown";
+import { expiresInWords, useCountdown } from "./approvalCountdown";
 import {
   ACT_PICTURE_ALT,
   PURCHASE_TOOL,
@@ -392,6 +394,37 @@ function TurnOnOffer({ cap, onRetry }: { cap: CapabilityStatus; onRetry: () => v
   );
 }
 
+/** The name of the scheduled task (the heartbeat) whose own instructions this "user" message is,
+ *  or null: services/automation/turns.py writes them as `Scheduled task "<name>", run for ...`. */
+function scheduledRun(msg: Message): string | null {
+  if (msg.role !== "user") return null;
+  return /^Scheduled task "([^"\n]{1,80})", run for /.exec(msg.content ?? "")?.[1] ?? null;
+}
+
+/** A run Crawler started on its own: one quiet line, not a page of its instructions in the
+ *  owner's bubble (nobody typed them). The instructions are one click away. */
+function ScheduledRunLine({ msg }: { msg: Message }) {
+  const at = msg.created_at
+    ? new Date(msg.created_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+    : "";
+  return (
+    <details className="text-xs" style={{ color: "var(--text-muted)" }}>
+      <summary
+        className="cursor-pointer select-none w-fit mx-auto px-3 py-1 rounded-full"
+        style={{ background: "var(--claw-surface)", border: "1px solid var(--claw-border)" }}
+      >
+        {scheduledRun(msg)} ran on its own{at ? ` · ${at}` : ""}
+      </summary>
+      <p
+        className="mt-2 p-3 rounded-[10px] whitespace-pre-wrap"
+        style={{ background: "var(--claw-surface)", color: "var(--text-secondary)" }}
+      >
+        {msg.content}
+      </p>
+    </details>
+  );
+}
+
 function ApprovalCard({
   approval,
   onDecide,
@@ -422,9 +455,28 @@ function ApprovalCard({
   // callout's own label says that, so the sentence after it is shown.
   const riskNote = (approval.risk_note ?? "").replace(/^Check this before you approve:\s*/i, "");
 
-  // A calm card on the page's own surface: who is asking, the one sentence
-  // in the largest type, only the rows that sentence cannot hold, any
-  // warning right above the question, then Deny and Approve side by side.
+  // The card's face (services/notifications/cards.py card_face): what kind
+  // of request it is, and the one thing to look at, large. An older server
+  // sends none: the sentence is then the face.
+  const face = approval.face && approval.face.value ? approval.face : null;
+  const [showDetails, setShowDetails] = useState(false);
+  // Rows the face already shows whole are not listed again, unless that
+  // would leave no rows (the card then lists them all, as before).
+  const rows = (approval.details ?? []).filter(
+    (row) => !face || (row.value !== face.value && row.value !== face.sub),
+  );
+  const listed = face && rows.length > 0 ? { ...approval, details: rows } : approval;
+  const until =
+    approval.expires_at && !expired
+      ? new Date(approval.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+      : "";
+  // ponytail: the bar is the last 15 minutes (a chat card's whole life); a
+  // longer card stays full until then. Needs the card's start time to do better.
+  const left = remaining === null ? 0 : Math.min(100, Math.max(0, (remaining / 900) * 100));
+
+  // The owner's own design (2026-12-18): what is asking and that it waits,
+  // the one fact large, the warning, the time left, then one wide "Allow
+  // once" over "Deny" and "Details".
   return (
     <div
       data-approval-card
@@ -432,36 +484,73 @@ function ApprovalCard({
       style={{
         background: "var(--claw-panel)",
         border: "1px solid var(--claw-border)",
-        borderRadius: 14,
+        borderRadius: 18,
         boxShadow: "var(--shadow-card)",
         opacity: expired ? 0.7 : 1,
       }}
     >
-      <div className="px-4 pt-4 pb-1">
-        <div className="flex items-center gap-2 mb-2">
+      <div className="px-4 pt-4">
+        <div className="flex items-center gap-3">
           <span
-            className="inline-flex items-center justify-center w-6 h-6 rounded-full shrink-0"
-            style={{ background: expired ? "var(--claw-surface)" : "var(--fill-warning)" }}
+            className="inline-flex items-center justify-center w-10 h-10 rounded-[12px] shrink-0"
+            style={{ background: "var(--claw-surface)" }}
           >
-            <Shield
-              className="w-3.5 h-3.5"
-              style={{ color: expired ? "var(--text-muted)" : "var(--accent-warning)" }}
-            />
+            <ShieldCheck className="w-5 h-5" style={{ color: "var(--accent-primary)" }} aria-hidden />
           </span>
-          <span className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
-            {expired ? "Ran out of time" : "Crawler needs your OK"}
+          <div className="min-w-0 flex-1">
+            <div className="text-[15px] font-semibold leading-tight" style={{ color: "var(--text-primary)" }}>
+              Permission request
+            </div>
+            {face?.category && (
+              <div className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
+                {face.category}
+              </div>
+            )}
+          </div>
+          <span
+            className="text-[11px] font-medium px-2.5 py-1 rounded-full shrink-0"
+            style={
+              expired
+                ? { background: "var(--claw-surface)", color: "var(--text-muted)" }
+                : { background: "var(--fill-warning)", color: "var(--accent-warning)" }
+            }
+          >
+            {expired ? "Expired" : "Pending"}
           </span>
         </div>
+        <div className="my-3.5" style={{ borderTop: "1px solid var(--claw-border)" }} />
         {/* The card's one plain sentence, verb first ("Send an email to
-            priya@acme.com from your Gmail"): never a tool id. A browser.act
-            card is this sentence and its picture: what will be typed, chosen
-            or clicked, and on which site, from the toolkit's facts. */}
-        <p
-          className="text-base font-semibold leading-snug mb-3"
-          style={{ color: "var(--text-primary)" }}
-        >
-          {approval.reason}
-        </p>
+            priya@acme.com from your Gmail"): never a tool id. With a face
+            it stays on the card for a screen reader. */}
+        {face ? (
+          <div className="mb-3">
+            <div
+              className="text-[11px] font-medium uppercase"
+              style={{ color: "var(--text-muted)", letterSpacing: "0.08em" }}
+            >
+              {face.label}
+            </div>
+            <p
+              className="text-xl font-semibold leading-snug break-words mt-1"
+              style={{ color: "var(--text-primary)" }}
+            >
+              {face.value}
+            </p>
+            {face.sub && (
+              <p className="text-[13px] mt-1 break-words" style={{ color: "var(--text-secondary)" }}>
+                {face.sub}
+              </p>
+            )}
+            {face.value !== approval.reason && <p className="sr-only">{approval.reason}</p>}
+          </div>
+        ) : (
+          <p
+            className="text-base font-semibold leading-snug mb-3"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {approval.reason}
+          </p>
+        )}
         {/* A purchase is judged on what the page says (amount, merchant,
             items, screenshot), so its card shows those instead of the model's
             arguments. */}
@@ -472,28 +561,29 @@ function ApprovalCard({
           // picture taken when the card was made, its target outlined in red.
           <ApprovalPicture approval={approval} alt={ACT_PICTURE_ALT} className="mb-3" />
         ) : (
-          // Every value the sentence does not already say, labelled, whole (spec F3).
-          <ApprovalDetailList approval={approval} className="mb-3" />
+          // Every value the face does not already show, labelled, whole (spec F3).
+          <ApprovalDetailList approval={listed} className="mb-3" />
         )}
         {/* What the server's call checks noticed (security wave), on every card type. */}
         <SecurityNotes notes={approval.security_notes} />
         {/* Backend-flagged risk: the request was shaped by external/untrusted
-            content. Directly above the question and the buttons so it cannot
-            be missed on the way to Approve. */}
+            content. Directly above the buttons so it cannot be missed on the
+            way to Allow once. */}
         {approval.risk_note && (
           <div
-            className="flex items-start gap-2.5 px-3 py-2.5 rounded-[10px] mb-3"
+            className="flex items-start gap-2.5 px-3.5 py-3 rounded-[12px] mb-3"
             style={{ background: "var(--fill-warning)" }}
           >
             <AlertTriangle
               className="w-4 h-4 mt-0.5 shrink-0"
               style={{ color: "var(--accent-warning)" }}
+              aria-hidden
             />
             <div className="min-w-0">
-              <div className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>
+              <div className="text-[13px] font-semibold" style={{ color: "var(--accent-warning)" }}>
                 Check this first
               </div>
-              <p className="text-[13px] leading-snug mt-0.5" style={{ color: "var(--text-secondary)" }}>
+              <p className="text-[13px] leading-snug mt-0.5 break-words" style={{ color: "var(--text-secondary)" }}>
                 {riskNote ? riskNote.charAt(0).toUpperCase() + riskNote.slice(1) : approval.risk_note}
               </p>
             </div>
@@ -504,43 +594,75 @@ function ApprovalCard({
             {error}
           </p>
         )}
+        {expired ? (
+          <ApprovalAsk remaining={remaining} className="mb-3" />
+        ) : (
+          remaining !== null && (
+            <div className="mb-4">
+              <div className="flex items-center justify-between gap-3 text-xs" style={{ color: "var(--text-muted)" }}>
+                <span className="inline-flex items-center gap-1.5">
+                  <Timer className="w-3.5 h-3.5" aria-hidden />
+                  Expires in {expiresInWords(remaining)}
+                </span>
+                {until && <span>until {until}</span>}
+              </div>
+              <div
+                className="mt-2 h-1 rounded-full overflow-hidden"
+                style={{ background: "var(--claw-surface)" }}
+                aria-hidden
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${left}%`, background: "var(--accent-primary)", transition: "width 1s linear" }}
+                />
+              </div>
+            </div>
+          )
+        )}
       </div>
-      <div
-        className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3"
-        style={{ borderTop: "1px solid var(--claw-border)", background: "var(--claw-surface)" }}
+      <div className="grid grid-cols-2 gap-2 px-4 pb-4">
+        <button
+          type="button"
+          disabled={pending || expired}
+          onClick={() => handle(true)}
+          className="col-span-2 rounded-[12px] text-sm font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-[filter] hover:brightness-125"
+          style={{ minHeight: 46, background: "var(--fill-success)", color: "var(--accent-success)" }}
+        >
+          {pending ? (
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden />
+          ) : (
+            <CheckCircle2 className="w-4 h-4" aria-hidden />
+          )}
+          Allow once
+        </button>
+        <button
+          type="button"
+          disabled={pending || expired}
+          onClick={() => handle(false)}
+          className="rounded-[12px] text-sm font-medium disabled:opacity-50 inline-flex items-center justify-center gap-2 transition-colors hover:bg-[var(--claw-surface-active)]"
+          style={{ minHeight: 42, background: "var(--claw-surface)", color: "var(--accent-danger)" }}
+        >
+          <X className="w-4 h-4" aria-hidden />
+          Deny
+        </button>
+        <button
+          type="button"
+          aria-expanded={showDetails}
+          onClick={() => setShowDetails((shown) => !shown)}
+          className="rounded-[12px] text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors hover:bg-[var(--claw-surface-active)]"
+          style={{ minHeight: 42, background: "var(--claw-surface)", color: "var(--text-secondary)" }}
+        >
+          <FileText className="w-4 h-4" aria-hidden />
+          Details
+        </button>
+      </div>
+      <ApprovalMoreOptions
+        approval={approval}
+        showArguments={isDetailsCard(approval)}
+        open={showDetails}
+        onOpenChange={setShowDetails}
+        className="px-4 pb-3"
       >
-        <ApprovalAsk remaining={remaining} className="flex-1 min-w-[11rem]" />
-        <div className="flex gap-2 ml-auto">
-          <button
-            type="button"
-            disabled={pending || expired}
-            onClick={() => handle(false)}
-            className="px-3.5 rounded-[10px] text-[13px] font-medium disabled:opacity-50 transition-colors hover:bg-[var(--claw-surface-active)]"
-            style={{
-              minHeight: 36,
-              border: "1px solid var(--claw-border)",
-              color: "var(--text-primary)",
-            }}
-          >
-            Deny
-          </button>
-          <button
-            type="button"
-            disabled={pending || expired}
-            onClick={() => handle(true)}
-            className="px-4 rounded-[10px] text-[13px] font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 transition-[filter] hover:brightness-110"
-            style={{
-              minHeight: 36,
-              background: "var(--accent-primary)",
-              color: "var(--text-on-accent)",
-            }}
-          >
-            {pending ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
-            Approve
-          </button>
-        </div>
-      </div>
-      <ApprovalMoreOptions approval={approval} showArguments={isDetailsCard(approval)} className="px-4 py-2">
         <WeeklyAppButton
           approval={approval}
           disabled={pending || expired}
@@ -1742,7 +1864,9 @@ export default function Chat({ setup }: { setup?: ChatSetupMode } = {}) {
               </div>
             </div>
           )}
-          {!messagesError && messages.map((msg) => (
+          {!messagesError && messages.map((msg) => scheduledRun(msg) ? (
+            <ScheduledRunLine key={msg.id} msg={msg} />
+          ) : (
             <div
               key={msg.id}
               className={clsx("flex gap-3", msg.role === "user" ? "justify-end" : "")}

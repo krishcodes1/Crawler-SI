@@ -122,10 +122,10 @@ describe("The chat's plain words", () => {
     expect(within(card).getByText("priya@acme.com")).toBeInTheDocument();
     expect(within(card).getByText("Subject")).toBeInTheDocument();
     expect(within(card).getByText((_, el) => el?.tagName === "DD" && el.textContent === BODY)).toBeInTheDocument();
-    expect(within(card).getByText(/Okay to go ahead\?/).textContent).toBe(
-      "Okay to go ahead? This expires in 14 minutes.",
-    );
-    expect(within(card).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(within(card).getByText("Permission request")).toBeInTheDocument();
+    expect(within(card).getByText(/Expires in/).textContent).toBe("Expires in 14 minutes");
+    expect(within(card).getByRole("button", { name: "Allow once" })).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Details" })).toBeInTheDocument();
     expect(within(card).getByRole("button", { name: "Deny" })).toBeInTheDocument();
     expect(within(card).getByText(/Check code/).textContent).toBe("Check code 6d3b dfca 7bf8 cfc5");
 
@@ -147,8 +147,8 @@ describe("The chat's plain words", () => {
 
     expect(await screen.findByText("Check this first")).toBeInTheDocument();
     const caution = screen.getByText(note);
-    const ask = screen.getByText(/Okay to go ahead\?/);
-    expect(caution.compareDocumentPosition(ask) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const allow = screen.getByRole("button", { name: "Allow once" });
+    expect(caution.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText(/warning/i)).not.toBeInTheDocument();
   });
 
@@ -231,5 +231,41 @@ describe("A step on the owner's computer", () => {
     expect(approvalDetails(click as never)).toEqual([]);
     const typed = { ...click, arguments: { action: "type", ref: "d9", text: "hello" } };
     expect(approvalDetails(typed as never).map((d) => d.value)).toEqual(["hello"]);
+  });
+});
+
+describe("The card's face", () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    vi.mocked(getMe).mockResolvedValue(ME);
+    vi.mocked(getConversations).mockResolvedValue([CONV]);
+    vi.mocked(getConversation).mockResolvedValue({ ...CONV, messages: [] });
+  });
+
+  it("shows the kind of request and the one fact large, and Details opens the rest", async () => {
+    const turn = await startTurn();
+    const open: PendingApproval = {
+      ...EMAIL,
+      action_id: "face-1",
+      tool_name: "desktop.act",
+      reason: "Open www.bhattinyc.com in Google Chrome, in a new tab",
+      arguments: { action: "open_url", url: "https://www.bhattinyc.com/" },
+      details: [{ label: "Web address", value: "https://www.bhattinyc.com/" }],
+      face: { category: "Browser access", label: "Destination", value: "bhattinyc.com", sub: "Google Chrome · New tab" },
+    };
+    await act(async () => {
+      turn.onPendingApproval?.(open);
+    });
+    const card = (await screen.findByText("bhattinyc.com")).closest("[data-approval-card]") as HTMLElement;
+    expect(within(card).getByText("Browser access")).toBeInTheDocument();
+    expect(within(card).getByText("Destination")).toBeInTheDocument();
+    expect(within(card).getByText("Google Chrome · New tab")).toBeInTheDocument();
+    // The whole address is still on the card, and the sentence is there for a screen reader.
+    expect(within(card).getByText("https://www.bhattinyc.com/")).toBeInTheDocument();
+    expect(within(card).getByText(open.reason)).toBeInTheDocument();
+    const more = within(card).getByText("More options").closest("details") as HTMLDetailsElement;
+    expect(more.open).toBe(false);
+    fireEvent.click(within(card).getByRole("button", { name: "Details" }));
+    expect(more.open).toBe(true);
   });
 });

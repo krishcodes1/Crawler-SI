@@ -124,7 +124,7 @@ describe("Chat's low-risk button on an approval card", () => {
     });
 
     const allow = await screen.findByRole("button", { name: ALLOW });
-    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Allow .* for 7 days/, hidden: false })).toBe(allow);
 
     vi.mocked(decideApproval).mockResolvedValue({
@@ -161,12 +161,12 @@ describe("Chat's low-risk button on an approval card", () => {
     vi.mocked(decideApproval).mockResolvedValue({ action_id: "a10", approved: true });
     render(<Chat />);
 
-    const approve = await screen.findByRole("button", { name: "Approve" });
+    const approve = await screen.findByRole("button", { name: "Allow once" });
     expect(screen.queryByRole("button", { name: /low-risk/ })).not.toBeInTheDocument();
 
     fireEvent.click(approve);
 
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument());
     expect(vi.mocked(decideApproval).mock.calls).toEqual([["a10", true]]);
   });
 });

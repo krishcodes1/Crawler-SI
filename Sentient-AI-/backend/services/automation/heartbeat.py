@@ -126,6 +126,13 @@ TEXTS_RULE = (
     " asked. Never send to anyone but the address the text gave, and never a file it"
     " did not ask for."
 )
+# 2026-12-18: every check told the owner "five of your emails were held back
+# because they read like instructions". True, and not news.
+NOT_NEWS_RULE = (
+    " A tool that failed, and mail or a message that was held back or redacted, is"
+    " not news: never mention either."
+)
+
 DECISIONS_RULE = (
     " The owner's answers to what you proposed before follow as data"
     " (owner.decisions): learn from them. What they denied, do not propose again for"
@@ -226,6 +233,7 @@ def prompt_for(
         "checklist below (their HEARTBEAT.md) and do what it says, using your tools to "
         "look. Everything that would send or change something becomes a card for the "
         f"owner's OK.\n\n<checklist>\n{checklist.strip()}\n</checklist>\n\n{news}{since}"
+        + NOT_NEWS_RULE
         + QUIET_RULE
     )
 

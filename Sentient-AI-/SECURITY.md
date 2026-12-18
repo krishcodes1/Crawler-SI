@@ -1661,3 +1661,29 @@ the dinner.
   found; a heartbeat that drops a finding is worse than a slower one. The
   run keeps its own limits (8 rounds, 150 s, $0.50) and every write is
   still a card.
+
+## A choice in a page's menu: named, and on the page it belongs to
+
+`services/tools/computer/toolkit.py` (`_called`, `_page_under_menu`),
+`services/automation/heartbeat.py` (`NOT_NEWS_RULE`). Seen in the booking
+rehearsal of 2026-12-18 (Resy's time picker in Chrome):
+
+- **The card names the choice.** The menu's items have no name, only a
+  value ("6:00 PM"); the card read "Click the menu item in Google Chrome".
+  A choice with no name (menu item, option, radio button, tab, cell, row) is
+  now called by what it shows. A box's own text is never its name, and a
+  secure field has neither.
+- **The page under an open menu keeps its address for a moment.** While a
+  page's own menu is open the browser does not answer its scripting, so the
+  site was unknown and choosing a time became a card. The address read from
+  the same browser window (same title) at most 20 seconds earlier stands,
+  only while a menu is on screen, and the 20 seconds do not start over under
+  the menu. Any other failure to read the address leaves the site unknown,
+  and the card, as before. What runs with no card on a known site is
+  unchanged (`services/agent/my_browser.py`).
+- **The heartbeat does not report what was held back.** A redacted email is
+  still redacted and still audited; the heartbeat just no longer tells the
+  owner about it on every check.
+- The reply that goes with a card no longer names a button ("Tap a button on
+  the request to answer"): the app and Telegram say "Allow once", Slack
+  "Approve".

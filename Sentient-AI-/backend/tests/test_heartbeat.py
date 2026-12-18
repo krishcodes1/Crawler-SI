@@ -93,7 +93,7 @@ def test_the_checklist_is_written_once_and_kept(tmp_path):
     assert hb.read_checklist(path) == "- only check my calendar\n"
     prompt = hb.prompt_for("- only check my calendar", has_texts=False)
     assert "<checklist>\n- only check my calendar\n</checklist>" in prompt
-    assert prompt.endswith(QUIET_RULE)
+    assert prompt.endswith(QUIET_RULE) and "held back or redacted, is not news" in prompt
 
 
 @pytest.mark.asyncio

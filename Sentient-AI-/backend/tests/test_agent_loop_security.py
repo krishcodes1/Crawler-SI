@@ -401,7 +401,7 @@ async def test_pending_only_turn_returns_informative_content():
     assert len(response.pending_approvals) == 1
     assert response.content.strip() != ""
     # The parked call is named in plain words, never by its tool id.
-    assert response.content == "I need your OK before I send an email. Tap Approve or Deny on the request."
+    assert response.content == "I need your OK before I send an email. Tap a button on the request to answer."
 
 
 # ---------------------------------------------------------------------------

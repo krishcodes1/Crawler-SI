@@ -267,3 +267,41 @@ async def test_a_window_the_browsers_scripting_does_not_list_has_no_address(tab)
     fake.apps[CHROME].windows[0].title = "Gmail"
     seen = await observe(kit(fake))
     assert seen["ok"] and seen["url"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_choice_in_an_open_menu_is_named_and_stays_on_its_page(tab, monkeypatch):
+    # 2026-12-18, Resy's time picker: the menu items have no name, only a value
+    # ("6:00 PM"), and while the menu is open Chrome does not answer its
+    # scripting. The card said "Click the menu item in Google Chrome" and the
+    # site was unknown, so the step asked. Now the choice is called by what it
+    # shows and the page is the one read a moment ago, in the same window.
+    from services.agent import my_browser as policy
+    from services.tools.computer import toolkit as toolkit_module
+
+    tab.url, tab.title = "https://resy.com/cities/new-york-ny/venues/bhatti-indian-grill", "Amazon Cart"
+    menu = make_node("menu", children=(make_node("menu item", handle="six", value="6:00 PM"),))
+    fake = chrome_desktop(cart_page(extra=(make_node("pop up button", "Time", handle="time"), menu)))
+    toolkit = kit(fake)
+    await observe(toolkit)
+
+    def busy(argv):
+        raise TimeoutError("the browser is showing a menu")
+
+    monkeypatch.setattr(my_browser, "run", busy)
+    seen = await observe(toolkit)
+    choice = ref(seen, '"6:00 PM"')
+    params = {"action": "click", "ref": choice}
+    assert toolkit.describe(params, user_id=U1) == 'Click "6:00 PM" in Google Chrome'
+    bound = toolkit.bind(params, user_id=U1, browser=CHROME)
+    assert bound[CARD_KEY]["target"]["name"] == "6:00 PM"
+    assert bound[CARD_KEY]["web"]["host"] == "resy.com" and policy.covers(bound)
+
+    # Not once the moment has passed, and never for another window.
+    monkeypatch.setattr(toolkit_module, "MENU_PAGE_SECONDS", 0.0)
+    await observe(toolkit)
+    stale = toolkit.bind(params, user_id=U1, browser=CHROME)
+    assert stale[CARD_KEY]["web"]["host"] == "" and not policy.covers(stale)
+    # A box's own text is never its name: only a choice is called by its value.
+    typed = make_node("text field", handle="box", value="my secret note")
+    assert toolkit_module._called(typed) == ""

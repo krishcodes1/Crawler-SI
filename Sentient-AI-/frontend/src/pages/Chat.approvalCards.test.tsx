@@ -187,7 +187,7 @@ describe("Approval cards on the way to a purchase", () => {
   it("shows a browser.act card as its one sentence: no tool line, no JSON, no typed text", async () => {
     await parkCards(ACT);
     expect(await screen.findByText(ACT.reason)).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Allow once" })).toBeInTheDocument();
     expect(document.querySelector("pre")).toBeNull();
     expect(screen.queryByText(/wants to run/)).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain("krish@example.com");
@@ -251,7 +251,7 @@ describe("Approval cards on the way to a purchase", () => {
       ...CONV,
       messages: [USER_ROW, REPLY_ROW, DECISION_ROW],
     });
-    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Allow once" }));
     await waitFor(() => expect(decideApproval).toHaveBeenCalledWith("a1", true));
 
     const img = await screen.findByRole("img", {

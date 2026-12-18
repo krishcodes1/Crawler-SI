@@ -290,6 +290,10 @@ export interface PendingApproval {
   /** "6d3b dfca 7bf8 cfc5": the same check code the Telegram and Slack cards for this request end
    *  with, so the owner can see two cards are the same request. */
   check_code?: string | null;
+  /** The card's face: the kind of request ("Browser access"), and the one thing to look at with
+   *  its label ("Destination": "bhattinyc.com") and a quiet line under it ("Google Chrome · New
+   *  tab"). Absent from an older server: the sentence is then the face. */
+  face?: { category: string; label: string; value: string; sub: string } | null;
   expires_at?: string | null;
   // Present on GET /agent/approvals so Chat can scope cards to the open
   // conversation; approvals without it are shown everywhere.

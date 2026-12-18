@@ -852,7 +852,7 @@ def test_a_reply_that_already_asks_gets_only_the_pending_hint() -> None:
     email, install = "google_workspace.send_email", "system.install_capability"
     asked = pending_reply([email])
     # The runtime's own sentence is what the note recognises.
-    assert asked == "I need your OK before I send an email. Tap Approve or Deny on the request."
+    assert asked == "I need your OK before I send an email. Tap a button on the request to answer."
     assert asked.startswith(cards.OWN_ASK_START)
     one = turn_notes({"pending_approvals": [email]}, pending_hint="send /pending", reply=asked)
     assert one == "\n\nSend /pending to see the request again."

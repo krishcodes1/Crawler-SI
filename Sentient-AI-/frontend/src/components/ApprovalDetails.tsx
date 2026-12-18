@@ -155,15 +155,29 @@ export function ApprovalMoreOptions({
   showArguments,
   children,
   className = "",
+  open,
+  onOpenChange,
 }: {
   approval: PendingApproval;
   showArguments: boolean;
   children?: ReactNode;
   className?: string;
+  /** Given by a card with its own "Details" button: that button opens and closes this, and the
+   *  "More options" line is kept for a screen reader only. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
+  const controlled = open !== undefined;
   return (
-    <details className={`text-xs ${className}`.trim()}>
-      <summary className="cursor-pointer select-none w-fit py-1" style={{ color: "var(--text-muted)" }}>
+    <details
+      className={`text-xs ${controlled && !open ? "" : className}`.trim()}
+      open={controlled ? open : undefined}
+      onToggle={controlled ? (event) => onOpenChange?.(event.currentTarget.open) : undefined}
+    >
+      <summary
+        className={controlled ? "sr-only" : "cursor-pointer select-none w-fit py-1"}
+        style={{ color: "var(--text-muted)" }}
+      >
         More options
       </summary>
       {children}

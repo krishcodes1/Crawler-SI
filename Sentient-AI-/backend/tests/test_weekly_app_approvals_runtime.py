@@ -369,6 +369,35 @@ async def test_a_weekly_switch_never_takes_the_front_from_a_password(front):
     assert "owner_busy" in str(turn.model.calls[-1][-2])
 
 
+@pytest.mark.asyncio
+async def test_a_weekly_switch_leaves_crawlers_own_window_unless_a_password_is_being_typed():
+    # The owner asks from Crawler's own window, whose chat box macOS often
+    # cannot read: that alone no longer refuses (it once stopped every "do it
+    # in my browser" asked from the app). A password field there still does.
+    fake = calendar_and_sign_ins()
+    fake.apps["Crawler AI"] = _sign_in("Crawler AI", 303)
+    turn = Turn(fake)
+    await turn.app_store.allow(user_id=U1, app="Calendar", channel=TG)
+
+    def owner_in_crawler(focused, step):
+        def run():
+            fake.front = "Crawler AI"
+            fake.focused_handle = focused
+            return step
+
+        return run
+
+    await turn.run(
+        OBSERVE,
+        owner_in_crawler("Crawler AI-pw", call("a1", ACT, action="focus_window", app="Calendar")),
+        owner_in_crawler(None, call("a2", ACT, action="focus_window", app="Calendar")),
+        ANSWER,
+    )
+    assert "owner_busy" in str(turn.model.calls[-1][-2])
+    assert "owner_busy" not in str(turn.model.calls[-1][-1])
+    assert fake.front == "Calendar"
+
+
 # ── only looking around runs without a card ──────────────────────────────────
 
 

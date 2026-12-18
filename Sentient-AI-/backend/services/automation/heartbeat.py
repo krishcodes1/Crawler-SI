@@ -206,6 +206,7 @@ class Heartbeat:
         self._clock = clock
         self._notify = notify or autopilot.tell_mac
         self._rowid: Optional[int] = None
+        self._texts_off = False
         self._last_full: Optional[float] = None
         self._conversation_id: Optional[str] = None
         self._scans = tuple(scans)
@@ -261,10 +262,16 @@ class Heartbeat:
         try:
             top = await asyncio.to_thread(chatdb.max_rowid, self._chat_path)
             after, self._rowid = self._rowid, top
+            if after is None:
+                logger.info("heartbeat_texts_ready")
             if after is None or after >= top:
                 return []
             texts = await asyncio.to_thread(chatdb.new_incoming, after, top, self._chat_path)
         except chatdb.Unavailable:
+            # Said once, not every beat: no Full Disk Access, or no Messages.
+            if not self._texts_off:
+                self._texts_off = True
+                logger.warning("heartbeat_texts_unreadable")
             return []
         taken = await self._taken(owner)
         return [t for t in texts if not any(autopilot.listens_to(f, t.sender) for f in taken)]

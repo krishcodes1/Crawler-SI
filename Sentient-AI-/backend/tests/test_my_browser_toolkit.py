@@ -256,3 +256,14 @@ async def test_an_approved_order_stops_when_the_total_changed(tab):
     placed = await toolkit.execute("act", params, user_id=U1, approved=True, browser=CHROME)
     assert placed["ok"], placed
     assert fake.events == [("click", "place", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_window_the_browsers_scripting_does_not_list_has_no_address(tab):
+    # A "Little Arc" window or a pop-up in front: scripting still answers with
+    # the main window's tab (another site). Its address is not this window's,
+    # so the site is unknown and every step keeps its card.
+    fake = chrome_desktop()
+    fake.apps[CHROME].windows[0].title = "Gmail"
+    seen = await observe(kit(fake))
+    assert seen["ok"] and seen["url"] == ""

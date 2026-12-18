@@ -249,3 +249,52 @@ async def test_an_unreadable_front_app_is_refused_as_before():
 def test_crawlers_own_app_is_the_blocked_entry_named_crawler_app():
     assert rules.blocked_app("Crawler AI") == rules.CRAWLER_APP
     assert rules.CRAWLER_APP in rules.BLOCKED_APPS
+
+
+def two_browser_windows() -> FakeBackend:
+    """The owner's browser with the page Crawler works in, and behind it the
+    chat page they tap Approve in: two windows of one app."""
+    return FakeBackend(
+        [
+            FakeApp(
+                "Arc",
+                301,
+                [
+                    FakeWindow("Gmail", (make_node("button", "Compose", handle="compose"),)),
+                    FakeWindow("My bot chat", (make_node("button", "Approve", handle="ok"),)),
+                ],
+            )
+        ],
+        frontmost="Arc",
+    )
+
+
+def owner_taps_in_the_chat_window(fake: FakeBackend) -> None:
+    arc = fake.apps["Arc"]
+    arc.windows.insert(0, arc.windows.pop(1))
+
+
+@pytest.mark.asyncio
+async def test_an_approved_act_returns_to_its_own_window_of_the_app():
+    # The Approve tap was in another window of the same browser: the click
+    # once went by the old outline into that window, and the model then
+    # looped (switch back, ask again, tap again).
+    fake = two_browser_windows()
+    kit, seen = await observed(fake)
+    owner_taps_in_the_chat_window(fake)
+    result = await approved_act(kit, {"action": "click", "ref": ref(seen, '"Compose"')})
+    assert result["ok"], result
+    assert fake.apps["Arc"].windows[0].title == "Gmail"
+    assert [e[0] for e in fake.events] == ["focus_window", "click"]
+
+
+@pytest.mark.asyncio
+async def test_an_act_nobody_approved_never_clicks_into_another_window_of_the_app():
+    fake = two_browser_windows()
+    kit, seen = await observed(fake)
+    owner_taps_in_the_chat_window(fake)
+    result = await kit.execute(
+        "act", {"action": "click", "ref": ref(seen, '"Compose"')}, user_id=U1
+    )
+    assert_refused(result, "frontmost_changed")
+    assert "My bot chat" in result["error"] and fake.events == []

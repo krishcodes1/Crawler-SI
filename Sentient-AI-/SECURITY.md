@@ -1429,7 +1429,9 @@ Mac app's start script sets 30 for the demo, with a full check every
   two at once, never while the owner has a turn in flight, only while
   "Scheduled tasks" is on, at most $0.50 a run, recorded in the automation
   ledger under a budget of its own (origin `heartbeat:`;
-  `HEARTBEAT_DAY_CAP_CENTS`, default $3 a rolling day, and
+  `HEARTBEAT_DAY_CAP_CENTS`, default $3 a rolling day ($20 in the Mac app's
+  start script, the owner's choice on 2026-12-17: a full check costs about
+  5 cents, so $3 lasted two hours of 2-minute checks), and
   `HEARTBEAT_RUNS_PER_DAY`), so it never uses up the scheduled tasks'.
 - A run with nothing to say answers HEARTBEAT_OK and is delivered nowhere.
   Otherwise the answer goes to the owner's own linked chats, and the Mac shows
@@ -1450,3 +1452,28 @@ Account and sign-in pages (accounts.google.com, myaccount.google.com...) and
 every other sensitive site keep a card on every step. A tab whose address
 cannot be read keeps every card, as before; the log keeps macOS's error
 number for it (`-1743`: Automation permission missing).
+
+## "Use my browser": which window, and which page
+
+`services/tools/computer/my_browser.py`, `services/tools/computer/toolkit.py`.
+Found when an email written in Arc looped on Compose (2026-12-17):
+
+- **The page's address.** Arc's scripting could not answer the old question
+  (error -1700), so every site looked unknown and every step kept its card.
+  The question is now asked of the tab in place.
+- **A window scripting does not list** (a "Little Arc" window, a pop-up):
+  scripting answers with the main window's tab, another site. The address is
+  used only when that tab's title and the title of the window in front agree
+  (`same_page`); otherwise the site is unknown and every step keeps its card.
+  Crawler itself opens Arc pages as ordinary tabs (`_ARC_OPEN_SCRIPT`), the
+  address passed as an argument, never written into the script.
+- **Another window of the same app in front.** A tap on Approve in Telegram's
+  web page, in the browser Crawler works in, puts that window in front. An
+  approved step now brings its own window back first (`_window_behind`, by
+  title); a step nobody tapped is refused (`frontmost_changed`) rather than
+  clicked into the other window.
+- **Crawler's own window in front.** A no-tap switch to another app is still
+  refused while a password field has focus there, or anywhere else focus
+  cannot be read. In Crawler's own window unreadable focus no longer refuses:
+  the owner asks from there, and macOS often cannot read its chat box. The
+  log says why a switch was refused (`computer_owner_busy`).

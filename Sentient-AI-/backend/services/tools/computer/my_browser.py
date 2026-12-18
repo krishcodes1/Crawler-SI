@@ -52,8 +52,10 @@ def _chromium_script(app: str) -> str:
     return (
         f'tell application "{app}"\n'
         '  if (count of windows) is 0 then return ""\n'
-        "  set t to active tab of front window\n"
-        "  return (URL of t) & linefeed & (title of t)\n"
+        # Asked of the tab in place, never through a variable: Arc cannot turn a tab it
+        # handed back into a reference again (error -1700), so every step looked unknown.
+        "  return (URL of active tab of front window) & linefeed"
+        " & (title of active tab of front window)\n"
         "end tell"
     )
 
@@ -63,6 +65,21 @@ _SAFARI_SCRIPT = (
     '  if (count of documents) is 0 then return ""\n'
     "  return (URL of front document) & linefeed & (name of front document)\n"
     "end tell"
+)
+
+
+# Arc opens a link another app hands it in a "Little Arc" window, which its
+# scripting does not list: the address Crawler then read was the main window's
+# (another site), so the page is opened as an ordinary tab instead. The
+# address is passed as an argument, never written into the script.
+_ARC_OPEN_SCRIPT = (
+    "on run argv\n"
+    '  tell application "Arc"\n'
+    "    activate\n"
+    '    if (count of windows) is 0 then error "no window"\n'
+    "    tell front window to make new tab with properties {URL:(item 1 of argv)}\n"
+    "  end tell\n"
+    "end run"
 )
 
 
@@ -76,11 +93,14 @@ class Browser:
     chromium: bool
     # A fixed AppleScript that answers "<address>\n<title>" of the active tab.
     script: str
+    # A fixed AppleScript that opens its one argument in a new tab, for a
+    # browser where ``open -a`` does not ("" = ``open -a`` does).
+    open_script: str = ""
 
 
 BROWSERS: tuple[Browser, ...] = (
     Browser("chrome", "Google Chrome", "Chrome", True, _chromium_script("Google Chrome")),
-    Browser("arc", "Arc", "Arc", True, _chromium_script("Arc")),
+    Browser("arc", "Arc", "Arc", True, _chromium_script("Arc"), _ARC_OPEN_SCRIPT),
     Browser("brave", "Brave Browser", "Brave", True, _chromium_script("Brave Browser")),
     Browser("edge", "Microsoft Edge", "Edge", True, _chromium_script("Microsoft Edge")),
     Browser("safari", "Safari", "Safari", False, _SAFARI_SCRIPT),
@@ -205,7 +225,24 @@ def host_of(url: object) -> str:
 def open_url(browser: Browser, url: str) -> None:
     """Open *url* in a new tab of *browser* (it comes to the front). The
     owner's other tabs are never touched."""
-    run([OPEN, "-a", browser.app, check_url(url)])
+    url = check_url(url)
+    if browser.open_script:
+        try:
+            run([OSASCRIPT, "-e", browser.open_script, url])
+            return
+        except Exception as exc:  # no window yet, or not allowed: the plain way
+            logger.info("my_browser_open_plain", browser=browser.key, error_type=type(exc).__name__)
+    run([OPEN, "-a", browser.app, url])
+
+
+def same_page(tab_title: str, window_title: str) -> bool:
+    """False when the active tab the browser's scripting names is plainly not
+    the window in front (a Little Arc window, a pop-up: windows scripting does
+    not list), so its address is not that window's. A browser may add its own
+    name to a window's title, so one title inside the other is the same page;
+    an empty title proves nothing."""
+    tab, window = tab_title.strip().casefold(), window_title.strip().casefold()
+    return not tab or not window or tab in window or window in tab
 
 
 # ── What a page shows about money ──────────────────────────────────────────

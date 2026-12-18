@@ -70,6 +70,39 @@ def test_a_page_opens_in_a_new_tab_with_open_a(monkeypatch):
     ]
 
 
+def test_arc_opens_a_page_as_an_ordinary_tab_with_the_address_as_an_argument(monkeypatch):
+    # ``open -a Arc`` lands in a "Little Arc" window Arc's scripting does not
+    # list, so the address read afterwards was another window's.
+    programs = Programs()
+    monkeypatch.setattr(my_browser, "run", programs)
+    url = "https://mail.google.com/mail/u/0/#inbox"
+    my_browser.open_url(my_browser.by_key("arc"), url)
+    [argv] = programs.calls
+    assert argv[0] == my_browser.OSASCRIPT and argv[-1] == url
+    assert "make new tab" in argv[2] and url not in argv[2]
+
+
+def test_arc_falls_back_to_open_a_when_it_has_no_window(monkeypatch):
+    calls: list[list[str]] = []
+
+    def run(argv):
+        calls.append(list(argv))
+        if argv[0] == my_browser.OSASCRIPT:
+            raise RuntimeError("no window")
+        return ""
+
+    monkeypatch.setattr(my_browser, "run", run)
+    my_browser.open_url(my_browser.by_key("arc"), "https://example.com/")
+    assert calls[-1] == ["/usr/bin/open", "-a", "Arc", "https://example.com/"]
+
+
+def test_a_tab_is_the_window_in_front_only_when_their_titles_agree():
+    assert my_browser.same_page("Amazon Cart", "Amazon Cart - Google Chrome")
+    assert my_browser.same_page("Gmail", "gmail")
+    assert my_browser.same_page("", "Anything") and my_browser.same_page("Anything", "")
+    assert not my_browser.same_page("My bot chat", "Gmail")
+
+
 @pytest.mark.parametrize(
     "url",
     [

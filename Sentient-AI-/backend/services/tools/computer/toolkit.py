@@ -1236,6 +1236,13 @@ class ComputerToolkit:
         out = build_web_outline(roots, max_chars=min(max_chars, WEB_MAX_CHARS), ref_start=ref_start)
         tab = web.active_tab(spec)
         url = tab[0] if tab else ""
+        # The address is the tab the browser's scripting calls active; the
+        # window in front may be one it does not list. Then the site is
+        # unknown, and every step keeps its card.
+        if url and rules.same_app(target, front_app):
+            if not web.same_page(tab[1], self._frontmost()[1]):
+                logger.info("my_browser_tab_mismatch", browser=spec.key)
+                url = ""
         money = tuple(web.money_lines(page_texts([area] if area is not None else nodes)))
         with self._state_lock:
             state.next_ref = out.next_ref
@@ -1594,13 +1601,25 @@ class ComputerToolkit:
         when the front app cannot be read. Sends no input: the live rules
         that follow read the front app again and still refuse when it did not
         come forward."""
-        front_app, _ = self._frontmost()
+        front_app, front_title = self._frontmost()
         blocked = rules.blocked_app(front_app) if front_app else None
-        if (
-            not front_app
-            or rules.same_app(front_app, snapshot.app)
-            or (blocked is not None and blocked != rules.CRAWLER_APP)
-        ):
+        if not front_app or (blocked is not None and blocked != rules.CRAWLER_APP):
+            return
+        if rules.same_app(front_app, snapshot.app):
+            # The same app, another of its windows: an Approve tap in Telegram's
+            # web page, in the browser Crawler is working in.
+            index = self._window_behind(snapshot, front_title)
+            if index is not None:
+                try:
+                    self._backend.focus_window(snapshot.app, index)
+                except Exception as exc:  # the front check below refuses the act
+                    _log_failure("computer_bring_forward_failed", exc)
+                    return
+                deadline = time.monotonic() + BRING_FORWARD_WAIT_S
+                while time.monotonic() < deadline:
+                    if self._frontmost()[1] == snapshot.window_title:
+                        return
+                    time.sleep(_BRING_FORWARD_POLL_S)
             return
         for _ in range(BRING_FORWARD_ATTEMPTS):
             try:
@@ -1615,27 +1634,49 @@ class ComputerToolkit:
                     return
                 time.sleep(_BRING_FORWARD_POLL_S)
 
+    def _window_behind(self, snapshot: _Snapshot, front_title: str) -> Optional[int]:
+        """Where the outline's window is among its app's windows when another
+        of them is in front now (found by title); None when it is in front,
+        or no window carries its title any more (a page renamed itself)."""
+        if not snapshot.window_title or front_title == snapshot.window_title:
+            return None
+        try:
+            windows = self._backend.list_windows(snapshot.app)
+        except Exception as exc:
+            _log_failure("computer_windows_failed", exc)
+            return None
+        return next(
+            (w.index for w in windows if w.index and w.title == snapshot.window_title), None
+        )
+
     def _check_front_free(self, request: _Request) -> None:
         """An open_app or focus_window a weekly app approval runs takes the
         front from whatever the owner is using, with no tap just before it.
         Refused (rule ``owner_busy``) when that may be a password: a blocked
         app other than Crawler's own (the login window, a terminal, a
         password manager), a focused password field, or a front app or
-        focused element that cannot be read. Nothing is refused when the app
-        is in front already. Sends no input."""
+        focused element that cannot be read. Crawler's own window is the
+        exception to the last: the owner asks from there, and macOS often
+        cannot read its chat box, so only a field that reads as a password
+        refuses. Nothing is refused when the app is in front already. Sends
+        no input."""
         front_app, _ = self._frontmost()
         if front_app and rules.same_app(front_app, request.app):
             return
         blocked = rules.blocked_app(front_app) if front_app else None
-        busy = not front_app or (blocked is not None and blocked != rules.CRAWLER_APP)
+        own = blocked == rules.CRAWLER_APP
+        busy = not front_app or (blocked is not None and not own)
+        why = "app" if busy else ""
         if not busy:
             try:
                 focused = self._backend.focused()
             except Exception as exc:
                 _log_failure("computer_focused_failed", exc)
                 focused = None
-            busy = focused is None or rules.looks_secure(focused)
+            busy = rules.looks_secure(focused) if focused is not None else not own
+            why = "password_field" if focused is not None else "focus_unknown"
         if busy:
+            logger.info("computer_owner_busy", front=front_app or "", why=why)
             what = _label(front_app) if front_app else "The app in front"
             raise _Refused(
                 "owner_busy",
@@ -1676,6 +1717,17 @@ class ComputerToolkit:
         # The app is the outline's (checked above); its window may have
         # turned into Telegram Web or Slack since.
         _chat_rule(front_app, front_title, waiting)
+        # Another window of the app took the front (the owner clicked it, or
+        # tapped Approve in a chat page there): a click by the old outline
+        # would land in that window instead.
+        if self._window_behind(snapshot, front_title) is not None:
+            raise _Refused(
+                "frontmost_changed",
+                f"Another {_label(snapshot.app)} window is in front now "
+                f"({front_title or 'untitled'!r}), not {snapshot.window_title!r} (the window the "
+                "latest outline showed), so nothing was done. Use focus_window to bring that "
+                "window back, then act on the outline it returns.",
+            )
 
     def _check_window(self, request: _Request, snapshot: _Snapshot) -> None:
         typing = (request.action == "type" and request.node is None) or (

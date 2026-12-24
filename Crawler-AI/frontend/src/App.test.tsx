@@ -6,7 +6,7 @@
  * or locking out an owner whose session ended mid-setup.
  */
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import type { SetupStatus } from "@/types";
@@ -19,6 +19,9 @@ vi.mock("@/services/api", () => ({
 }));
 
 import App from "@/App";
+// App loads these lazily; importing them here keeps their first compile out of findBy's wait.
+import "@/pages/Buddy";
+import "@/pages/Setup";
 import { getSetupStatus } from "@/services/api";
 import { ThemeProvider } from "@/theme";
 
@@ -49,18 +52,14 @@ describe("SetupGate", () => {
     vi.mocked(getSetupStatus).mockResolvedValue(status(true, false));
     renderAt("/buddy");
     // No activity API in this mock: the buddy reads as "not answering yet".
-    expect(await screen.findByText("Crawler is starting…", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(await screen.findByText("Crawler is starting…")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Hi, I'm Crawler." })).not.toBeInTheDocument();
   });
 
   it.each(["/", "/login", "/settings"])("sends %s to /setup while the server needs setup", async (path) => {
     vi.mocked(getSetupStatus).mockResolvedValue(status(true, false));
     renderAt(path);
-    // /setup is a lazy chunk; its first transform can outlast findBy's 1s
-    // default when the whole suite is compiling in parallel.
-    expect(
-      await screen.findByRole("heading", { name: "Hi, I'm Crawler." }, { timeout: 5000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Hi, I'm Crawler." })).toBeInTheDocument();
   });
 
   it("renders /login normally once setup is done", async () => {
@@ -70,7 +69,7 @@ describe("SetupGate", () => {
     // SetupGate asks once to decide routing; Login asks again on its own to
     // decide whether "Create one" is honest to show — see its setupStatus
     // effect.
-    expect(getSetupStatus).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(getSetupStatus).toHaveBeenCalledTimes(2));
   });
 
   it("lets an existing owner reach /login to finish an interrupted setup", async () => {

@@ -41,5 +41,7 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
+    // Same as the main frontend: typing-heavy tests near 5 s on a busy runner.
+    testTimeout: 15000,
   },
 });

@@ -35,7 +35,9 @@ describe("App", () => {
     expect(step("Check this computer")).toHaveAttribute("data-state", "active");
     expect(step("Security keys")).toHaveAttribute("data-state", "locked");
 
-    await user.click(await screen.findByRole("button", { name: "Continue" }));
+    const continueButton = await screen.findByRole("button", { name: "Continue" });
+    await waitFor(() => expect(continueButton).toBeEnabled());
+    await user.click(continueButton);
     expect(step("Check this computer")).toHaveAttribute("data-state", "done");
     expect(within(step("Check this computer")).getByText("Docker Desktop is running (Compose 2.39.2).")).toBeInTheDocument();
     expect(step("Security keys")).toHaveAttribute("data-state", "active");

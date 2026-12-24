@@ -251,7 +251,9 @@ describe("Setup wizard", () => {
     const user = userEvent.setup();
     renderSetup();
 
-    await screen.findByRole("heading", { name: "Connect Crawler's brain" });
+    // Typing must wait for the step to focus its heading, or the late focus steals the keys.
+    const heading = await screen.findByRole("heading", { name: "Connect Crawler's brain" });
+    await waitFor(() => expect(heading).toHaveFocus());
     await user.type(screen.getByLabelText("Or paste it here"), "sk-ant-api03-whatever");
     await user.click(screen.getByRole("button", { name: "Connect" }));
 

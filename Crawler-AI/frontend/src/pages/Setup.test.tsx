@@ -175,7 +175,7 @@ describe("Setup wizard", () => {
     expect(await screen.findByRole("heading", { name: "Hi, I'm Crawler." })).toBeInTheDocument();
     expect(screen.getByLabelText("Your name")).toHaveValue("Ada Lovelace");
     // The name is filled in, so the first empty field has focus.
-    expect(screen.getByLabelText(/Your email/)).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText(/Your email/)).toHaveFocus());
     await user.type(screen.getByLabelText(/Your email/), "ada@example.com");
     const password = screen.getByLabelText(/Make up a password/);
     await user.type(password, "correct-horse-9");

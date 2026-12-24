@@ -681,8 +681,11 @@ describe("FileChecksTab", () => {
       .mockResolvedValueOnce(answer([QUEUED, CLEAN]))
       .mockResolvedValueOnce(answer([QUEUED, CLEAN]))
       .mockResolvedValue(answer([{ ...QUEUED, state: "checked", verdict: "no_detections", engines: 70, flagged_by: 0 }, CLEAN]));
-    render(<FileChecksTab isOwner />);
-    await screen.findByText("photos.zip");
+    // Inside act, so the poll timer is running before the clock moves.
+    await act(async () => {
+      render(<FileChecksTab isOwner />);
+    });
+    expect(screen.getByText("photos.zip")).toBeInTheDocument();
     expect(listFileChecks).toHaveBeenCalledTimes(1);
 
     await act(async () => {

@@ -9,7 +9,7 @@
  * The API module is mocked at the "@/services/api" boundary; no network.
  */
 
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Connector, ConnectorScopeInfo, ConnectorTypeInfo } from "@/types";
@@ -1685,8 +1685,7 @@ describe("Slack", () => {
     vi.mocked(getSlackLinkStatus).mockRejectedValue(new ApiError("Not Found", 404));
     setup([SLACK], [row({ id: "c-slack", connector_type: "slack", display_name: "Team" })]);
     const card = await screen.findByRole("article", { name: "Team" });
-    await act(async () => {});
-    expect(within(card).queryByText("Slack DMs")).not.toBeInTheDocument();
+    await waitFor(() => expect(within(card).queryByText("Slack DMs")).not.toBeInTheDocument());
     expect(within(card).queryByRole("button", { name: "Link Slack DMs" })).not.toBeInTheDocument();
   });
 });

@@ -28,7 +28,7 @@ redis>=8.2.0,<9.0.0
 # http_client passed to it must be an httpx2 client, and its errors carry
 # httpx2 responses. Declared because services/agent/providers.py imports
 # httpx2 directly to read those responses (Retry-After, refused key).
-anthropic>=2.21.0,<3.0.0
+anthropic>=2.23.0,<3.0.0
 httpx2>=2.0.0,<3.0.0
 openai>=3.69.1,<4.0.0
 structlog>=26.1.0,<27.0.0
